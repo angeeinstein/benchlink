@@ -6,6 +6,7 @@ import {
   LOGIN_STATE_COOKIE,
   SESSION_COOKIE,
   type Session,
+  authMode,
   cookie,
   createSession,
   getCookie,
@@ -143,6 +144,7 @@ app.get("/callback/dashboard", async (c) => {
 });
 
 app.post("/logout", async (c) => {
+  if (authMode(c.env) === "access") return redirect("/cdn-cgi/access/logout");
   const h = new Headers({ "Set-Cookie": cookie(SESSION_COOKIE, "", 0) });
   return redirect("/", h);
 });
@@ -165,6 +167,9 @@ async function renderDashboard(env: Env, s: Session, flash?: DashboardData["flas
 
 app.get("/", async (c) => {
   const s = await readSession(c.env, c.req.raw);
+  if (!s && authMode(c.env) === "access") {
+    return html(messagePage("benchlink", "Access denied: no valid Cloudflare Access login for this request (check the Access application and ALLOWED_EMAILS)."), 403);
+  }
   if (!s) return html(loginPage());
   return renderDashboard(c.env, s);
 });

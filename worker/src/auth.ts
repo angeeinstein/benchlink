@@ -1,6 +1,62 @@
-// GitHub login, the login allowlist, and the dashboard session cookie.
+// Login: auth mode, allowlists, GitHub login, and the dashboard session.
 
+import { AccessError, accessTokenFrom, normalizeTeamDomain, verifyAccessJwt } from "./access";
 import type { Env, UserProps } from "./env";
+
+export type AuthMode = "github" | "access";
+
+export function authMode(env: Env): AuthMode {
+  return (env.AUTH_MODE ?? "github").trim().toLowerCase() === "access" ? "access" : "github";
+}
+
+/** Returns a description of what is missing, or null when the configuration is complete. */
+export function configProblem(env: Env): string | null {
+  const missing: string[] = [];
+  if (!env.COOKIE_ENCRYPTION_KEY) missing.push("COOKIE_ENCRYPTION_KEY");
+  if (authMode(env) === "access") {
+    if (!env.ACCESS_TEAM_DOMAIN) missing.push("ACCESS_TEAM_DOMAIN");
+    if (!env.ACCESS_AUD) missing.push("ACCESS_AUD");
+  } else {
+    for (const k of ["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "ALLOWED_GITHUB_LOGINS", "MCP_RESOURCE"] as const) if (!env[k]) missing.push(k);
+  }
+  return missing.length ? `benchlink is not configured (${authMode(env)} mode): missing ${missing.join(", ")}. See docs/SETUP.md.` : null;
+}
+
+function csvSet(v: string | undefined): Set<string> {
+  return new Set(
+    (v || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+/** Is this user (GitHub login or Access email) allowed? */
+export function isAllowedUser(env: Env, user: string | undefined | null): boolean {
+  if (!user) return false;
+  if (authMode(env) === "access") {
+    const emails = csvSet(env.ALLOWED_EMAILS);
+    return emails.size === 0 || emails.has(user.toLowerCase()); // empty: the Access policy decides
+  }
+  return isAllowed(env, user);
+}
+
+/** Access mode: the verified user of this request, or an error text. */
+export async function accessUser(env: Env, request: Request): Promise<{ user: string } | { error: string }> {
+  const token = accessTokenFrom(request);
+  if (!token) return { error: "no Cloudflare Access token on the request (is the Access application in front of this hostname?)" };
+  try {
+    const id = await verifyAccessJwt(token, {
+      teamDomain: normalizeTeamDomain(env.ACCESS_TEAM_DOMAIN ?? ""),
+      audiences: (env.ACCESS_AUD ?? "").split(",").map((a) => a.trim()).filter(Boolean),
+    });
+    if (!isAllowedUser(env, id.email)) return { error: `${id.email} is not in ALLOWED_EMAILS` };
+    return { user: id.email };
+  } catch (e) {
+    if (e instanceof AccessError) return { error: `Cloudflare Access token rejected: ${e.message}` };
+    throw e;
+  }
+}
 
 export function githubOAuthBase(env: Env): string {
   return (env.GITHUB_OAUTH_BASE || "https://github.com").replace(/\/$/, "");
@@ -11,12 +67,7 @@ export function githubApiBase(env: Env): string {
 }
 
 export function allowedLogins(env: Env): Set<string> {
-  return new Set(
-    (env.ALLOWED_GITHUB_LOGINS || "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean),
-  );
+  return csvSet(env.ALLOWED_GITHUB_LOGINS);
 }
 
 export function isAllowed(env: Env, login: string | undefined | null): boolean {
@@ -130,6 +181,13 @@ export async function createSession(env: Env, login: string): Promise<string> {
 }
 
 export async function readSession(env: Env, request: Request): Promise<Session | null> {
+  if (authMode(env) === "access") {
+    // Access already logged the user in; the CSRF token is derived from the user and the key.
+    const r = await accessUser(env, request);
+    if (!("user" in r)) return null;
+    const mac = await sign(env.COOKIE_ENCRYPTION_KEY, { csrf: r.user.toLowerCase() });
+    return { login: r.user, exp: Date.now() + 3600_000, csrf: mac.split(".")[1].slice(0, 32) };
+  }
   const s = await verify<Session>(env.COOKIE_ENCRYPTION_KEY, getCookie(request, SESSION_COOKIE));
   if (!s || s.exp < Date.now() || !isAllowed(env, s.login)) return null;
   return s;

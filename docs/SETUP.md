@@ -13,6 +13,17 @@ Placeholders used below:
 Requirements: Node.js 20 or newer (for wrangler), Python 3.10 or newer (for the agent), a Cloudflare
 account (the free plan is enough) and a GitHub account.
 
+**Login mode.** benchlink supports two ways to log in. Both protect the MCP endpoint *and* the
+dashboard; devices always use their own keys.
+
+| `AUTH_MODE` | Who does the login | What you set up |
+|---|---|---|
+| `github` (default) | benchlink is the OAuth server; you sign in with GitHub | a GitHub OAuth app (step 1) and its secrets |
+| `access` | Cloudflare Access in front of the hostname (your existing Zero Trust setup) | two Access applications, see [Alternative: Cloudflare Access](#alternative-cloudflare-access) |
+
+The steps below are for `github` mode. For `access` mode, skip step 1, follow step 2 (D1 and KV),
+then the Access section at the end.
+
 ---
 
 ## 1. Create the GitHub OAuth app
@@ -184,6 +195,48 @@ steps that change the scope's state.
 
 ---
 
+## Alternative: Cloudflare Access
+
+Use your existing Cloudflare Zero Trust login instead of GitHub. Access does the login for the
+dashboard (normal browser login) and for MCP clients ("Managed OAuth": Access acts as the OAuth
+server for claude.ai and Claude Code). No GitHub OAuth app is needed.
+
+The Worker does not rely on Access being in front of it: it verifies the signed Access token
+(`Cf-Access-Jwt-Assertion`) on every request itself. A request that reaches the Worker another
+way (e.g. the workers.dev URL) has no valid token and is refused.
+
+1. **Hostname.** Give the Worker a hostname on your zone (step 5, e.g. `bench.<your-domain>`).
+2. **Access application for benchlink.** Zero Trust → **Access controls** → **Applications** →
+   **Add an application** → **Self-hosted**:
+   - Domain: `bench.<your-domain>` (no path).
+   - Policy: **Allow**, include your email (or a group you already use). Login methods: your usual ones.
+   - **Advanced settings** → turn on **Managed OAuth**:
+     - **Allowed redirect URIs**: `https://claude.ai/api/mcp/auth_callback`
+     - **Allow localhost clients**: on (Claude Code and MCP Inspector use a localhost callback)
+     - Suggested: access token lifetime 15 minutes, grant session duration 2 weeks.
+   - Save, then copy the **Application Audience (AUD) Tag** from the application's overview.
+3. **Access application for devices.** Add a second **Self-hosted** application for
+   `bench.<your-domain>` with path `device/connect` and a policy with action **Bypass**, include
+   **Everyone**. Devices authenticate with their benchlink keys and cannot do an Access login; the
+   more specific path wins over the application from step 2.
+4. **Worker settings** in `worker/wrangler.jsonc`:
+   ```jsonc
+   "AUTH_MODE": "access",
+   "ACCESS_TEAM_DOMAIN": "https://<your-team>.cloudflareaccess.com",
+   "ACCESS_AUD": "<AUD tag from step 2>"
+   ```
+   Secrets: only `COOKIE_ENCRYPTION_KEY` (`openssl rand -hex 32`) is required. Optional:
+   `ALLOWED_EMAILS` (comma-separated) as a second allowlist on top of the Access policy; if it is
+   not set, everyone the Access policy lets through is allowed. The GitHub secrets and
+   `MCP_RESOURCE` are not used in this mode. The KV namespace from step 2 must still exist.
+5. `npx wrangler deploy`, then continue with steps 6–8 using `https://bench.<your-domain>`. When you
+   open the dashboard or connect claude.ai, you see your normal Access login.
+
+Not yet tested with the real claude.ai: whether claude.ai completes Access's Managed OAuth flow
+(it must send the RFC 8707 `resource` parameter, which the current MCP specification requires). If
+connecting fails, check the Access logs (Zero Trust → Logs → Access). You can switch back to
+`AUTH_MODE = "github"` at any time without other changes.
+
 ## Local development
 
 ```bash
@@ -203,7 +256,8 @@ cd worker && npm test                                      # Worker unit tests (
 cd agent && .venv/bin/python -m unittest discover -s tests # agent unit tests (or: pytest)
 ```
 
-For the end-to-end test with a simulated scope and a fake GitHub, see [../e2e/README.md](../e2e/README.md).
+For the end-to-end tests with a simulated scope, a fake GitHub and a fake Cloudflare Access, see
+[../e2e/README.md](../e2e/README.md).
 
 ## Troubleshooting
 
@@ -216,3 +270,6 @@ For the end-to-end test with a simulated scope and a fake GitHub, see [../e2e/RE
 | Agent connects, then gets close code 4409 | a second agent with the same key is running; the newer connection wins |
 | Device shows offline although the agent runs | the agent log; the hub marks a device offline after 60 s without traffic |
 | `wrangler deploy` complains about the database id | replace the placeholder ids in `wrangler.jsonc` (step 2) |
+| Every page says "benchlink is not configured" | the message lists the missing secrets or vars for the current `AUTH_MODE` |
+| Access mode: "Cloudflare Access token rejected: token is for another Access application" | `ACCESS_AUD` must be the AUD tag of the application in step 2 of the Access section |
+| Access mode: device gets an Access login page or HTTP 302/403 | the Bypass application for `device/connect` is missing |

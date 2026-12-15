@@ -1,6 +1,7 @@
 # benchlink
 
-Remote MCP hub for lab instruments: a Cloudflare Worker that claude.ai connects to (OAuth via GitHub),
+Remote MCP hub for lab instruments: a Cloudflare Worker that claude.ai connects to (OAuth, with the
+login done by GitHub or by your Cloudflare Access),
 and small agents or devices that connect to it over an **outbound WebSocket** with per-device keys.
 No inbound ports, no tunnel: a device only needs internet.
 
@@ -39,7 +40,8 @@ can-lab.
 
 ## Status
 
-Phase 1 is implemented and tested against a simulated MHO934: 69 agent tests, 18 Worker tests and
-a 44-check end-to-end run through the real Worker runtime (`wrangler dev`). Not done yet: the
+Phase 1 is implemented and tested against a simulated MHO934: 69 agent tests, 32 Worker tests, and
+end-to-end runs through the real Worker runtime (`wrangler dev`): 44 checks in GitHub mode, 23 in
+Cloudflare Access mode. Not done yet: the
 deployment (needs your accounts, see [SETUP.md](docs/SETUP.md)) and the checks against the real
 instrument (see [HARDWARE_CHECKS.md](docs/HARDWARE_CHECKS.md)).

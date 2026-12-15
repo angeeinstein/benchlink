@@ -6,9 +6,15 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
-    // The URL MCP clients connect to; tokens are bound to it. Change it to your deployed URL,
-    // e.g. https://benchlink.<your-subdomain>.workers.dev/mcp or https://bench.<your-domain>/mcp
-    "MCP_RESOURCE": "http://localhost:8787/mcp"
+    // "github" (default): GitHub OAuth app, benchlink issues the MCP tokens.
+    // "access": Cloudflare Access in front of the hostname does all logins. See docs/SETUP.md.
+    "AUTH_MODE": "github",
+    // github mode: the URL MCP clients connect to; tokens are bound to it. Change it to your
+    // deployed URL, e.g. https://benchlink.<your-subdomain>.workers.dev/mcp or https://bench.<your-domain>/mcp
+    "MCP_RESOURCE": "http://localhost:8787/mcp",
+    // access mode: your Zero Trust team domain and the Access application's AUD tag
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
   },
   "durable_objects": {
     "bindings": [{ "name": "DEVICE_HUB", "class_name": "DeviceHub" }]
@@ -25,7 +31,9 @@
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
   "observability": { "enabled": true },
   "dev": { "port": 8787 },
-  "secrets": {
-    "required": ["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "COOKIE_ENCRYPTION_KEY", "ALLOWED_GITHUB_LOGINS"]
-  }
+  // Secrets (wrangler secret put …): COOKIE_ENCRYPTION_KEY in both modes; github mode:
+  // GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, ALLOWED_GITHUB_LOGINS; access mode, optional: ALLOWED_EMAILS.
+  // They are not declared in a "secrets" block on purpose: the set depends on AUTH_MODE, and a
+  // declared block would make `wrangler dev` ignore the others in .dev.vars. The Worker reports
+  // missing ones on every request.
 }

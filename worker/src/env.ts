@@ -6,14 +6,27 @@ export interface Env {
   DEVICE_HUB: DurableObjectNamespace;
   OAUTH_PROVIDER: OAuthHelpers;
 
-  // secrets
+  /** "github" (default): benchlink is the OAuth server and GitHub does the login.
+   *  "access": Cloudflare Access does the login (Managed OAuth for MCP clients). */
+  AUTH_MODE?: string;
+
+  // secrets, both modes
+  COOKIE_ENCRYPTION_KEY: string;
+
+  // GitHub mode
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
-  COOKIE_ENCRYPTION_KEY: string;
   ALLOWED_GITHUB_LOGINS: string;
-
-  // vars
   MCP_RESOURCE: string;
+
+  // Access mode
+  /** https://<team>.cloudflareaccess.com */
+  ACCESS_TEAM_DOMAIN?: string;
+  /** AUD tag(s) of the Access application, comma-separated */
+  ACCESS_AUD?: string;
+  /** Optional extra allowlist; empty = everyone the Access policy lets through */
+  ALLOWED_EMAILS?: string;
+
   /** Only for local end-to-end tests against a fake GitHub; leave unset in production. */
   GITHUB_OAUTH_BASE?: string;
   GITHUB_API_BASE?: string;
