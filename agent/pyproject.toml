@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "benchlink-agent"
+version = "0.1.0"
+description = "Connects lab instruments to the benchlink hub over an outbound WebSocket"
+readme = "README.md"
+requires-python = ">=3.10"
+# Pure-Python dependencies only: the agent must also run in Termux on Android.
+dependencies = [
+    "websockets>=13",
+    "tomli>=1.1; python_version < '3.11'",
+]
+
+[project.scripts]
+benchlink-agent = "benchlink_agent.main:main"
+
+[tool.setuptools.packages.find]
+include = ["benchlink_agent*"]

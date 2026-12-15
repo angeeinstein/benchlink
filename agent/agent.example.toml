@@ -1,0 +1,46 @@
+# benchlink-agent configuration. Copy to agent.toml (git-ignored) and fill in.
+
+[hub]
+# Your Worker URL; "/device/connect" is appended if missing. Use ws://localhost:8787 for wrangler dev.
+url = "wss://benchlink.<your-subdomain>.workers.dev"
+# Send the device key inside the hello message instead of the Authorization header.
+# Only needed for clients that cannot set headers; leave false.
+key_in_hello = false
+
+[logging]
+file = "benchlink-agent.log"   # empty string = no log file
+level = "INFO"
+
+# One [[device]] block per instrument. Each device gets its own WebSocket and its own key
+# (created in the dashboard, shown only once).
+[[device]]
+id = "mho934"
+driver = "rigol_mho"
+# Exactly one of: key = "...", key_env = "BENCHLINK_KEY_MHO934", key_file = "mho934.key"
+key_env = "BENCHLINK_KEY_MHO934"
+host = "192.0.2.10"            # the scope's IP address (port 5555 = SCPI)
+port = 5555
+timeout_s = 5
+# description = "Rigol MHO934 on the bench"   # optional, shown to the model
+
+[device.options]
+channels = 4
+# Commands sent by emergency_stop on a separate connection. Default for rigol_mho:
+# emergency_stop_commands = [":SOURce1:OUTPut:STATe OFF", ":SOURce2:OUTPut:STATe OFF"]
+# word_byteorder = "little"     # WORD sample byte order; verify on the instrument
+# raw_max_points = 1000000      # cap for RAW reads (memory and time on small hosts)
+# raw_window_points = 250000    # points per :WAV:DATA? in RAW mode
+# csv_max_bytes = 100000
+
+# A generic SCPI instrument (any device that speaks SCPI on a raw socket):
+# [[device]]
+# id = "dmm"
+# driver = "scpi_raw"
+# key_env = "BENCHLINK_KEY_DMM"
+# host = "192.0.2.20"
+# port = 5025
+# vendor = "Keysight"
+# model = "34465A"
+# kind = "multimeter"
+# [device.options]
+# emergency_stop_commands = []

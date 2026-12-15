@@ -1,0 +1,21 @@
+"""Driver registry. Add new drivers here."""
+
+from .base import ActionError, Driver, action
+from .rigol_mho import RigolMhoDriver
+from .scpi_raw import ScpiRawDriver
+
+DRIVERS: dict[str, type[Driver]] = {
+    "scpi_raw": ScpiRawDriver,
+    "rigol_mho": RigolMhoDriver,
+}
+
+
+def create_driver(name: str, device_id: str, config: dict) -> Driver:
+    try:
+        cls = DRIVERS[name]
+    except KeyError:
+        raise ValueError(f"unknown driver '{name}' (available: {', '.join(sorted(DRIVERS))})") from None
+    return cls(device_id, config)
+
+
+__all__ = ["ActionError", "Driver", "action", "DRIVERS", "create_driver"]
