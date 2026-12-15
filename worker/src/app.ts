@@ -35,7 +35,9 @@ function redirect(location: string, headers?: Headers): Response {
 function html(body: string, status = 200, headers?: Headers): Response {
   const h = new Headers(headers);
   h.set("Content-Type", "text/html; charset=utf-8");
-  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self' https://github.com; frame-ancestors 'none'");
+  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'");
+  // No form-action: browsers apply it to the whole redirect chain after the consent form
+  // (benchlink -> GitHub -> benchlink -> the MCP client, e.g. claude.ai), which would break login.
   h.set("X-Frame-Options", "DENY");
   h.set("Referrer-Policy", "no-referrer");
   return new Response(body, { status, headers: h });
@@ -148,7 +150,7 @@ app.post("/logout", async (c) => {
 // -- dashboard ----------------------------------------------------------------------------------
 
 async function renderDashboard(env: Env, s: Session, flash?: DashboardData["flash"], status = 200): Promise<Response> {
-  const [devices, keys, audit] = await Promise.all([listDeviceSummaries(env), db.listKeys(env.DB), db.readAudit(env.DB, undefined, 50)]);
+  const [devices, keys, audit] = await Promise.all([listDeviceSummaries(env), db.listKeys(env.DB), db.readAudit(env.DB, undefined, 30)]);
   const events: DashboardData["events"] = {};
   await Promise.all(
     devices.map(async (d) => {

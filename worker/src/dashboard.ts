@@ -14,7 +14,8 @@ header h1{font-size:16px;margin:0;flex:1}main{padding:20px 24px;max-width:1200px
 section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin-bottom:20px}
 h2{font-size:14px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
 table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-weight:600;color:var(--mut);font-size:12px}td.num{font-variant-numeric:tabular-nums}
+th{font-weight:600;color:var(--mut);font-size:12px}td.num{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.scroll{overflow-x:auto}td.nw{white-space:nowrap}td.wrap{overflow-wrap:anywhere;max-width:420px}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--mut)}.on{background:var(--ok)}
 .ok{color:var(--ok)}.bad{color:var(--bad)}.mut{color:var(--mut)}code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 form.inline{display:inline}button{font:inherit;padding:4px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer}
@@ -96,9 +97,9 @@ export function dashboardPage(d: DashboardData): string {
 <td>${e([dev.vendor, dev.model].filter(Boolean).join(" ") || "–")}<div class="mut">${e(dev.kind || "")}</div></td>
 <td>${dev.online ? `<span class="ok">online</span>` : `<span class="mut">offline</span>`}<div class="mut">seen ${e(ago(dev.last_seen))}</div>${dev.busy ? `<div class="mut">busy, ${dev.queue_length} queued</div>` : ""}</td>
 <td><form class="inline" method="post" action="/dashboard/devices/readonly">${csrf}<input type="hidden" name="device_id" value="${e(dev.id)}"><input type="hidden" name="read_only" value="${dev.read_only ? "0" : "1"}">
-<button title="toggle">${dev.read_only ? "read-only ✓" : "read/write"}</button></form></td>
+${dev.read_only ? `<b>read-only</b>` : "read/write"}<br><button>${dev.read_only ? "Allow writes" : "Make read-only"}</button></form></td>
 <td>${keyCells}<form class="inline" method="post" action="/dashboard/keys/new">${csrf}<input type="hidden" name="device_id" value="${e(dev.id)}"><button>New key</button></form></td>
-<td><form class="inline" method="post" action="/dashboard/estop">${csrf}<input type="hidden" name="device_id" value="${e(dev.id)}"><button class="stop">STOP</button></form>
+<td class="nw"><form class="inline" method="post" action="/dashboard/estop">${csrf}<input type="hidden" name="device_id" value="${e(dev.id)}"><button class="stop">STOP</button></form>
 <form class="inline" method="post" action="/dashboard/devices/delete">${csrf}<input type="hidden" name="device_id" value="${e(dev.id)}">
 <button onclick="return confirm('Delete device ${e(dev.id)} and all its keys?')">Delete</button></form></td></tr>`;
     })
@@ -106,9 +107,9 @@ export function dashboardPage(d: DashboardData): string {
 
   const auditRows = d.audit
     .map(
-      (a) => `<tr><td class="mono">${e(a.ts.slice(0, 19).replace("T", " "))}</td><td>${e(a.caller)}</td><td>${e(a.device_id)}</td>
-<td>${e(a.tool)}${a.tool !== a.action ? ` / <b>${e(a.action)}</b>` : ""}</td><td class="mono">${e(a.args.slice(0, 120))}</td>
-<td class="${a.ok ? "ok" : "bad"}">${a.ok ? "ok" : e(a.error ?? "error")}</td><td class="num">${a.duration_ms} ms</td></tr>`,
+      (a) => `<tr><td class="mono nw">${e(a.ts.slice(5, 19).replace("T", " "))}</td><td>${e(a.caller)}</td><td>${e(a.device_id)}</td>
+<td class="nw">${a.tool !== a.action ? `${e(a.tool)} / ` : ""}<b>${e(a.action)}</b></td><td class="mono wrap">${e(a.args.slice(0, 120))}</td>
+<td class="wrap ${a.ok ? "ok" : "bad"}">${a.ok ? "ok" : e((a.error ?? "error").slice(0, 200))}</td><td class="num">${a.duration_ms} ms</td></tr>`,
     )
     .join("");
 
@@ -121,12 +122,12 @@ export function dashboardPage(d: DashboardData): string {
 
   const body = `${flash}
 <section><h2>Devices</h2>
-<table><tr><th>Device</th><th>Model</th><th>State</th><th>Mode</th><th>Keys</th><th></th></tr>${deviceRows || `<tr><td colspan="6" class="mut">No devices yet.</td></tr>`}</table>
+<div class="scroll"><table><tr><th>Device</th><th>Model</th><th>State</th><th>Mode</th><th>Keys</th><th></th></tr>${deviceRows || `<tr><td colspan="6" class="mut">No devices yet.</td></tr>`}</table></div>
 <form method="post" action="/dashboard/devices/new" style="margin-top:14px">${csrf}
 <input type="text" name="device_id" placeholder="device id, e.g. mho934" pattern="[a-z0-9][a-z0-9_\\-]{0,63}" required>
 <input type="text" name="label" placeholder="label (optional)"> <button>Add device and create key</button></form></section>
-<section><h2>Recent requests</h2><table><tr><th>Time (UTC)</th><th>Caller</th><th>Device</th><th>Tool / action</th><th>Args</th><th>Result</th><th>Duration</th></tr>
-${auditRows || `<tr><td colspan="7" class="mut">Nothing yet.</td></tr>`}</table></section>
+<section><h2>Recent requests</h2><div class="scroll"><table><tr><th>Time (UTC)</th><th>Caller</th><th>Device</th><th>Tool / action</th><th>Args</th><th>Result</th><th>Duration</th></tr>
+${auditRows || `<tr><td colspan="7" class="mut">Nothing yet.</td></tr>`}</table></div></section>
 ${eventRows ? `<section><h2>Device events</h2><table><tr><th>Time (UTC)</th><th>Device</th><th>Event</th><th>Data</th></tr>${eventRows}</table></section>` : ""}
 <p class="mut">MCP endpoint: <code>/mcp</code>. Page reloads every 15 s. <a href="/">Reload</a></p>
 <script>setTimeout(()=>{if(!document.querySelector('.key')&&!document.activeElement.matches('input'))location.href='/'},15000)</script>`;

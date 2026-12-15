@@ -1,0 +1,218 @@
+# benchlink setup
+
+Step by step, from nothing to "Claude can see my oscilloscope". Steps 1–4 need your GitHub and
+Cloudflare accounts; nothing in this repository does them for you.
+
+Placeholders used below:
+
+| Placeholder | Example |
+|---|---|
+| `<host>` | `benchlink.<your-subdomain>.workers.dev`, or later `bench.<your-domain>` |
+| `<login>` | your GitHub login |
+
+Requirements: Node.js 20 or newer (for wrangler), Python 3.10 or newer (for the agent), a Cloudflare
+account (the free plan is enough) and a GitHub account.
+
+---
+
+## 1. Create the GitHub OAuth app
+
+GitHub → Settings → Developer settings → **OAuth Apps** → **New OAuth App**:
+
+| Field | Value |
+|---|---|
+| Application name | `benchlink` |
+| Homepage URL | `https://<host>` |
+| Authorization callback URL | `https://<host>/callback` |
+
+Click **Register application**, then **Generate a new client secret**. Keep the client ID and secret
+for step 3.
+
+The dashboard login uses `https://<host>/callback/dashboard`. GitHub accepts it automatically
+because it is a sub-path of the callback URL.
+
+You don't know `<host>` yet? Deploy once (step 4) to see the workers.dev URL, then come back and
+fill in the app. You can change these URLs later, e.g. after adding a custom domain (step 5).
+
+For local development with `wrangler dev`, create a second OAuth app with homepage
+`http://localhost:8787` and callback `http://localhost:8787/callback`.
+
+## 2. Create the Cloudflare resources
+
+```bash
+cd worker
+npm install
+npx wrangler login                                # opens the browser
+npx wrangler d1 create benchlink                  # prints a database_id
+npx wrangler kv namespace create OAUTH_KV         # prints an id
+```
+
+Put both ids into `worker/wrangler.jsonc` in place of the placeholder zeros (`d1_databases[0].database_id`
+and `kv_namespaces[0].id`). These ids are not secrets.
+
+Also set `vars.MCP_RESOURCE` to `https://<host>/mcp`. Every OAuth token is bound to this URL, so it
+must be exactly the URL you will enter in claude.ai.
+
+Create the database tables:
+
+```bash
+npx wrangler d1 migrations apply benchlink --remote
+```
+
+The Durable Object (`DeviceHub`) needs no manual step: its migration (`v1`, SQLite-backed) is in
+`wrangler.jsonc` and runs on the first deploy.
+
+## 3. Set the secrets
+
+```bash
+npx wrangler secret put GITHUB_CLIENT_ID          # from step 1
+npx wrangler secret put GITHUB_CLIENT_SECRET      # from step 1
+npx wrangler secret put COOKIE_ENCRYPTION_KEY     # paste the output of: openssl rand -hex 32
+npx wrangler secret put ALLOWED_GITHUB_LOGINS     # <login>  (comma-separated for more people)
+```
+
+On the first `secret put`, wrangler may ask whether to create the Worker: answer yes.
+
+Only the GitHub logins in `ALLOWED_GITHUB_LOGINS` get an MCP token or a dashboard session. The check
+also runs on every MCP request, so removing a login takes effect immediately.
+
+## 4. Deploy
+
+```bash
+npx wrangler deploy
+```
+
+Wrangler prints the URL (`https://benchlink.<your-subdomain>.workers.dev`). Check it:
+
+```bash
+curl https://<host>/healthz                                   # ok
+curl https://<host>/.well-known/oauth-protected-resource/mcp  # shows "resource": "https://<host>/mcp"
+```
+
+If the resource URL is wrong, fix `MCP_RESOURCE` and deploy again.
+
+## 5. Optional: a custom domain on your Cloudflare zone
+
+In `worker/wrangler.jsonc` add:
+
+```jsonc
+"routes": [{ "pattern": "bench.<your-domain>", "custom_domain": true }]
+```
+
+Then set `MCP_RESOURCE` to `https://bench.<your-domain>/mcp`, run `npx wrangler deploy`, and change
+the homepage and callback URLs of the GitHub OAuth app to the new host. Cloudflare creates the DNS
+record and the certificate. The workers.dev URL keeps working, but tokens are bound to
+`MCP_RESOURCE`, so use the custom domain everywhere.
+
+## 6. Add the device in the dashboard
+
+Open `https://<host>/` and sign in with GitHub. Under **Devices**, enter `mho934` and click
+**Add device and create key**. The key (43 characters) is shown **once**: copy it now. The hub
+stores only its SHA-256 hash.
+
+From the dashboard you can also:
+
+- create another key for a device (**New key**);
+- **Revoke** a key, which disconnects the device immediately;
+- make a device **read-only**: mutating actions and non-query SCPI commands are then refused;
+- run the **emergency stop** for one device or for all;
+- see the recent requests (audit log) and device events.
+
+## 7. Configure and start the agent
+
+The agent runs on a machine that can reach the scope on the LAN (your PC or an LXC container).
+
+```bash
+cd agent
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt        # Windows: .venv\Scripts\pip install -r requirements.txt
+cp agent.example.toml agent.toml
+```
+
+Edit `agent.toml`:
+
+- `[hub] url = "wss://<host>"`
+- `[[device]] id = "mho934"`, `driver = "rigol_mho"`, `host = "<scope IP>"`, `port = 5555`
+- the key: preferably `key_env = "BENCHLINK_KEY_MHO934"` and set that environment variable, or
+  `key_file = "mho934.key"` (both `agent.toml` and `*.key` are git-ignored).
+
+Test the configuration and the scope connection without the hub (read-only):
+
+```bash
+.venv/bin/python -m benchlink_agent -c agent.toml check
+.venv/bin/python -m benchlink_agent -c agent.toml local mho934 identify
+```
+
+Then run it:
+
+- **Windows:** double-click `start_agent.cmd`, or run it in a terminal. To set the key for the
+  current user: `setx BENCHLINK_KEY_MHO934 "<key>"` (open a new terminal afterwards).
+- **Linux / LXC with systemd:** follow the comments in `deploy/benchlink-agent.service`. Put
+  `BENCHLINK_KEY_MHO934=<key>` into `/etc/benchlink-agent.env` (mode 600).
+- **Termux on the scope (phase 2):** `pkg install python`, copy the `agent` folder,
+  `pip install websockets`, set `host = "127.0.0.1"` and use `deploy/termux-boot-benchlink.sh`
+  with the Termux:Boot app.
+
+The dashboard should now show `mho934` as online. The agent logs to the console and to
+`benchlink-agent.log`.
+
+## 8. Connect claude.ai and Claude Code
+
+**claude.ai:** Settings → **Connectors** → **Add custom connector**. Name `benchlink`, URL
+`https://<host>/mcp`. Leave client ID and secret empty: claude.ai registers itself (dynamic client
+registration). Click **Connect**, approve on the benchlink consent page, then sign in with GitHub.
+In a chat, enable the connector under the tools menu.
+
+**Claude Code:**
+
+```bash
+claude mcp add --transport http benchlink https://<host>/mcp
+```
+
+Then run `/mcp` in Claude Code and choose **Authenticate**.
+
+**MCP Inspector (debugging):** `npx @modelcontextprotocol/inspector`, transport "Streamable HTTP",
+URL `https://<host>/mcp`.
+
+Try: "List my benchlink devices", "Take a screenshot of the scope", "What is the frequency on
+channel 1?".
+
+## 9. First session with the real scope
+
+Follow [HARDWARE_CHECKS.md](HARDWARE_CHECKS.md). It lists the read-only checks, and marks the few
+steps that change the scope's state.
+
+---
+
+## Local development
+
+```bash
+cd worker
+cp .dev.vars.example .dev.vars        # use the credentials of your localhost GitHub OAuth app
+npx wrangler d1 migrations apply benchlink --local
+npx wrangler dev                      # http://localhost:8787
+```
+
+Use `http://localhost:8787` (not `127.0.0.1`): `MCP_RESOURCE` in `wrangler.jsonc` says `localhost`.
+Point an agent at `ws://localhost:8787`.
+
+Tests:
+
+```bash
+cd worker && npm test                                      # Worker unit tests (vitest)
+cd agent && .venv/bin/python -m unittest discover -s tests # agent unit tests (or: pytest)
+```
+
+For the end-to-end test with a simulated scope and a fake GitHub, see [../e2e/README.md](../e2e/README.md).
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| claude.ai: "couldn't connect" | `MCP_RESOURCE` must be exactly the URL you entered; check `/.well-known/oauth-protected-resource/mcp` |
+| "GitHub user … is not allowed" | `ALLOWED_GITHUB_LOGINS` (logins, comma-separated, case does not matter) |
+| GitHub says "redirect_uri is not associated with this application" | the OAuth app's callback URL must be `https://<host>/callback` for the host you are using |
+| Agent: "hub refused the WebSocket upgrade: HTTP 401" | wrong or revoked key, or the key belongs to another device id |
+| Agent connects, then gets close code 4409 | a second agent with the same key is running; the newer connection wins |
+| Device shows offline although the agent runs | the agent log; the hub marks a device offline after 60 s without traffic |
+| `wrangler deploy` complains about the database id | replace the placeholder ids in `wrangler.jsonc` (step 2) |
