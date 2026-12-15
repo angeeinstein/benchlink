@@ -15,7 +15,7 @@ Keywords: **must**, **should** and **may** have their usual meaning.
 
 | Item | Value |
 |---|---|
-| Endpoint | `wss://<hub-host>/device/connect` (`ws://` only for local development) |
+| Endpoint | `wss://<hub-host>/device/connect` (`ws://` only for local development); add `?device_id=<id>` when the key is sent in `hello` |
 | Frames | WebSocket **text** frames, each containing exactly one UTF-8 JSON object |
 | Binary frames | not used; the hub closes the connection with `4400` if it receives one |
 | Max frame size, device → hub | 256 KiB (the hub closes with `4413` on larger frames) |
@@ -46,9 +46,12 @@ The device presents its key in one of two ways:
 1. **HTTP header** on the WebSocket upgrade request (preferred):
    `Authorization: Bearer <key>`
 2. **In the `hello` message** as field `key`, for clients that cannot set headers on the upgrade
-   request (for example some ESP32 WebSocket libraries).
+   request (for example some ESP32 WebSocket libraries). The URL must then name the device, so
+   the hub can route the connection before the key arrives:
+   `wss://<hub-host>/device/connect?device_id=<device_id>`.
 
-If both are present, the header wins. The hub checks the key when the `hello` arrives:
+If both are present, the header wins. A wrong key in the header is rejected before the upgrade
+with HTTP `401`. A key in `hello` is checked when the `hello` arrives:
 
 - unknown or revoked key, or a key that belongs to a different `device_id` than the one in `hello`
   → `error` code `unauthorized`, close `4401`.
@@ -376,7 +379,7 @@ device                                  hub
 ## 8. Checklist for a minimal implementation (e.g. ESP32)
 
 1. Open `wss://<hub>/device/connect`; set the `Authorization` header if the library can, otherwise
-   put `key` into `hello`.
+   open `wss://<hub>/device/connect?device_id=<id>` and put `key` into `hello`.
 2. Send `hello` with a static manifest string.
 3. Wait for `welcome`.
 4. Every 20 s send `{"type":"ping"}`.

@@ -1,0 +1,598 @@
+// DeviceHub: one Durable Object per device. Holds the device's WebSocket (hibernation API),
+// stores its manifest and last_seen, queues requests (one at a time) and matches responses.
+
+import { DurableObject } from "cloudflare:workers";
+import * as db from "./db";
+import type { Env } from "./env";
+import {
+  CHUNK_BYTES,
+  CLOSE,
+  ChunkAssembler,
+  type ContentItem,
+  DEFAULT_TIMEOUT_MS,
+  type DeviceResult,
+  ESTOP_TIMEOUT_MS,
+  HELLO_TIMEOUT_MS,
+  MAX_EVENTS,
+  MAX_EVENT_BYTES,
+  MAX_FRAME_BYTES,
+  MAX_TIMEOUT_MS,
+  type JsonValue,
+  type Manifest,
+  OFFLINE_AFTER_S,
+  PING_FRAME,
+  PING_INTERVAL_S,
+  PONG_FRAME,
+  PROTOCOL_VERSION,
+  ProtocolError,
+  QUEUE_WAIT_MS,
+  isQuery,
+  normalizeContent,
+  parseFrame,
+  summarizeArgs,
+  validateArgs,
+  validateManifest,
+  validateScpiCommand,
+} from "./protocol";
+
+const ALARM_INTERVAL_MS = 15_000;
+
+interface Attachment {
+  deviceId: string;
+  keyId: string | null; // set by the Worker for header auth, or after a hello with key
+  welcomed: boolean;
+  connectedAt: number;
+  lastRx: number;
+  agentVersion?: string;
+}
+
+interface Pending {
+  id: string;
+  action: string;
+  ws: WebSocket;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (r: Omit<DeviceResult, "duration_ms">) => void;
+  assembler?: ChunkAssembler;
+  head?: { ok: boolean; error?: string };
+}
+
+interface Job {
+  run: () => Promise<Omit<DeviceResult, "duration_ms">>;
+  resolve: (r: Omit<DeviceResult, "duration_ms">) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export interface CallInput {
+  deviceId: string;
+  action: string;
+  args?: Record<string, unknown>;
+  timeoutMs?: number;
+  caller: string;
+  tool: string;
+}
+
+export interface DeviceStatus {
+  device_id: string;
+  online: boolean;
+  last_seen: string | null;
+  connected_since: string | null;
+  agent_version: string | null;
+  manifest: Manifest | null;
+  queue_length: number;
+  busy: boolean;
+}
+
+export interface StoredEvent {
+  ts: string;
+  name: string;
+  data: JsonValue;
+}
+
+function fail(error: string): Omit<DeviceResult, "duration_ms"> {
+  return { ok: false, content: [], error };
+}
+
+function randomId(): string {
+  const b = new Uint8Array(8);
+  crypto.getRandomValues(b);
+  return "r-" + [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+export class DeviceHub extends DurableObject<Env> {
+  private pending = new Map<string, Pending>();
+  private queue: Job[] = [];
+  private busy = false;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Answered by the runtime without waking the object (PROTOCOL.md section 3.8).
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING_FRAME, PONG_FRAME));
+  }
+
+  // -- WebSocket lifecycle ------------------------------------------------------------------
+
+  /** Called by the Worker with an already authorized (header key) or not yet authorized upgrade. */
+  async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("expected a WebSocket upgrade", { status: 426 });
+    }
+    const deviceId = request.headers.get("X-Benchlink-Device") ?? "";
+    const keyId = request.headers.get("X-Benchlink-Key-Id") || null;
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.ctx.acceptWebSocket(server, [deviceId]);
+    const now = Date.now();
+    const att: Attachment = { deviceId, keyId, welcomed: false, connectedAt: now, lastRx: now };
+    server.serializeAttachment(att);
+    await this.ctx.storage.put("device_id", deviceId);
+    await this.scheduleAlarm(now + HELLO_TIMEOUT_MS);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const att = ws.deserializeAttachment() as Attachment;
+    if (typeof message !== "string") {
+      this.closeWith(ws, CLOSE.PROTOCOL, "binary frames are not used", "bad_message");
+      return;
+    }
+    if (message.length > MAX_FRAME_BYTES) {
+      this.closeWith(ws, CLOSE.TOO_LARGE, `frame larger than ${MAX_FRAME_BYTES} bytes`, "too_large");
+      return;
+    }
+    att.lastRx = Date.now();
+    ws.serializeAttachment(att);
+
+    let msg: Record<string, unknown> & { type: string };
+    try {
+      msg = parseFrame(message);
+    } catch (e) {
+      const err = e as ProtocolError;
+      if (!att.welcomed) this.closeWith(ws, CLOSE.PROTOCOL, err.message, err.code);
+      else this.sendJson(ws, { type: "error", code: err.code, message: err.message });
+      return;
+    }
+
+    if (!att.welcomed) {
+      if (msg.type !== "hello") {
+        this.closeWith(ws, CLOSE.PROTOCOL, "the first message must be hello", "bad_message");
+        return;
+      }
+      await this.handleHello(ws, att, msg);
+      return;
+    }
+
+    try {
+      switch (msg.type) {
+        case "response":
+          this.handleResponse(ws, msg);
+          break;
+        case "chunk":
+          this.handleChunk(ws, msg);
+          break;
+        case "event":
+          await this.handleEvent(msg);
+          break;
+        case "ping":
+          ws.send(PONG_FRAME);
+          break;
+        case "pong":
+          break;
+        case "error":
+          console.log(`device ${att.deviceId} reported error: ${String(msg.code)}: ${String(msg.message)}`);
+          break;
+        case "hello":
+          this.sendJson(ws, { type: "error", code: "bad_message", message: "already welcomed" });
+          break;
+        default:
+          this.sendJson(ws, { type: "error", code: "unknown_type", message: `unknown message type '${msg.type}'` });
+      }
+    } catch (e) {
+      const err = e instanceof ProtocolError ? e : new ProtocolError("bad_message", String(e));
+      this.sendJson(ws, { type: "error", code: err.code, message: err.message, id: typeof msg.id === "string" ? msg.id : undefined });
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    await this.onGone(ws, `device disconnected (${code}${reason ? " " + reason : ""})`);
+    try {
+      ws.close(code === 1005 || code === 1006 ? 1000 : code, "bye");
+    } catch {
+      /* already closed */
+    }
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.onGone(ws, "device connection error");
+  }
+
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    let live = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment | null;
+      if (!att) continue;
+      if (!att.welcomed) {
+        if (now - att.connectedAt > HELLO_TIMEOUT_MS) {
+          this.closeWith(ws, CLOSE.TIMEOUT, "no hello received in time", "bad_message");
+          await this.onGone(ws, "no hello");
+          continue;
+        }
+      } else if (now - this.lastTraffic(ws, att) > OFFLINE_AFTER_S * 1000) {
+        this.closeWith(ws, CLOSE.TIMEOUT, `no traffic for ${OFFLINE_AFTER_S} s`);
+        await this.onGone(ws, "device timed out");
+        continue;
+      }
+      live++;
+    }
+    if (live > 0) await this.ctx.storage.setAlarm(now + ALARM_INTERVAL_MS);
+  }
+
+  // -- protocol handlers --------------------------------------------------------------------
+
+  private async handleHello(ws: WebSocket, att: Attachment, msg: Record<string, unknown>): Promise<void> {
+    if (msg.protocol !== PROTOCOL_VERSION) {
+      this.closeWith(ws, CLOSE.PROTOCOL, `unsupported protocol ${String(msg.protocol)}, hub speaks ${PROTOCOL_VERSION}`, "protocol_version");
+      return;
+    }
+    if (msg.device_id !== att.deviceId) {
+      this.closeWith(ws, CLOSE.UNAUTHORIZED, "device_id does not match the key or URL", "unauthorized");
+      return;
+    }
+    if (!att.keyId) {
+      const found = typeof msg.key === "string" ? await db.lookupKey(this.env.DB, msg.key) : null;
+      if (!found || found.device_id !== att.deviceId) {
+        this.closeWith(ws, CLOSE.UNAUTHORIZED, "unknown or revoked key", "unauthorized");
+        return;
+      }
+      att.keyId = found.id;
+    } else if (!(await db.isKeyActive(this.env.DB, att.keyId))) {
+      this.closeWith(ws, CLOSE.REVOKED, "key revoked", "unauthorized");
+      return;
+    }
+    let manifest: Manifest;
+    try {
+      manifest = validateManifest(msg.manifest);
+    } catch (e) {
+      const err = e as ProtocolError;
+      this.closeWith(ws, err.code === "too_large" ? CLOSE.TOO_LARGE : CLOSE.PROTOCOL, err.message, err.code);
+      return;
+    }
+
+    // A new connection replaces the old one.
+    for (const other of this.ctx.getWebSockets()) {
+      if (other === ws) continue;
+      this.failPendingFor(other, "device connection was replaced by a new one");
+      this.closeWith(other, CLOSE.REPLACED, "replaced by a newer connection");
+    }
+
+    att.welcomed = true;
+    att.agentVersion = typeof msg.agent_version === "string" ? msg.agent_version.slice(0, 100) : undefined;
+    ws.serializeAttachment(att);
+    await this.ctx.storage.put({
+      manifest,
+      agent_version: att.agentVersion ?? null,
+      connected_since: new Date(att.connectedAt).toISOString(),
+    });
+    this.sendJson(ws, {
+      type: "welcome",
+      protocol: PROTOCOL_VERSION,
+      device_id: att.deviceId,
+      server_time: new Date().toISOString(),
+      ping_interval_s: PING_INTERVAL_S,
+      offline_after_s: OFFLINE_AFTER_S,
+      max_frame_bytes: MAX_FRAME_BYTES,
+      chunk_bytes: CHUNK_BYTES,
+    });
+    await this.scheduleAlarm(Date.now() + ALARM_INTERVAL_MS);
+    try {
+      await db.updateDeviceInfo(this.env.DB, att.deviceId, manifest.kind, manifest.model);
+      await db.touchKey(this.env.DB, att.keyId);
+    } catch (e) {
+      console.error("D1 update after hello failed", e);
+    }
+  }
+
+  private handleResponse(ws: WebSocket, msg: Record<string, unknown>): void {
+    const id = typeof msg.id === "string" ? msg.id : "";
+    const p = this.pending.get(id);
+    if (!p || p.ws !== ws) {
+      this.sendJson(ws, { type: "error", code: "unknown_request", message: "no pending request with this id", id });
+      return;
+    }
+    const ok = msg.ok === true;
+    const error = typeof msg.error === "string" ? msg.error.slice(0, 4000) : undefined;
+    if (msg.chunks !== undefined) {
+      try {
+        p.assembler = new ChunkAssembler(msg);
+        p.head = { ok, error };
+      } catch (e) {
+        this.finish(p, fail(`invalid chunked response: ${(e as Error).message}`));
+      }
+      return;
+    }
+    this.finish(p, { ok, content: normalizeContent(msg.content), error: ok ? error : error ?? "device reported an error" });
+  }
+
+  private handleChunk(ws: WebSocket, msg: Record<string, unknown>): void {
+    const id = typeof msg.id === "string" ? msg.id : "";
+    const p = this.pending.get(id);
+    if (!p || p.ws !== ws || !p.assembler) {
+      this.sendJson(ws, { type: "error", code: "unknown_request", message: "no chunked response pending with this id", id });
+      return;
+    }
+    let done: boolean;
+    try {
+      done = p.assembler.add(msg);
+    } catch (e) {
+      this.finish(p, fail(`chunk error: ${(e as Error).message}`));
+      return;
+    }
+    if (!done) return;
+    let content: ContentItem[];
+    try {
+      content = p.assembler.content();
+    } catch (e) {
+      this.finish(p, fail(`chunk error: ${(e as Error).message}`));
+      return;
+    }
+    this.finish(p, { ok: p.head!.ok, content, error: p.head!.error });
+  }
+
+  private async handleEvent(msg: Record<string, unknown>): Promise<void> {
+    const name = typeof msg.name === "string" ? msg.name.slice(0, 64) : "";
+    if (!name) throw new ProtocolError("bad_message", "event needs a name");
+    let data = (msg.data ?? null) as JsonValue;
+    if (JSON.stringify(data).length > MAX_EVENT_BYTES) data = { truncated: true };
+    const events = ((await this.ctx.storage.get<StoredEvent[]>("events")) ?? []).slice(-(MAX_EVENTS - 1));
+    events.push({ ts: new Date().toISOString(), name, data });
+    await this.ctx.storage.put("events", events);
+  }
+
+  // -- RPC: called by the Worker ------------------------------------------------------------
+
+  async status(deviceId: string): Promise<DeviceStatus> {
+    const ws = this.activeSocket();
+    const stored = await this.ctx.storage.get(["manifest", "agent_version", "connected_since", "last_seen"]);
+    // Newest of: the stored value (set on disconnect) and any welcomed socket, even a stale one.
+    let last = Date.parse((stored.get("last_seen") as string | undefined) ?? "") || 0;
+    for (const s of this.ctx.getWebSockets()) {
+      const att = s.deserializeAttachment() as Attachment | null;
+      if (att?.welcomed) last = Math.max(last, this.lastTraffic(s, att));
+    }
+    const lastSeen = last ? new Date(last).toISOString() : null;
+    return {
+      device_id: deviceId,
+      online: !!ws,
+      last_seen: lastSeen,
+      connected_since: ws ? ((stored.get("connected_since") as string) ?? null) : null,
+      agent_version: (stored.get("agent_version") as string | undefined) ?? null,
+      manifest: (stored.get("manifest") as Manifest | undefined) ?? null,
+      queue_length: this.queue.length,
+      busy: this.busy,
+    };
+  }
+
+  async events(limit = 20): Promise<StoredEvent[]> {
+    const ev = (await this.ctx.storage.get<StoredEvent[]>("events")) ?? [];
+    return ev.slice(-limit).reverse();
+  }
+
+  /** Run a device action (queued) or an emergency stop (immediate). Writes the audit log. */
+  async call(input: CallInput): Promise<DeviceResult> {
+    const t0 = Date.now();
+    let result: Omit<DeviceResult, "duration_ms">;
+    try {
+      result = await this.callInner(input);
+    } catch (e) {
+      result = fail(e instanceof ProtocolError ? e.message : `hub error: ${String(e)}`);
+    }
+    const duration_ms = Date.now() - t0;
+    try {
+      await db.writeAudit(this.env.DB, {
+        caller: input.caller,
+        device_id: input.deviceId,
+        tool: input.tool,
+        action: input.action,
+        args: summarizeArgs(input.args),
+        ok: result.ok,
+        error: result.error ?? null,
+        duration_ms,
+      });
+    } catch (e) {
+      console.error("audit write failed", e);
+    }
+    return { ...result, duration_ms };
+  }
+
+  private async callInner(input: CallInput): Promise<Omit<DeviceResult, "duration_ms">> {
+    const ws = this.activeSocket();
+    if (!ws) return fail(`device '${input.deviceId}' is offline`);
+    const manifest = await this.ctx.storage.get<Manifest>("manifest");
+    if (!manifest) return fail("device has not sent a manifest");
+
+    let args: Record<string, unknown>;
+    let mutating: boolean;
+    if (input.action === "scpi") {
+      if (!manifest.supports_scpi) return fail("this device does not support raw SCPI");
+      const a = (input.args ?? {}) as Record<string, unknown>;
+      const command = validateScpiCommand(a.command);
+      args = { command };
+      if (a.timeout_ms !== undefined) args.timeout_ms = a.timeout_ms;
+      mutating = !isQuery(command);
+    } else {
+      const spec = manifest.actions.find((a) => a.name === input.action);
+      if (!spec) {
+        return fail(`unknown action '${input.action}'. Available: ${manifest.actions.map((a) => a.name).join(", ")}${manifest.supports_scpi ? ", scpi" : ""}`);
+      }
+      args = validateArgs(input.args, spec.input_schema);
+      mutating = spec.mutating;
+    }
+
+    if (input.action === "emergency_stop") {
+      return this.send(ws, "emergency_stop", {}, ESTOP_TIMEOUT_MS);
+    }
+    if (mutating) {
+      const row = await db.getDevice(this.env.DB, input.deviceId);
+      if (row?.read_only) {
+        return fail(
+          input.action === "scpi"
+            ? "device is read-only: only SCPI queries (commands ending in '?') are allowed"
+            : `device is read-only: action '${input.action}' changes the instrument and is refused`,
+        );
+      }
+    }
+    const timeout = Math.min(Math.max(Math.floor(input.timeoutMs ?? DEFAULT_TIMEOUT_MS), 100), MAX_TIMEOUT_MS);
+    return this.enqueue(async () => {
+      const sock = this.activeSocket();
+      if (!sock) return fail(`device '${input.deviceId}' went offline`);
+      return this.send(sock, input.action, args, timeout);
+    });
+  }
+
+  /** Close connections that use a revoked key (or all, with keyId null). */
+  async disconnect(keyId: string | null, code: number = CLOSE.REVOKED, reason = "key revoked"): Promise<number> {
+    let n = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment | null;
+      if (keyId === null || att?.keyId === keyId) {
+        this.closeWith(ws, code, reason, code === CLOSE.REVOKED ? "unauthorized" : undefined);
+        await this.onGone(ws, reason);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** Forget everything (device deleted). */
+  async reset(): Promise<void> {
+    await this.disconnect(null, CLOSE.REVOKED, "device deleted");
+    await this.ctx.storage.deleteAll();
+  }
+
+  // -- internals ----------------------------------------------------------------------------
+
+  private enqueue(run: Job["run"]): Promise<Omit<DeviceResult, "duration_ms">> {
+    return new Promise((resolve) => {
+      const job: Job = {
+        run,
+        resolve,
+        timer: setTimeout(() => {
+          const i = this.queue.indexOf(job);
+          if (i >= 0) {
+            this.queue.splice(i, 1);
+            resolve(fail(`device busy: request waited more than ${QUEUE_WAIT_MS / 1000} s in the queue`));
+          }
+        }, QUEUE_WAIT_MS),
+      };
+      this.queue.push(job);
+      void this.pump();
+    });
+  }
+
+  private async pump(): Promise<void> {
+    if (this.busy) return;
+    const job = this.queue.shift();
+    if (!job) return;
+    clearTimeout(job.timer);
+    this.busy = true;
+    try {
+      job.resolve(await job.run());
+    } catch (e) {
+      job.resolve(fail(`hub error: ${String(e)}`));
+    } finally {
+      this.busy = false;
+      void this.pump();
+    }
+  }
+
+  private send(ws: WebSocket, action: string, args: Record<string, unknown>, timeoutMs: number): Promise<Omit<DeviceResult, "duration_ms">> {
+    const id = randomId();
+    return new Promise((resolve) => {
+      const p: Pending = {
+        id,
+        action,
+        ws,
+        resolve,
+        timer: setTimeout(() => {
+          if (!this.pending.has(id)) return;
+          this.pending.delete(id);
+          this.sendJson(ws, { type: "cancel", id, reason: "timeout" });
+          resolve(fail(`timeout: no complete response from the device within ${timeoutMs} ms`));
+        }, timeoutMs),
+      };
+      this.pending.set(id, p);
+      try {
+        ws.send(JSON.stringify({ type: "request", id, action, args, timeout_ms: timeoutMs }));
+      } catch (e) {
+        this.finish(p, fail(`could not send to device: ${String(e)}`));
+      }
+    });
+  }
+
+  private finish(p: Pending, r: Omit<DeviceResult, "duration_ms">): void {
+    if (!this.pending.has(p.id)) return;
+    this.pending.delete(p.id);
+    clearTimeout(p.timer);
+    p.resolve(r);
+  }
+
+  private failPendingFor(ws: WebSocket, error: string): void {
+    for (const p of [...this.pending.values()]) {
+      if (p.ws === ws) this.finish(p, fail(error));
+    }
+  }
+
+  private async onGone(ws: WebSocket, reason: string): Promise<void> {
+    this.failPendingFor(ws, reason);
+    const att = ws.deserializeAttachment() as Attachment | null;
+    if (att?.welcomed) {
+      const prev = Date.parse((await this.ctx.storage.get<string>("last_seen")) ?? "") || 0;
+      await this.ctx.storage.put("last_seen", new Date(Math.max(prev, this.lastTraffic(ws, att))).toISOString());
+      // Only one welcomed connection exists; mark it gone so status() does not report it.
+      att.welcomed = false;
+      try {
+        ws.serializeAttachment(att);
+      } catch {
+        /* socket already gone */
+      }
+    }
+  }
+
+  private activeSocket(): WebSocket | null {
+    const now = Date.now();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment | null;
+      if (!att?.welcomed || ws.readyState !== WebSocket.OPEN) continue;
+      if (now - this.lastTraffic(ws, att) > OFFLINE_AFTER_S * 1000) continue;
+      return ws;
+    }
+    return null;
+  }
+
+  private lastTraffic(ws: WebSocket, att: Attachment): number {
+    const auto = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+    return Math.max(att.lastRx, auto ? auto.getTime() : 0);
+  }
+
+  private sendJson(ws: WebSocket, msg: Record<string, unknown>): void {
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      /* closed */
+    }
+  }
+
+  private closeWith(ws: WebSocket, code: number, reason: string, errorCode?: string): void {
+    if (errorCode) this.sendJson(ws, { type: "error", code: errorCode, message: reason });
+    try {
+      ws.close(code, reason.slice(0, 120));
+    } catch {
+      /* already closed */
+    }
+  }
+
+  private async scheduleAlarm(at: number): Promise<void> {
+    const cur = await this.ctx.storage.getAlarm();
+    if (cur === null || cur > at) await this.ctx.storage.setAlarm(at);
+  }
+}

@@ -1,0 +1,73 @@
+// Operations on devices shared by the MCP tools and the dashboard.
+
+import * as db from "./db";
+import type { Env } from "./env";
+import type { CallInput, DeviceStatus, StoredEvent } from "./hub";
+import type { DeviceResult } from "./protocol";
+
+/** The DeviceHub RPC surface (typed by hand: the generated RPC types are too deep for tsc). */
+export interface HubApi {
+  fetch(request: Request): Promise<Response>;
+  status(deviceId: string): Promise<DeviceStatus>;
+  events(limit?: number): Promise<StoredEvent[]>;
+  call(input: CallInput): Promise<DeviceResult>;
+  disconnect(keyId: string | null, code?: number, reason?: string): Promise<number>;
+  reset(): Promise<void>;
+}
+
+export function hub(env: Env, deviceId: string): HubApi {
+  return env.DEVICE_HUB.get(env.DEVICE_HUB.idFromName(deviceId)) as unknown as HubApi;
+}
+
+export interface DeviceSummary {
+  id: string;
+  label: string;
+  kind: string;
+  model: string;
+  vendor: string;
+  online: boolean;
+  last_seen: string | null;
+  read_only: boolean;
+  agent_version: string | null;
+  busy: boolean;
+  queue_length: number;
+}
+
+export async function listDeviceSummaries(env: Env): Promise<DeviceSummary[]> {
+  const rows = await db.listDevices(env.DB);
+  const statuses = await Promise.all(
+    rows.map((r) =>
+      hub(env, r.id)
+        .status(r.id)
+        .catch((): DeviceStatus | null => null),
+    ),
+  );
+  return rows.map((r, i) => {
+    const s = statuses[i];
+    return {
+      id: r.id,
+      label: r.label,
+      kind: s?.manifest?.kind || r.kind,
+      model: s?.manifest?.model || r.model,
+      vendor: s?.manifest?.vendor || "",
+      online: s?.online ?? false,
+      last_seen: s?.last_seen ?? null,
+      read_only: !!r.read_only,
+      agent_version: s?.agent_version ?? null,
+      busy: s?.busy ?? false,
+      queue_length: s?.queue_length ?? 0,
+    };
+  });
+}
+
+export async function emergencyStop(env: Env, target: string, caller: string, tool: string): Promise<Record<string, DeviceResult>> {
+  const ids = target === "all" ? (await db.listDevices(env.DB)).map((d) => d.id) : [target];
+  const results = await Promise.all(
+    ids.map((id) =>
+      hub(env, id)
+        .call({ deviceId: id, action: "emergency_stop", caller, tool })
+        .catch((e: unknown): DeviceResult => ({ ok: false, content: [], error: String(e), duration_ms: 0 })),
+    ),
+  );
+  return Object.fromEntries(ids.map((id, i) => [id, results[i]]));
+}

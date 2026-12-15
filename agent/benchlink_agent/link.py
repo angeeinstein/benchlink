@@ -93,9 +93,16 @@ class DeviceLink:
             kwargs["proxy"] = None
         return kwargs
 
+    def _url(self) -> str:
+        if not self.cfg.key_in_hello:
+            return self.cfg.hub_url
+        # Without the Authorization header the hub routes by this parameter (PROTOCOL.md section 2).
+        sep = "&" if "?" in self.cfg.hub_url else "?"
+        return f"{self.cfg.hub_url}{sep}device_id={self.dev.id}"
+
     async def _session(self, manifest: dict) -> tuple[int | None, bool]:
         self.log.info("connecting to %s", self.cfg.hub_url)
-        async with connect(self.cfg.hub_url, **self._connect_kwargs()) as ws:
+        async with connect(self._url(), **self._connect_kwargs()) as ws:
             self._ws = ws
             try:
                 key = self.dev.key if self.cfg.key_in_hello else None
