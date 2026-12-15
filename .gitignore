@@ -1,0 +1,21 @@
+# secrets and local config
+.env
+.dev.vars
+agent.toml
+*.key
+
+# build / deps
+node_modules/
+.wrangler/
+dist/
+__pycache__/
+*.pyc
+.venv/
+
+# local captures
+*.log
+captures/
+
+# private, installation-specific notes
+LOCAL_NOTES.md
+*.local.md
