@@ -108,6 +108,9 @@ Each example keeps its device logic in a header (`SensorExample.h`, `SimPowerSup
 
 ## Testing without a board, and before connecting to the hub
 
+First time on a real board: [`docs/ESP32_FIRST_TEST.md`](../docs/ESP32_FIRST_TEST.md) goes from an
+empty ESP32 to a device on the hub, step by step.
+
 On the ESP32: point `HUB_URL` at the device test tool on your computer
 (`python benchlink-agent.pyzw conform`, then `ws://<computer>:8799`) and read its report.
 
