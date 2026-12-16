@@ -47,6 +47,15 @@ PONG_FRAME = '{"type":"pong"}'
 STATUSES = ("pass", "note", "fail", "skip")
 
 
+def _no_constant(name: str):
+    raise ValueError(f"{name} is not JSON")
+
+
+def loads(text: str | bytes):
+    """json.loads, but strict like the hub's JSON.parse: no NaN, Infinity or -Infinity."""
+    return json.loads(text, parse_constant=_no_constant)
+
+
 # -- report ------------------------------------------------------------------------------------
 
 
@@ -156,7 +165,7 @@ class Pending:
         if msg.get("ok") is False and not isinstance(msg.get("error"), str):
             self.findings.append(("note", "failed response without an 'error' text"))
         n = msg.get("chunks")
-        if n is None:
+        if "chunks" not in msg:  # present but null is an invalid count, as in the hub
             self.findings.extend(rules.check_content(msg.get("content")))
             content = msg.get("content")
             self.content = content if isinstance(content, list) else []  # the finding above says why
@@ -221,7 +230,7 @@ class Pending:
                 elif item.get("type") == "text":
                     item["text"] = data.decode("utf-8")
                 elif item.get("type") == "json":
-                    item["data"] = json.loads(data.decode("utf-8"))
+                    item["data"] = loads(data.decode("utf-8"))
                 else:
                     self.findings.append(("fail", f"cannot chunk content type {json.dumps(item.get('type'))}"))
             except (UnicodeDecodeError, ValueError) as exc:
@@ -269,9 +278,9 @@ class Session:
                     sev = "fail" if size > rules.MAX_FRAME_BYTES else "note"
                     self.problems.append((sev, f"frame of {size} bytes; welcome said max_frame_bytes {self.max_frame_bytes} (the hub closes with 4413 above {rules.MAX_FRAME_BYTES})"))
                 try:
-                    msg = json.loads(frame)
-                except ValueError:
-                    self.problems.append(("fail", f"frame is not valid JSON: {frame[:60]!r}"))
+                    msg = loads(frame)
+                except ValueError as exc:
+                    self.problems.append(("fail", f"frame is not valid JSON ({exc}): {frame[:60]!r}"))
                     continue
                 if not isinstance(msg, dict) or not isinstance(msg.get("type"), str):
                     self.problems.append(("fail", f"message is not an object with a string 'type': {frame[:60]!r}"))
@@ -397,7 +406,7 @@ class Conformance:
             arr.hello_after_s = time.monotonic() - arr.opened
             size = len(frame.encode("utf-8")) if isinstance(frame, str) else len(frame)
             try:
-                msg = json.loads(frame) if isinstance(frame, str) else None
+                msg = loads(frame) if isinstance(frame, str) else None
             except ValueError:
                 msg = None
             if size > rules.MAX_FRAME_BYTES:

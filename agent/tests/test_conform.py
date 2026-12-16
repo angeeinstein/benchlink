@@ -220,6 +220,22 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         tool, _ = await self.hello_run({"type": "hello", "protocol": True, "device_id": "boolproto", "manifest": manifest}, {"Authorization": f"Bearer {KEY}"})
         self.assertTrue(any(c.name == "connect: hello" and c.status == "fail" and "protocol" in c.detail for c in tool.report.checks), "\n".join(tool.lines))
 
+    def test_strict_json_and_null_chunks(self):
+        from benchlink_agent.conform import loads
+        from benchlink_agent import protocol
+        for bad in ('{"v": NaN}', '{"v": Infinity}', '[-Infinity]'):
+            with self.assertRaises(ValueError):
+                loads(bad)
+        # the agent never sends them: non-finite numbers become null
+        self.assertEqual(protocol.dumps({"a": float("nan"), "b": [1.5, float("inf")], "c": {"d": -float("inf")}}), '{"a":null,"b":[1.5,null],"c":{"d":null}}')
+        frames = protocol.response_frames("r1", True, [{"type": "json", "data": {"x": [float("nan")] * 5000}}], chunk_bytes=4096, max_frame_bytes=8192)
+        self.assertGreater(len(frames), 2)
+        payload = b"".join(base64.b64decode(loads(f)["data_b64"]) for f in frames[1:])
+        self.assertEqual(loads(payload.decode())["x"][:2], [None, None])
+        p = Pending("r1", "x", 4)
+        p.on_response(0, {"type": "response", "id": "r1", "ok": True, "chunks": None, "content": []})
+        self.assertTrue(any(sev == "fail" and "chunks" in text for sev, text in p.findings), p.findings)
+
     def test_chunk_seq_true_is_not_1(self):
         p = Pending("r1", "x", 4)
         p.on_response(0, {"type": "response", "id": "r1", "ok": True, "chunks": 2, "content": [{"type": "text", "chunked": True}]})
