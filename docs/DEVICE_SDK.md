@@ -157,7 +157,9 @@ to add). Everything else (connection, protocol, telemetry, events, the window) c
 `ws://<pc>:8799`, any key) and it runs the checks below and prints a report. It needs no
 account, no Cloudflare and no internet, so it works for anyone building a device.
 
-Checks, each pass/fail with the reason:
+Each check reports **pass**, **note** or **fail** with the reason. Only what `PROTOCOL.md` requires
+("must") can fail; what it recommends ("should") gives a note, so a device that follows the
+protocol always passes, even when it does not implement every recommendation.
 
 - **Connect**: `hello` within 10 s, protocol version, manifest valid (the same rules as the hub),
   `emergency_stop` present, action names and schemas valid.
@@ -165,7 +167,8 @@ Checks, each pass/fail with the reason:
 - **Requests**: unknown action and invalid arguments answered with `ok: false`; every declared
   read-only action without required arguments answers; responses carry the request id.
 - **Emergency stop**: answered while another request is still running, within 2 s.
-- **Cancel**: a cancelled request does not answer late.
+- **Cancel**: the device keeps working after a `cancel` (the next request is answered). A late
+  answer to the cancelled request is allowed (`PROTOCOL.md` 3.7) and only gives a note.
 - **Large answers**: chunks are in order, complete and under the frame limit.
 - **Telemetry and events**: no telemetry when the hub does not announce it; batches respect the
   interval; event levels valid.
