@@ -71,6 +71,21 @@ python -m benchlink_agent -c agent.toml local mho934 scpi '{"command": ":WAV:PRE
 Actions that can change the instrument (`run`, `stop`, `single`, `emergency_stop`, non-query
 `scpi`) are refused unless `--allow-mutating` is given.
 
+## Testing a device against the protocol
+
+`conform` is a hub on your computer that checks whether a device (your own firmware, an agent, a
+driver) speaks protocol v1 correctly, and prints a report with pass / note / fail per check:
+
+```bash
+python -m benchlink_agent conform                    # listens on port 8799, any device key
+python -m benchlink_agent conform --skip emergency_stop --quick
+```
+
+Point the device at the address it prints (`ws://<this computer>:8799/device/connect`). It calls
+the device's read-only actions and `emergency_stop` (not other actions that change something).
+To try it with the agent itself: set `url = "ws://127.0.0.1:8799"` in a copy of `agent.toml` and
+run the agent with it. All checks and options: [`docs/DEVICE_SDK.md`](../docs/DEVICE_SDK.md#test-tool-for-devices).
+
 ## Drivers
 
 | Driver | Actions |

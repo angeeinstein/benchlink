@@ -153,36 +153,75 @@ to add). Everything else (connection, protocol, telemetry, events, the window) c
 
 ## Test tool for devices
 
-`python -m benchlink_agent.conform` acts as a hub on your computer. Point a device at it (hub URL
-`ws://<pc>:8799`, any key) and it runs the checks below and prints a report. It needs no
-account, no Cloudflare and no internet, so it works for anyone building a device.
+A hub on your computer that checks whether a device speaks the protocol correctly. It needs no
+account, no Cloudflare and no internet, so it works for anyone building a device:
 
-Each check reports **pass**, **note** or **fail** with the reason. Only what `PROTOCOL.md` requires
-("must") can fail; what it recommends ("should") gives a note, so a device that follows the
-protocol always passes, even when it does not implement every recommendation.
+```bash
+python -m benchlink_agent.conform              # from agent/, or:
+python benchlink-agent.pyzw conform            # the single-file agent
+```
 
-- **Connect**: `hello` within 10 s, protocol version, manifest valid (the same rules as the hub),
-  `emergency_stop` present, action names and schemas valid.
-- **Keepalive**: answers `ping`, sends pings on the interval from `welcome`.
-- **Requests**: unknown action and invalid arguments answered with `ok: false`; every declared
-  read-only action without required arguments answers; responses carry the request id.
-- **Emergency stop**: answered while another request is still running, within 2 s.
+It prints the address to point the device at (`ws://<this computer>:8799/device/connect`, any
+device key), waits for the device and runs the checks below. Each line of the report is:
+
+| Result | Meaning |
+|---|---|
+| **pass** | the device does what `PROTOCOL.md` asks |
+| **note** | a "should" is not followed, or something the hub quietly ignores (an invalid trait, a missing description, ...) |
+| **fail** | a "must" is broken: the device will not work properly with the hub |
+| **skip** | not tested: the device does not use the feature, or `--skip` |
+
+A device that follows the protocol always passes, even when it does not implement every
+recommendation. The exit code is 1 if a check failed; `--json report.json` also writes the report
+as JSON.
+
+**What the tool calls on the device:** every read-only action (`mutating: false`) that needs no
+arguments, the first read-only action with required arguments once *without* them (it must be
+refused), `*IDN?` if the device offers raw SCPI, and **`emergency_stop`** (safe state, e.g.
+outputs off). It never calls other mutating actions. `--skip emergency_stop,screenshot` leaves
+actions out.
+
+The checks:
+
+- **Connect**: `hello` within 10 s, protocol version, device id, the key (header, or in `hello`
+  with `?device_id=` in the URL), manifest valid by the hub's rules (`emergency_stop` present and
+  `mutating: true`, names, schemas, access levels, traits, telemetry channels).
+- **Keepalive**: answers the hub's `ping`; sends pings on the interval from `welcome`, byte for
+  byte `{"type":"ping"}`.
+- **Unknown message type**: answered with `error` `unknown_type`, connection stays open.
+- **Requests**: an unknown action is answered with `ok: false`; every read-only action without
+  required arguments answers (content items valid, ids echoed); unknown fields in a request are
+  ignored.
 - **Cancel**: the device keeps working after a `cancel` (the next request is answered). A late
   answer to the cancelled request is allowed (`PROTOCOL.md` 3.7) and only gives a note.
-- **Large answers**: chunks are in order, complete and under the frame limit.
-- **Telemetry and events**: no telemetry when the hub does not announce it; batches respect the
-  interval; event levels valid.
-- **Reconnect**: after the tool closes the connection the device comes back with backoff; after
-  close code `4401` it waits longer; `safe_state_entered` reported if the device uses the library.
+- **Emergency stop**: answered within 2 s, also while another request is running (the slowest
+  read-only action is started just before it); the other request is still answered.
+- **Large answers**: chunks in order, complete, of `chunk_bytes`, decodable. The Python agent
+  chunks only frames above `max_frame_bytes`; `--max-frame-bytes 65536 --chunk-bytes 16384`
+  makes screenshots and similar answers chunked.
+- **Telemetry and events**: telemetry accepted by the hub, at most one message per
+  `telemetry_interval_s`, channels declared; event names and levels valid.
+- **Messages**: only JSON text frames, within `max_frame_bytes`.
+- **Reconnect**: after the tool closes the connection (`4408`) the device comes back with
+  backoff; the tool then acts as an older hub without `features`, and the device must not send
+  telemetry. A `safe_state_entered` event is reported if the device sends one (devices built with
+  the library do; for others check the safe state on the device itself). Last, after close code
+  `4401` the device should wait 60 s before it retries; this takes up to 75 s, `--quick` leaves
+  it out.
 
-The same checks run in CI against the Python agent with its simulators, and against the ESP32
-examples built for the PC. To keep the tool and the hub from drifting apart, the manifest and
-message rules are kept as shared test cases (JSON files in `protocol/`) used by the Worker's unit
-tests and the tool alike.
+Options: `--port`, `--device-id` (test only this device; others are refused), `--key` (accept only
+this key), `--timeout` (per action, default 30 s), `--ping-interval` and `--telemetry-interval`
+(sent in `welcome`, defaults 5 s and 2 s), `--chunk-bytes`, `--max-frame-bytes`, `--wait`.
+
+The same tool runs in CI against the Python agent with its simulated scope and power supply, and
+against a deliberately broken device (`agent/tests/test_conform.py`); the ESP32 examples built for
+the PC will follow. The hub's manifest and telemetry rules are kept as shared test cases in
+`protocol/cases/`, checked by the Worker's unit tests and by the tool's rules
+(`agent/benchlink_agent/rules.py`) alike, so the two cannot drift apart.
 
 ## Status and order
 
-1. Test tool, with the shared test cases.
+1. Test tool, with the shared test cases: **done**.
 2. ESP32 library: portable core and POSIX transport, CI against the test tool; then the ESP32
    transport, examples, and a check on real boards.
 3. `rd60xx_power_supply` example, once the RD60xx is on the bench.

@@ -64,6 +64,8 @@ def main() -> int:
         time.sleep(1)
         devs = {d["id"]: d["online"] for d in json.loads(b.request("GET", e2e.HUB + "/dashboard/api/devices")[2]) if d["id"] in keys}
         ok &= e2e.check("single file: devices offline after the window closed", not any(devs.values()), str(devs))
+        c = subprocess.run([PYTHON, "-S", PYZW, "conform", "--help"], capture_output=True, text=True, timeout=30)
+        ok &= e2e.check("single file: the device test tool starts (conform --help)", c.returncode == 0 and "--skip" in c.stdout, c.stderr[-300:])
     finally:
         if proc.poll() is None:
             proc.kill()

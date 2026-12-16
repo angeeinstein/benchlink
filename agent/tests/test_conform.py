@@ -1,0 +1,244 @@
+"""The device test tool: its rules (shared cases with the hub) and full runs against good and
+broken devices."""
+
+import asyncio
+import base64
+import json
+import unittest
+from pathlib import Path
+
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
+
+from benchlink_agent import config, rules
+from benchlink_agent.conform import Conformance
+from benchlink_agent.drivers import create_driver
+from benchlink_agent.link import DeviceLink
+from benchlink_agent.sim.fake_rigol import FakeRigol
+
+CASES = Path(__file__).resolve().parents[2] / "protocol" / "cases"
+KEY = "k" * 43
+
+
+class SharedCasesTest(unittest.TestCase):
+    """protocol/cases/*.json: the Worker's unit tests check the same cases."""
+
+    def test_manifest_cases(self):
+        cases = json.loads((CASES / "manifest.json").read_text())["cases"]
+        self.assertGreater(len(cases), 10)
+        for c in cases:
+            with self.subTest(c["name"]):
+                if not c["valid"]:
+                    with self.assertRaises(rules.RuleError) as cm:
+                        rules.validate_manifest(c["manifest"])
+                    self.assertEqual(cm.exception.code, c["code"])
+                    self.assertIn(c["error"], cm.exception.message)
+                    continue
+                m, _ = rules.validate_manifest(c["manifest"])
+                e = c.get("expect", {})
+                names = [a["name"] for a in m["actions"]]
+                if "actions" in e:
+                    self.assertEqual(names, e["actions"])
+                for key in ("kind", "vendor", "supports_scpi"):
+                    if key in e:
+                        self.assertEqual(m[key], e[key])
+                if "traits" in e:
+                    self.assertEqual(m.get("traits"), e["traits"])
+                if "telemetry" in e:
+                    got = [t["name"] for t in m["telemetry"]] if "telemetry" in m else None
+                    self.assertEqual(got, e["telemetry"])
+                if "access" in e:
+                    self.assertEqual({a["name"]: a["access"] for a in m["actions"] if "access" in a}, e["access"])
+                if "mutating" in e:
+                    self.assertEqual({a["name"]: a["mutating"] for a in m["actions"]}, e["mutating"])
+                for name, schema in e.get("schemas", {}).items():
+                    self.assertEqual(next(a for a in m["actions"] if a["name"] == name)["input_schema"], schema)
+
+    def test_telemetry_cases(self):
+        cases = json.loads((CASES / "telemetry.json").read_text())["cases"]
+        for c in cases:
+            with self.subTest(c["name"]):
+                if not c["valid"]:
+                    with self.assertRaises(rules.RuleError) as cm:
+                        rules.parse_telemetry(c["message"], 1765862400.0)
+                    self.assertEqual(cm.exception.code, c["code"])
+                    self.assertIn(c["error"], cm.exception.message)
+                    continue
+                samples = rules.parse_telemetry(c["message"], 1765862400.0)
+                self.assertEqual(len(samples), c["count"])
+                if "values" in c:
+                    self.assertEqual(samples[0][1], c["values"])
+
+
+ES = {"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": True}
+
+
+class FindingsTest(unittest.TestCase):
+    def sev(self, manifest):
+        _, findings = rules.validate_manifest(manifest)
+        return findings
+
+    def test_clean_manifest_has_no_findings(self):
+        m = {"vendor": "ACME", "model": "X", "kind": "generic", "description": "a device", "actions": [ES]}
+        self.assertEqual(self.sev(m), [])
+
+    def test_emergency_stop_must_be_mutating(self):
+        f = self.sev({"description": "d", "actions": [dict(ES, mutating=False)]})
+        self.assertIn("fail", [s for s, _ in f])
+
+    def test_notes(self):
+        m = {
+            "description": "d",
+            "traits": ["power_output/1", "Bad"],
+            "actions": [
+                ES,
+                {"name": "a", "mutating": True, "access": "admin", "input_schema": {"type": "object", "required": ["x"]}},
+                {"name": "b", "description": "b", "input_schema": {"type": "object", "properties": {"v": {"type": "float", "ui": {"widget": "slider"}}}}},
+            ],
+        }
+        text = " | ".join(t for s, t in self.sev(m) if s == "note")
+        for part in ("Bad", "unknown access", "no description", "not in properties", "mutating is missing", '"float"', "slider"):
+            self.assertIn(part, text)
+
+    def test_content_and_events(self):
+        self.assertEqual(rules.check_content([{"type": "text", "text": "x"}, {"type": "json", "data": 1}, {"type": "image", "mime_type": "image/png", "data": "iVBORw=="}]), [])
+        bad = rules.check_content([{"type": "text"}, {"type": "image", "data": "%%%"}, {"type": "video"}])
+        self.assertEqual([s for s, _ in bad], ["fail", "fail", "note", "fail"])
+        self.assertEqual(rules.check_event({"name": "x", "level": "warning", "data": {}}), [])
+        self.assertEqual(rules.check_event({"data": 1})[0][0], "fail")
+        self.assertEqual(rules.check_event({"name": "x", "level": "critical"})[0][0], "note")
+
+
+def statuses(report):
+    out: dict[str, set] = {}
+    for c in report.checks:
+        out.setdefault(c.status, set()).add(c.name)
+    return out
+
+
+class ConformRunTest(unittest.IsolatedAsyncioTestCase):
+    """Full runs of the tool on a local port (quick mode, short intervals)."""
+
+    def tool(self, **kw):
+        lines = []
+        opts = dict(host="127.0.0.1", port=0, quick=True, ping_interval_s=0.5, telemetry_interval_s=0.5, action_timeout_s=3, reply_timeout_s=1.5, wait_s=10, out=lines.append)
+        opts.update(kw)
+        t = Conformance(**opts)
+        t.lines = lines
+        return t
+
+    async def run_with_agent(self, tool, device: dict, key_in_hello=False):
+        task = asyncio.ensure_future(tool.run())
+        await asyncio.wait_for(tool.listening.wait(), 5)
+        cfg = config.from_dict({"hub": {"url": f"ws://127.0.0.1:{tool.port}", "key_in_hello": key_in_hello}, "device": [dict(device, key=KEY)]})
+        dev = cfg.devices[0]
+        drv = create_driver(dev.driver, dev.id, dev.raw)
+        await drv.start()
+        link = DeviceLink(cfg, dev, drv)
+        lt = asyncio.ensure_future(link.run())
+        try:
+            report = await asyncio.wait_for(task, 60)
+        finally:
+            await link.stop()
+            await asyncio.wait_for(lt, 5)
+            await drv.close()
+        return report
+
+    async def test_simulated_power_supply_passes(self):
+        tool = self.tool()
+        report = await self.run_with_agent(tool, {"id": "psu-sim", "driver": "sim_psu"})
+        st = statuses(report)
+        self.assertFalse(report.failed, "\n".join(tool.lines))
+        self.assertNotIn("note", st, "\n".join(tool.lines))
+        for name in ("connect: manifest", "emergency stop", "telemetry", "reconnect", "telemetry: older hub", "keepalive: device pings", "cancel"):
+            self.assertIn(name, st["pass"], name)
+
+    async def test_simulated_scope_passes_with_chunks(self):
+        sim = FakeRigol(seed=3)
+        port = await sim.start()
+        try:
+            tool = self.tool(max_frame_bytes=65536, chunk_bytes=16384)
+            report = await self.run_with_agent(tool, {"id": "scope-sim", "driver": "rigol_mho", "host": "127.0.0.1", "port": port}, key_in_hello=True)
+        finally:
+            await sim.stop()
+        st = statuses(report)
+        self.assertFalse(report.failed, "\n".join(tool.lines))
+        for name in ("large answers", "request: screenshot", "request: scpi", "request: missing argument"):
+            self.assertIn(name, st["pass"], "\n".join(tool.lines))
+        self.assertTrue(any("key in the hello" in c.detail for c in report.checks))
+
+    async def test_refused_manifest_ends_the_run(self):
+        tool = self.tool()
+        task = asyncio.ensure_future(tool.run())
+        await asyncio.wait_for(tool.listening.wait(), 5)
+        async with connect(f"ws://127.0.0.1:{tool.port}/device/connect", additional_headers={"Authorization": f"Bearer {KEY}"}, proxy=None) as ws:
+            await ws.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "bad", "manifest": {"actions": []}}))
+            with self.assertRaises(ConnectionClosed):
+                await asyncio.wait_for(ws.recv(), 5)
+            self.assertEqual(ws.close_code, 4400)
+        report = await asyncio.wait_for(task, 10)
+        self.assertEqual([(c.status, c.name) for c in report.checks if c.status == "fail"], [("fail", "connect: manifest")])
+
+    async def test_broken_device_is_caught(self):
+        tool = self.tool()
+        task = asyncio.ensure_future(tool.run())
+        await asyncio.wait_for(tool.listening.wait(), 5)
+        dev = asyncio.ensure_future(broken_device(tool.port))
+        try:
+            report = await asyncio.wait_for(task, 60)
+        finally:
+            dev.cancel()
+            await asyncio.gather(dev, return_exceptions=True)
+        st = statuses(report)
+        log = "\n".join(tool.lines)
+        for name in ("connect: manifest", "keepalive: hub ping", "request: unknown action", "request: read", "messages", "large answers"):
+            self.assertIn(name, st.get("fail", set()), log)
+        for name in ("unknown message type", "keepalive: ping format", "telemetry", "reconnect", "telemetry: older hub"):
+            self.assertIn(name, st.get("note", set()), log)
+
+
+async def broken_device(port: int) -> None:
+    """A device that gets many things wrong, to see the tool catch them."""
+    manifest = {
+        "vendor": "ACME", "model": "Broken", "kind": "generic", "description": "breaks rules",
+        "actions": [
+            {"name": "read", "description": "read something", "input_schema": {"type": "object"}, "mutating": False},
+            dict(ES, mutating=False),  # must be true
+        ],
+    }
+    while True:
+        try:
+            async with connect(f"ws://127.0.0.1:{port}/device/connect", additional_headers={"Authorization": f"Bearer {KEY}"}, proxy=None) as ws:
+                await ws.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "broken", "agent_version": "broken/1", "manifest": manifest}))
+                welcome = json.loads(await ws.recv())
+                await ws.send(b"\x00binary")  # only text frames are allowed
+
+                async def chatter():
+                    while True:
+                        await ws.send(json.dumps({"type": "ping", "n": 1}))  # not byte-exact
+                        await ws.send(json.dumps({"type": "telemetry", "values": {"v": 1}}))  # also without features
+                        await asyncio.sleep(0.2)
+
+                side = asyncio.ensure_future(chatter())
+                try:
+                    async for frame in ws:
+                        msg = json.loads(frame)
+                        if msg["type"] != "request":
+                            continue  # no pong, no error for unknown types
+                        if msg["action"] == "emergency_stop":
+                            await ws.send(json.dumps({"type": "response", "id": msg["id"], "ok": True, "content": [{"type": "text", "text": "off"}]}))
+                        elif msg["action"] == "read":
+                            data = base64.b64encode(b"x" * 10).decode()
+                            await ws.send(json.dumps({"type": "response", "id": msg["id"], "ok": True, "chunks": 2, "content": [{"type": "text", "chunked": True}]}))
+                            await ws.send(json.dumps({"type": "chunk", "id": msg["id"], "seq": 1, "data_b64": data}))  # out of order
+                        # unknown actions: no answer at all
+                finally:
+                    side.cancel()
+                    assert welcome["type"] == "welcome"
+        except (OSError, ConnectionClosed):
+            pass
+        await asyncio.sleep(0.05)  # reconnects without backoff
+
+
+if __name__ == "__main__":
+    unittest.main()
