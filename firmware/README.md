@@ -81,7 +81,9 @@ What the library does for you:
 - **Arguments are checked** (types, ranges, required, unknown arguments, choices) before your
   handler runs.
 - **Answers**: `r.text(...)`, `r.json()["key"] = value`, `r.image(data, len)`, `r.largeText(...)`,
-  `r.error("why")`. Large answers go out in chunks without copying. A handler that needs time calls
+  `r.error("why")`. Large answers go out in chunks without copying (the data must stay valid
+  until `send()` returns; between the chunks the library handles incoming messages, so an
+  emergency stop is not held up by a long transfer). A handler that needs time calls
   `r.defer()`, keeps the `Reply` and finishes it later from `loop()` with `send()` or `error()`;
   `onCancel` tells you when the hub gave up on it.
 - **Emergency stop** is built in: it runs your `onEmergencyStop` the moment it arrives, also

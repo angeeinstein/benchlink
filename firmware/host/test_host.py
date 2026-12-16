@@ -10,6 +10,7 @@
 """
 
 import asyncio
+import base64
 import json
 import os
 import subprocess
@@ -88,6 +89,7 @@ class Hub:
         self.new_msg = asyncio.Event()
         self.n = 0
         self.handshake_delay = 0.0
+        self.chunk_bytes = 49152
 
     async def process_request(self, connection, request):
         if self.handshake_delay:
@@ -99,7 +101,7 @@ class Hub:
         assert hello["type"] == "hello", hello
         self.hello = hello
         await ws.send(json.dumps({"type": "welcome", "protocol": 1, "device_id": hello["device_id"], "server_time": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
-                                  "ping_interval_s": 1, "offline_after_s": 60, "max_frame_bytes": 262144, "chunk_bytes": 49152, "features": ["telemetry", "event_levels"], "telemetry_interval_s": 1}))
+                                  "ping_interval_s": 1, "offline_after_s": 60, "max_frame_bytes": 262144, "chunk_bytes": self.chunk_bytes, "features": ["telemetry", "event_levels"], "telemetry_interval_s": 1}))
         self.ws = ws
         self.welcomes += 1
         self.connected.set()
@@ -144,6 +146,40 @@ class Hub:
 
     def event(self, name):
         return next((m for m in self.msgs if m.get("type") == "event" and m.get("name") == name), None)
+
+
+@unittest.skipUnless(BIN.exists(), f"build the host examples first ({BIN} missing)")
+class SensorTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.hub = Hub()
+        self.hub.chunk_bytes = 1024  # the CSV log (about 12 KB) goes out in 12 chunks
+        self.server = await serve(self.hub.handler, "127.0.0.1", 0)
+        self.proc = start_device("sensor", self.server.sockets[0].getsockname()[1], "sensor-host")
+        await asyncio.wait_for(self.hub.connected.wait(), 10)
+
+    async def asyncTearDown(self):
+        log = stop_device(self.proc)
+        self.server.close()
+        await self.server.wait_closed()
+        self.assertNotIn("Sanitizer", log)
+
+    async def test_emergency_stop_is_answered_between_the_chunks_of_a_large_answer(self):
+        h = self.hub
+        ws = h.ws
+        # both requests in one write, so they are waiting on the device together
+        for rid, action in (("big", "get_log"), ("stop", "emergency_stop")):
+            ws.protocol.send_text(json.dumps({"type": "request", "id": rid, "action": action, "args": {}, "timeout_ms": 10000}).encode())
+        ws.transport.write(b"".join(ws.protocol.data_to_send()))
+        head = await h.wait_for(lambda m: m.get("type") == "response" and m.get("id") == "big")
+        n = head["chunks"]
+        await h.wait_for(lambda m: m.get("type") == "chunk" and m.get("id") == "big" and m.get("seq") == n - 1)
+        order = [(m["type"], m.get("id"), m.get("seq")) for m in h.msgs if m.get("id") in ("big", "stop")]
+        stop_at = order.index(("response", "stop", None))
+        last_at = order.index(("chunk", "big", n - 1))
+        self.assertLess(stop_at, last_at, order)  # not after the whole transfer
+        data = b"".join(base64.b64decode(m["data_b64"]) for m in h.msgs if m.get("type") == "chunk" and m.get("id") == "big")
+        self.assertTrue(data.startswith(b"time_s,temperature_c,humidity_pct\n"))
+        self.assertEqual(data.count(b"\n"), 601)
 
 
 @unittest.skipUnless(BIN.exists(), f"build the host examples first ({BIN} missing)")

@@ -614,6 +614,7 @@ int Device::allocSlot(const std::string& id, const std::string& action) {
     if (s.used) continue;
     s.used = true;
     s.deferred = false;
+    s.sending = false;
     s.gen = ++gen_;
     s.id = id;
     s.action = action;
@@ -629,11 +630,12 @@ int Device::allocSlot(const std::string& id, const std::string& action) {
 Slot* Device::slotOf(const Reply& r) {
   if (r.d_ != this || r.slot_ < 0 || r.slot_ >= kSlots) return nullptr;
   Slot& s = slots_[r.slot_];
-  return s.used && s.gen == r.gen_ ? &s : nullptr;
+  return s.used && !s.sending && s.gen == r.gen_ ? &s : nullptr;
 }
 
 void Device::freeSlot(Slot& s) {
   s.used = false;
+  s.sending = false;
   s.content.clear();
   s.blob = nullptr;
   s.blobLen = 0;
@@ -661,6 +663,11 @@ void Device::handleRequest(JsonObjectConst msg) {
   ActionSpec* spec = nullptr;
   for (ActionSpec& a : actions_)
     if (a.name == name) spec = &a;
+  if (inTransfer_ && !(spec && spec->name == "emergency_stop")) {
+    // the hub sends one request at a time; only emergency_stop comes in between
+    respondError(ws_, id, "busy sending a large answer; try again");
+    return;
+  }
   if (!spec) {
     respondError(ws_, id, std::string("unknown action '") + name + "'");
     return;
@@ -695,7 +702,7 @@ void Device::runEmergencyStop(Reply& r) {
   int ended = 0;
   for (int i = 0; i < kSlots; i++) {
     Slot& s = slots_[i];
-    if (!s.used || i == r.slot_) continue;
+    if (!s.used || s.sending || i == r.slot_) continue;  // a reply being sent is already answered
     Reply other(this, i, s.gen);
     for (ActionSpec& a : actions_)
       if (a.name == s.action && a.onCancel) a.onCancel(other);
@@ -767,12 +774,28 @@ void Device::finish(Slot& s, bool ok, const std::string& error) {
     return;
   }
   ws_.sendText(out);
-  for (size_t seq = 0; seq < chunks && ws_.isOpen(); seq++) {
+  if (!chunks) {
+    freeSlot(s);
+    return;
+  }
+  // The chunks: between them, messages that came in are handled, so an emergency_stop runs at once
+  // (PROTOCOL.md 3.4) and a cancel ends the transfer. The data must stay valid until this returns.
+  const int idx = (int)(&s - slots_);
+  const uint32_t gen = s.gen;
+  const uint8_t* blob = s.blob;
+  const size_t blobLen = s.blobLen;
+  const std::string id = s.id;
+  s.sending = true;
+  bool outer = !inTransfer_;
+  inTransfer_ = true;
+  for (size_t seq = 0; seq < chunks; seq++) {
+    Slot& cur = slots_[idx];
+    if (!ws_.isOpen() || state_ != State::Online || !cur.used || cur.gen != gen) break;  // closed or cancelled
     size_t off = seq * chunkBytes_;
-    size_t part = s.blobLen - off < chunkBytes_ ? s.blobLen - off : chunkBytes_;
+    size_t part = blobLen - off < chunkBytes_ ? blobLen - off : chunkBytes_;
     JsonDocument h;
     h["type"] = "chunk";
-    h["id"] = s.id;
+    h["id"] = id;
     h["seq"] = seq;
     h["data_b64"] = "";
     std::string prefix;
@@ -783,12 +806,15 @@ void Device::finish(Slot& s, bool ok, const std::string& error) {
     char b64[1024];
     for (size_t i = 0; i < part; i += 768) {
       size_t n = part - i < 768 ? part - i : 768;
-      base64EncodeTo(s.blob + off + i, n, b64);
+      base64EncodeTo(blob + off + i, n, b64);
       ws_.writePart(b64, base64Length(n));
     }
     ws_.writePart("\"}", 2);
+    if (seq + 1 < chunks) ws_.poll(*this);
   }
-  freeSlot(s);
+  if (outer) inTransfer_ = false;
+  Slot& done = slots_[idx];
+  if (done.used && done.gen == gen) freeSlot(done);
 }
 
 // -- telemetry and events -----------------------------------------------------------------------

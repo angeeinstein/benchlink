@@ -157,6 +157,7 @@ class TelemetryBuilder {
 struct Slot {
   bool used = false;
   bool deferred = false;
+  bool sending = false;  // answered, chunks still going out: no longer the handler's
   uint32_t gen = 0;
   std::string id, action;
   JsonDocument content;
@@ -274,6 +275,7 @@ class Device : private WebSocket::Listener {
   JsonDocument samples_;  // pending telemetry samples [{t, values}]
   size_t sampleCount_ = 0;
   std::vector<std::string> events_;  // serialized, waiting to be sent
+  bool inTransfer_ = false;          // sending the chunks of a large answer
 };
 
 }  // namespace benchlink
