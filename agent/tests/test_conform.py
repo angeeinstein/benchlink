@@ -197,6 +197,36 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         report = await asyncio.wait_for(task, 10)
         self.assertEqual([(c.status, c.name) for c in report.checks if c.status == "fail"], [("fail", "connect: manifest")])
 
+    async def hello_run(self, hello: dict, headers: dict) -> tuple:
+        tool = self.tool()
+        task = asyncio.ensure_future(tool.run())
+        await asyncio.wait_for(tool.listening.wait(), 5)
+        async with connect(f"ws://127.0.0.1:{tool.port}/device/connect", additional_headers=headers, proxy=None) as ws:
+            await ws.send(json.dumps(hello))
+            first = json.loads(await asyncio.wait_for(ws.recv(), 5)) if hello.get("protocol") is not True else None
+            await ws.close()
+        tool._tested_id = None
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return tool, first
+
+    async def test_hello_like_the_hub(self):
+        manifest = {"description": "d", "actions": [ES]}
+        # "bearer" in any case is accepted, as by the hub
+        tool, first = await self.hello_run({"type": "hello", "protocol": 1, "device_id": "lower", "agent_version": "t/1", "manifest": manifest}, {"Authorization": f"bearer  {KEY}"})
+        self.assertEqual(first["type"], "welcome")
+        self.assertTrue(any(c.name == "connect: hello" and c.status == "pass" for c in tool.report.checks), "\n".join(tool.lines))
+        # protocol true is not 1
+        tool, _ = await self.hello_run({"type": "hello", "protocol": True, "device_id": "boolproto", "manifest": manifest}, {"Authorization": f"Bearer {KEY}"})
+        self.assertTrue(any(c.name == "connect: hello" and c.status == "fail" and "protocol" in c.detail for c in tool.report.checks), "\n".join(tool.lines))
+
+    def test_chunk_seq_true_is_not_1(self):
+        p = Pending("r1", "x", 4)
+        p.on_response(0, {"type": "response", "id": "r1", "ok": True, "chunks": 2, "content": [{"type": "text", "chunked": True}]})
+        p.on_chunk(0, {"type": "chunk", "id": "r1", "seq": 0, "data_b64": base64.b64encode(b"abcd").decode()})
+        p.on_chunk(0, {"type": "chunk", "id": "r1", "seq": True, "data_b64": base64.b64encode(b"ef").decode()})
+        self.assertTrue(any(sev == "fail" and "seq" in text for sev, text in p.findings), p.findings)
+
     async def test_oversized_hello_is_refused_like_the_hub(self):
         tool = self.tool()
         task = asyncio.ensure_future(tool.run())

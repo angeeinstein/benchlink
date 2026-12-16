@@ -23,6 +23,7 @@ import asyncio
 import base64
 import binascii
 import json
+import re
 import socket
 import sys
 import time
@@ -179,7 +180,8 @@ class Pending:
         if self.done.is_set():
             self.findings.append(("fail", f"chunk seq {msg.get('seq')} after all {self.head.get('chunks')} chunks"))
             return
-        if msg.get("seq") != len(self.chunks):
+        seq = msg.get("seq")
+        if seq != len(self.chunks) or isinstance(seq, bool):
             self.findings.append(("fail", f"chunk seq {msg.get('seq')}, expected {len(self.chunks)} (in order, from 0)"))
             self._finish(now)
             return
@@ -550,7 +552,7 @@ class Conformance:
             return None
         h = arr.hello
         problems: list[rules.Finding] = []
-        if h.get("protocol") != 1:
+        if h.get("protocol") != 1 or isinstance(h.get("protocol"), bool):  # strict, like the hub: true is not 1
             r.add("fail", f"{name}: hello", f"protocol is {json.dumps(h.get('protocol'))}, must be 1")
             await self._close(arr, 4400, "unsupported protocol")
             return None
@@ -564,7 +566,8 @@ class Conformance:
             await self._close(arr, 4401, "wrong device_id")
             return None
         # the key: header preferred, else in hello with ?device_id= in the URL (PROTOCOL.md 2)
-        bearer = arr.auth[7:].strip() if arr.auth and arr.auth.startswith("Bearer ") else None
+        m = re.fullmatch(r"Bearer\s+(\S+)", arr.auth or "", re.IGNORECASE)  # as the hub parses it
+        bearer = m.group(1) if m else None
         key = bearer or (h.get("key") if isinstance(h.get("key"), str) else None)
         if not key:
             r.add("fail", f"{name}: key", "no key: send 'Authorization: Bearer <key>' or the key in hello")
