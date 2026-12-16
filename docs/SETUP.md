@@ -307,6 +307,8 @@ For the end-to-end tests with a simulated scope, a fake GitHub and a fake Cloudf
 | Device shows offline although the agent runs | the agent log; the hub marks a device offline after 60 s without traffic |
 | Build fails: database or KV namespace not found | the ids in `wrangler.jsonc` must belong to the Cloudflare account you deploy to (step 2) |
 | Build fails at `d1 migrations apply` with an authentication or permission error | add **D1 → Edit** to the Workers Builds API token (step 3) |
+| Secrets were saved in the dashboard but the Worker still reports them missing | each dashboard change creates a new *version*; check under **Deployments** that it is the active one, otherwise use "⋯" → **Deploy** / **Promote version** on it |
+| A push to `main` starts no build | GitHub shows no "Workers Builds" check on the commit: check Settings → Builds (connected repository, production branch `main`, automatic builds on, build watch paths) and the Cloudflare Workers and Pages GitHub app's repository access; Cloudflare's fix is to reinstall the app. To build by hand, create a Deploy Hook (Settings → Builds → Deploy Hooks) and send a POST to its URL |
 | Every page says "benchlink is not configured" | the message lists the missing secrets or vars for the current `AUTH_MODE` |
 | Access mode: "Cloudflare Access token rejected: token is for another Access application" | `ACCESS_AUD` must be the AUD tag of the application in step 2 of the Access section |
 | Access mode: device gets an Access login page or HTTP 302/403 | the Bypass application for `device/connect` is missing |
