@@ -22,6 +22,14 @@ E2E_SLOW=1 agent/.venv/bin/python e2e/e2e.py   # also the 60 s "hung agent" offl
 
 `GITHUB_OAUTH_BASE` / `GITHUB_API_BASE` exist only for this test; never set them in production.
 
+Dashboard forms in a real browser (catches what plain HTTP requests cannot, e.g. the `Origin`
+header a browser actually sends), with the same `wrangler dev` running:
+
+```bash
+(cd e2e && npm init -y && npm install playwright && npx playwright install chromium)
+agent/.venv/bin/python e2e/browser_check.py
+```
+
 ## Cloudflare Access mode
 
 A fake Access server publishes a test signing key; the test signs tokens with it and sends them in
