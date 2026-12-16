@@ -155,7 +155,8 @@ class Pending:
         n = msg.get("chunks")
         if n is None:
             self.findings.extend(rules.check_content(msg.get("content")))
-            self.content = msg.get("content") or []
+            content = msg.get("content")
+            self.content = content if isinstance(content, list) else []  # the finding above says why
             self._finish(now)
             return
         content = msg.get("content")
@@ -287,7 +288,8 @@ class Session:
         elif t == "pong":
             self.pong.set()
         elif t in ("response", "chunk"):
-            p = self.pending.get(msg.get("id"))
+            rid = msg.get("id")
+            p = self.pending.get(rid) if isinstance(rid, str) else None
             if p is None:
                 self.stray.append(f"{t} for unknown id {json.dumps(msg.get('id'))}")
             elif t == "response":
@@ -679,7 +681,7 @@ class Conformance:
             else:
                 p = await self._call(s, "scpi", "request: scpi", {"command": "*IDN?"})
                 if p:
-                    texts = [i.get("text") for i in p.content if isinstance(i, dict) and i.get("type") == "text"]
+                    texts = [i["text"] for i in p.content if isinstance(i, dict) and i.get("type") == "text" and isinstance(i.get("text"), str)]
                     if not p.ok:
                         p.findings.append(("note", f"*IDN? failed: {p.error}"))
                     elif not texts:

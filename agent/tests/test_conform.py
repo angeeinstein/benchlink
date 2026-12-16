@@ -209,7 +209,7 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(dev, return_exceptions=True)
         st = statuses(report)
         log = "\n".join(tool.lines)
-        for name in ("connect: manifest", "keepalive: hub ping", "request: unknown action", "request: read", "messages", "large answers"):
+        for name in ("connect: manifest", "keepalive: hub ping", "request: unknown action", "request: read", "request: weird", "messages", "large answers"):
             self.assertIn(name, st.get("fail", set()), log)
         for name in ("unknown message type", "keepalive: ping format", "telemetry", "reconnect", "telemetry: older hub"):
             self.assertIn(name, st.get("note", set()), log)
@@ -234,6 +234,7 @@ async def broken_device(port: int) -> None:
         "vendor": "ACME", "model": "Broken", "kind": "generic", "description": "breaks rules",
         "actions": [
             {"name": "read", "description": "read something", "input_schema": {"type": "object"}, "mutating": False},
+            {"name": "weird", "description": "answers oddly", "input_schema": {"type": "object"}, "mutating": False},
             dict(ES, mutating=False),  # must be true
         ],
     }
@@ -262,6 +263,9 @@ async def broken_device(port: int) -> None:
                             data = base64.b64encode(b"x" * 10).decode()
                             await ws.send(json.dumps({"type": "response", "id": msg["id"], "ok": True, "chunks": 2, "content": [{"type": "text", "chunked": True}]}))
                             await ws.send(json.dumps({"type": "chunk", "id": msg["id"], "seq": 1, "data_b64": data}))  # out of order
+                        elif msg["action"] == "weird":
+                            await ws.send(json.dumps({"type": "response", "id": [1], "ok": True}))  # id is not a string
+                            await ws.send(json.dumps({"type": "response", "id": msg["id"], "ok": True, "content": 7}))
                         # unknown actions: no answer at all
                 finally:
                     side.cancel()
