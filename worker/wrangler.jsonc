@@ -12,6 +12,10 @@
     // github mode: the URL MCP clients connect to; tokens are bound to it. For `wrangler dev`,
     // .dev.vars overrides it with http://localhost:8787/mcp.
     "MCP_RESOURCE": "https://benchlink.angeeinstein.stream/mcp",
+    // github mode: OAuth app client id (public, it is part of every login URL) and the GitHub
+    // logins that may use benchlink (comma-separated). The client secret stays a secret.
+    "GITHUB_CLIENT_ID": "Ov23liplh9nTFDPiTQR6",
+    "ALLOWED_GITHUB_LOGINS": "angeeinstein",
     // access mode: your Zero Trust team domain and the Access application's AUD tag
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": ""
@@ -34,8 +38,9 @@
   "dev": { "port": 8787, "host": "localhost:8787" },
   // Custom domain on the angeeinstein.stream zone: the first deploy creates the DNS record and certificate.
   "routes": [{ "pattern": "benchlink.angeeinstein.stream", "custom_domain": true }],
-  // Secrets (wrangler secret put …): COOKIE_ENCRYPTION_KEY in both modes; github mode:
-  // GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, ALLOWED_GITHUB_LOGINS; access mode, optional: ALLOWED_EMAILS.
+  // Secrets (dashboard or `wrangler secret put`): COOKIE_ENCRYPTION_KEY in both modes; github mode:
+  // GITHUB_CLIENT_SECRET; access mode, optional: ALLOWED_EMAILS. Plain variables set only in the
+  // dashboard are removed by the next deploy, so non-secret settings belong in "vars" above.
   // They are not declared in a "secrets" block on purpose: the set depends on AUTH_MODE, and a
   // declared block would make `wrangler dev` ignore the others in .dev.vars. The Worker reports
   // missing ones on every request.
