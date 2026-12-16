@@ -27,6 +27,13 @@ can-lab.
 | [`docs/RIGOL_MHO900.md`](docs/RIGOL_MHO900.md) | SCPI notes for the MHO900 series |
 | [`e2e/`](e2e) | end-to-end test: Worker + agent + simulated scope + fake GitHub |
 
+## Dashboard
+
+At `/`, behind the same login as the MCP endpoint (GitHub or Cloudflare Access): devices and their
+online state, keys, read-only switch, emergency stop, audit log, and a **control page per device**
+(screenshot, all manifest actions as forms, waveform plot, SCPI console) for using the instruments
+by hand.
+
 ## MCP tools
 
 | Tool | Purpose |
@@ -41,7 +48,7 @@ can-lab.
 ## Status
 
 Phase 1 is implemented and tested against a simulated MHO934: 69 agent tests, 32 Worker tests, and
-end-to-end runs through the real Worker runtime (`wrangler dev`): 44 checks in GitHub mode, 23 in
+end-to-end runs through the real Worker runtime (`wrangler dev`): 47 checks in GitHub mode (49 with the slow offline check), 23 in
 Cloudflare Access mode. Not done yet: the
 deployment (needs your accounts, see [SETUP.md](docs/SETUP.md)) and the checks against the real
 instrument (see [HARDWARE_CHECKS.md](docs/HARDWARE_CHECKS.md)).

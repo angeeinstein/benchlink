@@ -127,7 +127,11 @@ From the dashboard you can also:
 - **Revoke** a key, which disconnects the device immediately;
 - make a device **read-only**: mutating actions and non-query SCPI commands are then refused;
 - run the **emergency stop** for one device or for all;
-- see the recent requests (audit log) and device events.
+- see the recent requests (audit log) and device events;
+- **control a device by hand**: click its name to open its control page, with a screenshot view
+  (refresh button, optional auto-refresh), a form for every action in the device's manifest
+  (waveforms are plotted), an SCPI console, and an emergency stop. These requests use the same queue,
+  read-only rules and audit log as Claude's (caller `dashboard:<login>`).
 
 ## 7. Configure and start the agent
 

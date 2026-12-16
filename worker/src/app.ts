@@ -17,6 +17,7 @@ import {
   sign,
   verify,
 } from "./auth";
+import { controlPage } from "./control";
 import { consentPage, dashboardPage, loginPage, messagePage, type DashboardData } from "./dashboard";
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries } from "./devices";
@@ -36,7 +37,7 @@ function redirect(location: string, headers?: Headers): Response {
 function html(body: string, status = 200, headers?: Headers): Response {
   const h = new Headers(headers);
   h.set("Content-Type", "text/html; charset=utf-8");
-  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'");
+  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'");
   // No form-action: browsers apply it to the whole redirect chain after the consent form
   // (benchlink -> GitHub -> benchlink -> the MCP client, e.g. claude.ai), which would break login.
   h.set("X-Frame-Options", "DENY");
@@ -246,6 +247,49 @@ app.post("/dashboard/estop", async (c) => {
   const lines = Object.entries(results).map(([id, res]) => `${id}: ${res.ok ? "stopped" : `FAILED (${res.error})`}`);
   const allOk = Object.values(results).every((x) => x.ok);
   return renderDashboard(c.env, r.s, { kind: allOk ? "info" : "error", text: `Emergency stop: ${lines.join("; ") || "no devices"}` }, allOk ? 200 : 502);
+});
+
+// -- manual control -----------------------------------------------------------------------------
+
+app.get("/devices/:id", async (c) => {
+  const s = await readSession(c.env, c.req.raw);
+  if (!s) return redirect("/");
+  const id = c.req.param("id");
+  const row = DEVICE_ID_RE.test(id) ? await db.getDevice(c.env.DB, id) : null;
+  if (!row) return html(messagePage("benchlink", `Unknown device '${id}'.`), 404);
+  const st = await hub(c.env, id).status(id);
+  return html(
+    controlPage({
+      login: s.login,
+      csrf: s.csrf,
+      device: { id, label: row.label, online: st.online, last_seen: st.last_seen, read_only: !!row.read_only, agent_version: st.agent_version },
+      manifest: st.manifest,
+    }),
+  );
+});
+
+/** JSON API for the control page: same queue, read-only rules and audit log as the MCP tools. */
+app.post("/dashboard/api/call", async (c) => {
+  const s = await readSession(c.env, c.req.raw);
+  if (!s) return c.json({ ok: false, error: "not logged in", content: [], duration_ms: 0 }, 401);
+  const origin = c.req.header("Origin");
+  if (origin && origin !== new URL(c.req.url).origin) return c.json({ ok: false, error: "cross-origin request refused", content: [], duration_ms: 0 }, 403);
+  if (c.req.header("X-CSRF-Token") !== s.csrf) return c.json({ ok: false, error: "invalid CSRF token, reload the page", content: [], duration_ms: 0 }, 403);
+  let body: { device_id?: unknown; action?: unknown; args?: unknown; timeout_ms?: unknown };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false, error: "body must be JSON", content: [], duration_ms: 0 }, 400);
+  }
+  const id = typeof body.device_id === "string" ? body.device_id : "";
+  const action = typeof body.action === "string" ? body.action : "";
+  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return c.json({ ok: false, error: `unknown device '${id}'`, content: [], duration_ms: 0 }, 404);
+  if (!action) return c.json({ ok: false, error: "action is required", content: [], duration_ms: 0 }, 400);
+  const caller = `dashboard:${s.login}`;
+  if (action === "emergency_stop") return c.json((await emergencyStop(c.env, id, caller, "dashboard"))[id]);
+  const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {};
+  const timeoutMs = typeof body.timeout_ms === "number" ? body.timeout_ms : undefined;
+  return c.json(await hub(c.env, id).call({ deviceId: id, action, args, timeoutMs, caller, tool: "dashboard" }));
 });
 
 // -- devices ------------------------------------------------------------------------------------

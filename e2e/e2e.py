@@ -404,6 +404,19 @@ def main() -> int:
     check("9. emergency_stop(all) succeeds while a long request is queued", estop_ok and outputs_off, text_of(r)[:200])
     check("9. ...without waiting for the queue", dt < 2.5, f"{dt:.2f} s")
 
+    # control page (manual use from the dashboard)
+    st, _, body = admin.request("GET", HUB + "/devices/mho934")
+    check("control page renders with actions and SCPI console", st == 200 and b"SCPI console" in body and b'"get_waveform"' in body)
+    api_h = {"Content-Type": "application/json", "X-CSRF-Token": csrf, "Origin": HUB}
+    st, _, body = admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "identify", "args": {}}), api_h)
+    check("control API runs an action", st == 200 and "MHO934" in body.decode(), body[:120].decode())
+    st, _, body = admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "identify"}), dict(api_h, **{"X-CSRF-Token": "x"}))
+    check("control API requires the CSRF token", st == 403)
+    st, _, body = Browser().request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "identify"}), api_h)
+    check("control API requires a login", st == 401)
+    audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="mho934", limit=3)))
+    check("manual calls are audited as dashboard:<login>", audit[0]["caller"] == "dashboard:alice", str(audit[0]))
+
     # 6 wrong key, key in hello, revoke
     import websockets.sync.client as wsc
 

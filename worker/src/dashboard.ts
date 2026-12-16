@@ -6,8 +6,9 @@ import type { DeviceSummary } from "./devices";
 import type { StoredEvent } from "./hub";
 
 const CSS = `
-:root{--bg:#f7f7f5;--fg:#1d1d1b;--mut:#6b6b66;--line:#deded8;--ok:#1f7a3a;--bad:#b42318;--warn:#9a6700;--card:#fff}
-@media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#ececea;--mut:#9b9b95;--line:#33332f;--ok:#4cc276;--bad:#ff6b5b;--warn:#e3b341;--card:#1f1f1d}}
+:root{--bg:#f7f7f5;--fg:#1d1d1b;--mut:#6b6b66;--line:#deded8;--ok:#1f7a3a;--bad:#b42318;--warn:#9a6700;--card:#fff;--link:#1f5fbf}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--fg:#ececea;--mut:#9b9b95;--line:#33332f;--ok:#4cc276;--bad:#ff6b5b;--warn:#e3b341;--card:#1f1f1d;--link:#7aaeff}}
+a{color:var(--link)}
 *{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--fg)}
 header{display:flex;align-items:center;gap:16px;padding:12px 24px;border-bottom:1px solid var(--line);background:var(--card)}
 header h1{font-size:16px;margin:0;flex:1}main{padding:20px 24px;max-width:1200px}
@@ -25,7 +26,7 @@ input[type=text]{font:inherit;padding:4px 8px;border:1px solid var(--line);borde
 .key{font-family:ui-monospace,monospace;font-size:15px;padding:10px;border:1px dashed var(--warn);border-radius:6px;word-break:break-all;user-select:all}
 `;
 
-function layout(title: string, body: string, login?: string, csrf?: string): string {
+export function layout(title: string, body: string, login?: string, csrf?: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${e(title)}</title><style>${CSS}</style></head><body>
 <header><h1>benchlink</h1>${
@@ -93,7 +94,7 @@ export function dashboardPage(d: DashboardData): string {
             .join("")
         : `<span class="mut">no active key</span>`;
       return `<tr>
-<td><span class="dot ${dev.online ? "on" : ""}"></span><b>${e(dev.id)}</b>${dev.label ? `<div class="mut">${e(dev.label)}</div>` : ""}</td>
+<td><span class="dot ${dev.online ? "on" : ""}"></span><a href="/devices/${encodeURIComponent(dev.id)}"><b>${e(dev.id)}</b></a>${dev.label ? `<div class="mut">${e(dev.label)}</div>` : ""}</td>
 <td>${e([dev.vendor, dev.model].filter(Boolean).join(" ") || "–")}<div class="mut">${e(dev.kind || "")}</div></td>
 <td>${dev.online ? `<span class="ok">online</span>` : `<span class="mut">offline</span>`}<div class="mut">seen ${e(ago(dev.last_seen))}</div>${dev.busy ? `<div class="mut">busy, ${dev.queue_length} queued</div>` : ""}</td>
 <td><form class="inline" method="post" action="/dashboard/devices/readonly">${csrf}<input type="hidden" name="device_id" value="${e(dev.id)}"><input type="hidden" name="read_only" value="${dev.read_only ? "0" : "1"}">
@@ -129,7 +130,7 @@ ${dev.read_only ? `<b>read-only</b>` : "read/write"}<br><button>${dev.read_only 
 <section><h2>Recent requests</h2><div class="scroll"><table><tr><th>Time (UTC)</th><th>Caller</th><th>Device</th><th>Tool / action</th><th>Args</th><th>Result</th><th>Duration</th></tr>
 ${auditRows || `<tr><td colspan="7" class="mut">Nothing yet.</td></tr>`}</table></div></section>
 ${eventRows ? `<section><h2>Device events</h2><table><tr><th>Time (UTC)</th><th>Device</th><th>Event</th><th>Data</th></tr>${eventRows}</table></section>` : ""}
-<p class="mut">MCP endpoint: <code>/mcp</code>. Page reloads every 15 s. <a href="/">Reload</a></p>
+<p class="mut">Click a device to control it by hand. MCP endpoint: <code>/mcp</code>. Page reloads every 15 s. <a href="/">Reload</a></p>
 <script>setTimeout(()=>{if(!document.querySelector('.key')&&!document.activeElement.matches('input'))location.href='/'},15000)</script>`;
   return layout("benchlink", body, d.login, d.csrf);
 }
