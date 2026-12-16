@@ -7,31 +7,87 @@ in [`docs/DEVICE_SDK.md`](../docs/DEVICE_SDK.md) and the protocol in
 
 | Path | What |
 |---|---|
-| [`benchlink/`](benchlink) | the Arduino library `Benchlink` (`src/`, `examples/`, `library.properties`, `library.json`) |
-| [`host/`](host) | the same library built for a PC: unit tests, and the examples as devices for the test tool |
+| [`benchlink/`](benchlink) | the library: an Arduino library *and* an ESP-IDF component (`src/`, `examples/`, `library.json`, `library.properties`, `CMakeLists.txt`, `idf_component.yml`) |
+| [`examples/espidf/`](examples/espidf) | ESP-IDF project (PlatformIO with `framework = espidf`, or `idf.py`): the simulated power supply |
+| [`examples/pio-arduino/`](examples/pio-arduino) | PlatformIO project for the Arduino framework (the `sim_power_supply` sketch) |
+| [`host/`](host) | the library on a PC (unit tests, examples against the test tool) and in QEMU (`host/qemu`) |
 
-## Requirements
+## Frameworks and tools
 
-- An ESP32, ESP32-S3 or ESP32-C3 with the Arduino core for ESP32 **3.x** (Arduino IDE, arduino-cli
-  or PlatformIO with a 3.x platform). CI compiles the examples with 3.3.13 and 3.0.7.
-- [ArduinoJson](https://arduinojson.org) 7 (Library Manager).
-- Nothing else: the WebSocket client is part of the library.
+The same library and the same device code (`SimPowerSupply.h`, `SensorExample.h`) work with:
 
-Size: the examples take about 1.1 MB of flash (85–88 % of the default 1.3 MB app partition, mostly
-the core's WiFi and TLS stack) and about 15 % of the RAM. For bigger firmware choose a partition
-scheme with a larger app partition, e.g. *Huge APP* in the Arduino IDE (Tools → Partition Scheme)
-or `board_build.partitions = huge_app.csv` in PlatformIO.
+| Framework | Tools | Status |
+|---|---|---|
+| **ESP-IDF 5.x** | PlatformIO (`framework = espidf`), `idf.py` | CI builds for ESP32, ESP32-C3, ESP32-S3; runs in QEMU against the test tool (`ws://` and `wss://`) |
+| **Arduino core 3.x** | PlatformIO (pioarduino platform), Arduino IDE, arduino-cli | CI builds 3.3.13 and 3.0.7 |
+| **Arduino core 2.x** | PlatformIO (its own `espressif32` platform), with C++17 | CI builds |
 
-## Install
+ESP32, ESP32-S3 and ESP32-C3. Dependencies: [ArduinoJson](https://arduinojson.org) 7, nothing else
+(the WebSocket client is part of the library; ArduinoJson is a header library that works without
+Arduino too). Not yet run on a real board.
 
+Size: WiFi and TLS take about 1 MB of flash before your code. ESP-IDF: the example uses the
+*single app, large* partition table (1.5 MB) and `-Os` (see its `sdkconfig.defaults`), and is
+about 0.9 MB. Arduino: about 1.1 MB, 85–88 % of the default app partition; for bigger firmware
+choose *Huge APP* (Arduino IDE: Tools → Partition Scheme; PlatformIO:
+`board_build.partitions = huge_app.csv`).
+
+## Use it with PlatformIO and ESP-IDF
+
+The library is an ESP-IDF component; PlatformIO builds it like any other component. In your
+project (or start from [`examples/espidf`](examples/espidf)):
+
+1. `CMakeLists.txt` in the project folder, before `include(... project.cmake)`:
+
+   ```cmake
+   list(APPEND EXTRA_COMPONENT_DIRS "path/to/benchlink/firmware/benchlink")
+   ```
+
+   (or copy/link `firmware/benchlink` into the project's `components/` folder).
+2. Your `src/CMakeLists.txt` (or `main/` with idf.py): `PRIV_REQUIRES benchlink`.
+3. Nothing in `lib_deps`: ArduinoJson comes from the ESP Component Registry through the
+   component's `idf_component.yml` (fetched on the first build). Offline: build with
+   `IDF_COMPONENT_MANAGER=0` and point `BENCHLINK_ARDUINOJSON_DIR` to a folder with
+   `ArduinoJson.h`.
+
+```cpp
+#include <Benchlink.h>
+
+static Benchlink bl;
+
+static void benchlinkTask(void*) {
+  for (;;) { bl.loop(); vTaskDelay(1); }
+}
+
+extern "C" void app_main() {
+  benchlink::wifiConnect("wifi", "password");   // optional helper; or your own WiFi code
+  bl.hub("wss://benchlink.example.com").device("heater1", "key from the dashboard");
+  bl.action("read_temperature", "Temperature of the plate in °C")
+    .handler([](benchlink::Args&, benchlink::Reply& r) { r.json()["celsius"] = readTemp(); });
+  bl.onEmergencyStop([] { setHeater(0); });
+  bl.begin();
+  xTaskCreate(benchlinkTask, "benchlink", 8192, nullptr, 5, nullptr);  // TLS needs the stack
+}
+```
+
+On ESP-IDF the library logs with `ESP_LOG` (tag `benchlink`), checks the hub's certificate with
+ESP-IDF's CA bundle (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE`, on by default), and uses `esp-tls`.
+`benchlink::wifiConnect()` sets up NVS, the network interface and WiFi and reconnects by itself;
+projects with their own WiFi or Ethernet code skip it. Build and flash:
+`pio run -e esp32 -t upload -t monitor`, or `idf.py set-target esp32 && idf.py build flash monitor`.
+
+## Use it with the Arduino framework
+
+- **PlatformIO**: `lib_deps = bblanchon/ArduinoJson@^7.4.3` and the library folder
+  (`symlink://path/to/firmware/benchlink`), see [`examples/pio-arduino`](examples/pio-arduino).
+  For core 3.x use the pioarduino platform; PlatformIO's own `espressif32` platform has core 2.x,
+  which needs `build_flags = -std=gnu++17` (and `build_unflags = -std=gnu++11`).
 - **Arduino IDE**: copy (or link) `firmware/benchlink` into your sketchbook's `libraries` folder,
   e.g. `~/Arduino/libraries/Benchlink`, and install ArduinoJson from the Library Manager. The
   examples then appear under *File → Examples → Benchlink*.
 - **arduino-cli**: `arduino-cli compile --library path/to/firmware/benchlink --fqbn esp32:esp32:esp32 <sketch>`.
-- **PlatformIO**: `lib_deps = bblanchon/ArduinoJson@^7` plus the library folder, e.g.
-  `lib_extra_dirs = path/to/firmware` (needs a platform with the Arduino core 3.x).
 
-## A device in a few lines
+## A device in a few lines (Arduino)
 
 ```cpp
 #include <WiFi.h>
@@ -103,8 +159,9 @@ What the library does for you:
 | [`sensor`](benchlink/examples/sensor) | read-only actions, telemetry, a large answer (CSV log) sent in chunks |
 | [`sim_power_supply`](benchlink/examples/sim_power_supply) | the Python `sim_psu` as firmware: hard limits, protection trip with a dashboard-only reset, access levels, events, telemetry, a ramp that answers later, safe state on connection loss |
 
-Each example keeps its device logic in a header (`SensorExample.h`, `SimPowerSupply.h`) and its
-`.ino` only adds WiFi and the hub settings, so the same code also runs on a PC.
+Each example keeps its device logic in a header (`SensorExample.h`, `SimPowerSupply.h`); the `.ino`
+(Arduino) or `examples/espidf/main/main.cpp` (ESP-IDF) only adds WiFi and the hub settings, so the
+same device code runs on both frameworks and on a PC.
 
 ## Testing without a board, and before connecting to the hub
 
@@ -123,10 +180,23 @@ python firmware/host/test_host.py -v                        # examples against t
 build/firmware/run_example sim_power_supply ws://127.0.0.1:8799 psu-test anykey   # by hand
 ```
 
+In QEMU (the ESP-IDF build as real ESP32 code, with emulated Ethernet instead of WiFi), with
+ESP-IDF 5.x in the environment and its `qemu-xtensa` installed
+(`python $IDF_PATH/tools/idf_tools.py install qemu-xtensa`):
+
+```bash
+firmware/host/qemu/run_qemu.sh --quick          # ws://
+firmware/host/qemu/run_qemu.sh --tls --quick    # wss:// with a throwaway test CA (rootCA)
+```
+
+The device test tool also serves `wss://` for a device's own TLS: `conform --tls-cert cert.pem
+--tls-key key.pem`, with the device trusting that certificate's CA (`bl.rootCA(pem)`).
+
 ## Status
 
 Done: connection, protocol, actions, deferred answers, chunks, telemetry, events, emergency stop,
-safe state; examples; PC build and tests; CI builds for ESP32, ESP32-S3 and ESP32-C3. Not yet
-checked on a real board. Planned (`docs/DEVICE_SDK.md`): the Limits module (hard limits in NVS),
+safe state; Arduino and ESP-IDF (PlatformIO, idf.py, Arduino IDE); examples; PC build and tests;
+QEMU runs of the ESP-IDF build; CI builds for ESP32, ESP32-S3 and ESP32-C3. Not yet checked on a
+real board. Planned (`docs/DEVICE_SDK.md`): the Limits module (hard limits in NVS),
 the Scpi module, trait helpers (`PowerOutput`), provisioning over the serial console, and the
 RD60xx power supply example.

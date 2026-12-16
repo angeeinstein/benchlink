@@ -1,7 +1,7 @@
-// Root certificates the ESP32 trusts for wss:// when the core has no built-in CA bundle
-// (arduino-esp32 before 3.3.12): Let's Encrypt (ISRG), Google Trust Services, SSL.com and
-// DigiCert, which issue the certificates of Cloudflare and most hosts. From the Mozilla CA list
-// (via certifi). For a hub with another CA: Benchlink::rootCA(pem).
+// Root certificates the ESP32 trusts for wss:// when no CA bundle is available (arduino-esp32
+// before 3.3.12, or ESP-IDF without CONFIG_MBEDTLS_CERTIFICATE_BUNDLE): Let's Encrypt (ISRG),
+// Google Trust Services, SSL.com and DigiCert, which issue the certificates of Cloudflare and most
+// hosts. From the Mozilla CA list (via certifi). For a hub with another CA: Benchlink::rootCA(pem).
 #pragma once
 
 namespace benchlink {

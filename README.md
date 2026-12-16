@@ -30,7 +30,7 @@ can-lab.
 | [`docs/DEVICE_SDK.md`](docs/DEVICE_SDK.md) | building your own devices: the three ways to connect, ESP32 library (design), the device test tool (`benchlink-agent conform`) |
 | [`docs/ANDROID_AGENT.md`](docs/ANDROID_AGENT.md) | the agent as an Android app for instruments that run Android, installed over ADB (design) |
 | [`docs/ESP32_FIRST_TEST.md`](docs/ESP32_FIRST_TEST.md) | first test of the ESP32 library on a real board: test tool, hub, safety checks |
-| [`firmware/`](firmware) | `Benchlink` library for your own ESP32 firmware: connection, protocol, safety rules; examples; PC build for tests |
+| [`firmware/`](firmware) | `Benchlink` library for your own ESP32 firmware (ESP-IDF and Arduino; PlatformIO, idf.py, Arduino IDE): connection, protocol, safety rules; examples; PC and QEMU tests |
 | [`protocol/cases/`](protocol/cases) | shared test cases for the hub's manifest and telemetry rules (Worker tests and the device test tool) |
 | [`e2e/`](e2e) | end-to-end test: Worker + agent + simulated scope + fake GitHub |
 

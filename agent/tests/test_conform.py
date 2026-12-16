@@ -4,6 +4,11 @@ broken devices."""
 import asyncio
 import base64
 import json
+import os
+import shutil
+import ssl
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -296,6 +301,24 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         tool, first = await self.hello_run(json.loads(hello), {"Authorization": f"Bearer {KEY}"})
         self.assertEqual(first["type"], "welcome")
         self.assertTrue(any(c.name == "connect: manifest" and "\\ud800" in c.detail for c in tool.report.checks), "\n".join(tool.lines))
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
+    async def test_tls(self):
+        tmp = tempfile.mkdtemp()
+        cert, key = os.path.join(tmp, "c.pem"), os.path.join(tmp, "k.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert], check=True, capture_output=True)
+        tool = self.tool(tls_cert=cert, tls_key=key)
+        task = asyncio.ensure_future(tool.run())
+        await asyncio.wait_for(tool.listening.wait(), 5)
+        self.assertTrue(any(line.strip().startswith("wss://") for line in tool.lines), tool.lines)
+        ctx = ssl.create_default_context(cafile=cert)
+        hello = {"type": "hello", "protocol": 1, "device_id": "tls1", "agent_version": "t/1", "manifest": {"description": "d", "actions": [ES]}}
+        async with connect(f"wss://127.0.0.1:{tool.port}/device/connect", ssl=ctx, additional_headers={"Authorization": f"Bearer {KEY}"}, proxy=None) as ws:
+            await ws.send(json.dumps(hello))
+            self.assertEqual(json.loads(await asyncio.wait_for(ws.recv(), 5))["type"], "welcome")
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     async def test_oversized_hello_is_refused_like_the_hub(self):
         tool = self.tool()

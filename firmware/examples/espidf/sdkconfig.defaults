@@ -1,0 +1,5 @@
+# The CA bundle checks the hub's certificate (on by default; listed so it is not turned off)
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+# WiFi + TLS take about 1 MB: the default 1 MB app partition is too small on some chips
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y

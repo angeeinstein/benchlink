@@ -1,0 +1,8 @@
+version: "0.1.0"
+description: "benchlink device library: connect your own instruments to a benchlink hub (protocol v1, safety rules)"
+url: "https://github.com/angeeinstein/benchlink"
+dependencies:
+  idf: ">=5.0"
+  bblanchon/arduinojson:
+    version: "^7.4.3"
+    require: public   # Device.h includes ArduinoJson.h

@@ -20,7 +20,23 @@ board's LED shows its "output" (on most ESP32 dev boards the blue LED on GPIO 2)
 - Python 3.10 or newer and `benchlink-agent.pyzw` (the latest one from the releases page), for the
   test tool.
 
-## 1. Install
+Steps 1 and 2 below use the Arduino IDE. With **PlatformIO and ESP-IDF** (VS Code), do this
+instead and continue with "3. Stage 2":
+
+1. Open the folder `firmware/examples/espidf` in VS Code (PlatformIO extension installed).
+2. In `main/main.cpp` fill in `WIFI_SSID`, `WIFI_PASSWORD`, `HUB_URL` (for stage 1 the address
+   the test tool prints, e.g. `ws://192.168.1.20:8799`), `DEVICE_ID`, `DEVICE_KEY` (for stage 1
+   any text), and `LED_GPIO` if your board's LED is not on GPIO 2.
+3. Pick the environment for your chip (`esp32`, `esp32s3`, `esp32c3`) and run *Upload and
+   Monitor* (or `pio run -e esp32 -t upload -t monitor`). The first build downloads ESP-IDF and
+   ArduinoJson and takes a few minutes.
+4. The monitor shows `I (...) benchlink: connecting to ...` and `online as 'psu-esp32'`; the
+   test tool runs its checks as in step 2.4 below.
+
+The same project also builds with plain ESP-IDF: `idf.py set-target esp32 && idf.py build flash
+monitor` in that folder.
+
+## 1. Install (Arduino IDE)
 
 1. **ESP32 support**: Arduino IDE → *Tools → Board → Boards Manager* → search "esp32" → install
    **esp32 by Espressif Systems**, version **3.x** (3.3.12 or newer is best; 3.0 and later work).
@@ -36,7 +52,7 @@ board's LED shows its "output" (on most ESP32 dev boards the blue LED on GPIO 2)
    "ESP32C3 Dev Module"), and the right *Port*. ESP32-S3/-C3 with the USB port on the chip itself:
    set *USB CDC On Boot* to *Enabled*, otherwise the serial monitor stays empty.
 
-## 2. Stage 1: against the test tool (no hub, no key)
+## 2. Stage 1: against the test tool (no hub, no key; Arduino IDE)
 
 1. On your computer, start the test tool in a terminal (not by double-clicking: it prints its
    report to the terminal):
