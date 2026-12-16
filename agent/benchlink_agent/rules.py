@@ -61,7 +61,9 @@ def _str(v: Any, limit: int = 1000) -> str:
 
 
 def _json_size(v: Any) -> int:
-    return len(json.dumps(v, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    """UTF-8 size of the compact JSON, as the hub measures it. A lone surrogate (from an escaped
+    "\\ud800") counts as its 6-character escape, as JSON.stringify writes it."""
+    return len(json.dumps(v, separators=(",", ":"), ensure_ascii=False).encode("utf-8", "backslashreplace"))
 
 
 def _full(rx: re.Pattern, v: Any) -> bool:

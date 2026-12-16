@@ -68,10 +68,13 @@ void loop() { bl.loop(); }                             // never blocks (except w
 
 What the library does for you:
 
-- **Connection**: TLS with certificate checks (the core's CA bundle from arduino-esp32 3.3.12,
-  before that a built-in set of common root CAs; `bl.rootCA(pem)` for a private CA), the key as
-  `Authorization` header (or `bl.keyInHello()`), reconnects with backoff and jitter, waits 60 s
-  after "unauthorized", pings, notices a dead connection.
+- **Connection**: TLS with certificate checks against the core's CA bundle (arduino-esp32
+  3.3.12 and later), before that a built-in set of common root CAs; `bl.rootCA(pem)` for a
+  private CA. No clock or NTP is needed: the Arduino core's TLS checks the chain, not the validity
+  dates (a custom ESP-IDF build with `CONFIG_MBEDTLS_HAVE_TIME_DATE` must set the clock, e.g. with
+  `configTime()`, before `bl.begin()`). The key goes in the `Authorization` header (or
+  `bl.keyInHello()`). Reconnects with backoff and jitter, waits 60 s after "unauthorized", pings,
+  notices a dead connection.
 - **Manifest** from your builders: JSON schema of the arguments, access levels
   (`.access(benchlink::Access::Explicit)`), `confirm()`, dashboard hints (`ui`, `order`, `unit`,
   `label`, per argument `widget` and `step`).

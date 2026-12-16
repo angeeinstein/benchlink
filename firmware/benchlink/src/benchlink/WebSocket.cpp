@@ -45,7 +45,8 @@ bool WebSocket::open(const Url& url, const std::string& extraHeaders, uint32_t t
   }
   std::string key = base64Encode(nonce, sizeof nonce);
   bool defaultPort = url.port == (url.tls ? 443 : 80);
-  std::string req = "GET " + url.path + " HTTP/1.1\r\nHost: " + url.host + (defaultPort ? "" : ":" + std::to_string(url.port)) +
+  std::string hostHeader = url.host.find(':') != std::string::npos ? "[" + url.host + "]" : url.host;  // IPv6
+  std::string req = "GET " + url.path + " HTTP/1.1\r\nHost: " + hostHeader + (defaultPort ? "" : ":" + std::to_string(url.port)) +
                     "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + key +
                     "\r\nSec-WebSocket-Version: 13\r\n" + extraHeaders + "\r\n";
   if (!s.write((const uint8_t*)req.data(), req.size())) {

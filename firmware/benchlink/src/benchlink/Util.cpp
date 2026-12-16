@@ -82,14 +82,26 @@ bool parseHubUrl(const std::string& url, Url& out, std::string& err) {
   std::string hostport = rest.substr(0, slash);
   std::string path = slash == std::string::npos ? "" : rest.substr(slash);
   if (!path.empty() && path[0] == '?') path = "/" + path;
-  size_t colon = hostport.rfind(':');
-  if (colon != std::string::npos && hostport.find(']') == std::string::npos) {
-    long p = strtol(hostport.c_str() + colon + 1, nullptr, 10);
-    if (p <= 0 || p > 65535) return err = "invalid port in hub URL", false;
-    out.port = (uint16_t)p;
-    out.host = hostport.substr(0, colon);
+  std::string portText;
+  if (!hostport.empty() && hostport[0] == '[') {  // IPv6 literal: [::1]:8799
+    size_t close = hostport.find(']');
+    if (close == std::string::npos) return err = "invalid IPv6 address in hub URL", false;
+    out.host = hostport.substr(1, close - 1);
+    if (close + 1 < hostport.size()) {
+      if (hostport[close + 1] != ':') return err = "invalid hub URL", false;
+      portText = hostport.substr(close + 2);
+    }
   } else {
-    out.host = hostport;
+    size_t colon = hostport.rfind(':');
+    out.host = hostport.substr(0, colon);
+    if (colon != std::string::npos) portText = hostport.substr(colon + 1);
+  }
+  if (!portText.empty()) {
+    char* end = nullptr;
+    long p = strtol(portText.c_str(), &end, 10);
+    if (*end || p <= 0 || p > 65535) return err = "invalid port in hub URL", false;
+    out.port = (uint16_t)p;
+  } else {
     out.port = out.tls ? 443 : 80;
   }
   if (out.host.empty()) return err = "hub URL has no host", false;

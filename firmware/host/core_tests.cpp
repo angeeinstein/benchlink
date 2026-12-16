@@ -57,6 +57,10 @@ int main() {
   CHECK(parseHubUrl("ws://192.168.1.5:8799/", u, err) && !u.tls && u.host == "192.168.1.5" && u.port == 8799 && u.path == "/device/connect");
   CHECK(parseHubUrl("wss://h.example/device/connect?x=1", u, err) && u.path == "/device/connect?x=1");
   CHECK(parseHubUrl("ws://h:1/sub/device/connect", u, err) && u.path == "/sub/device/connect");
+  CHECK(parseHubUrl("ws://[::1]:8799", u, err) && u.host == "::1" && u.port == 8799 && u.path == "/device/connect");
+  CHECK(parseHubUrl("wss://[2001:db8::1]/x", u, err) && u.host == "2001:db8::1" && u.port == 443 && u.path == "/x/device/connect");
+  CHECK(!parseHubUrl("ws://[::1", u, err));
+  CHECK(!parseHubUrl("ws://h:80x", u, err));
   CHECK(!parseHubUrl("http://h", u, err));
   CHECK(!parseHubUrl("ws://h:99999", u, err));
   CHECK(!parseHubUrl("wss://", u, err));

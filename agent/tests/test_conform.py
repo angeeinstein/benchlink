@@ -100,6 +100,13 @@ class FindingsTest(unittest.TestCase):
         for part in ("Bad", "unknown access", "no description", "not in properties", "mutating is missing", '"float"', "slider"):
             self.assertIn(part, text)
 
+    def test_lone_surrogates_are_measured_like_the_hub(self):
+        m = json.loads('{"vendor": "\\ud800", "description": "x\\udfff", "actions": [{"name": "emergency_stop", "mutating": true, "description": "d"}]}')
+        manifest, _ = rules.validate_manifest(m)
+        self.assertEqual(manifest["vendor"], "\ud800")
+        self.assertEqual(rules._json_size({"a": "\ud800"}), len('{"a":"\\ud800"}'))  # JSON.stringify escapes it
+        self.assertEqual(rules.check_event({"name": "e", "data": {"m": "\udc00"}}), [])
+
     def test_huge_integers_are_not_finite(self):
         big = 10**400  # JSON.parse in the hub makes this Infinity
         with self.assertRaises(rules.RuleError):
@@ -283,6 +290,12 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         p.on_chunk(0, {"type": "chunk", "id": "r1", "seq": 0, "data_b64": base64.b64encode(b"abcd").decode()})
         p.on_chunk(0, {"type": "chunk", "id": "r1", "seq": True, "data_b64": base64.b64encode(b"ef").decode()})
         self.assertTrue(any(sev == "fail" and "seq" in text for sev, text in p.findings), p.findings)
+
+    async def test_report_survives_lone_surrogates(self):
+        hello = '{"type":"hello","protocol":1,"device_id":"sur","agent_version":"t/1","manifest":{"vendor":"\\ud800","model":"m","description":"d","actions":[{"name":"emergency_stop","mutating":true,"description":"d","input_schema":{"type":"object"}}]}}'
+        tool, first = await self.hello_run(json.loads(hello), {"Authorization": f"Bearer {KEY}"})
+        self.assertEqual(first["type"], "welcome")
+        self.assertTrue(any(c.name == "connect: manifest" and "\\ud800" in c.detail for c in tool.report.checks), "\n".join(tool.lines))
 
     async def test_oversized_hello_is_refused_like_the_hub(self):
         tool = self.tool()

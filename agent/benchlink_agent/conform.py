@@ -73,6 +73,7 @@ class Report:
 
     def add(self, status: str, name: str, detail: str) -> None:
         assert status in STATUSES
+        detail = detail.encode("utf-8", "backslashreplace").decode("utf-8")  # printable, whatever the device sent
         self.checks.append(Check(status, name, detail))
         self.out(f"  {status.upper():4}  {name}: {detail}")
 
