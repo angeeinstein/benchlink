@@ -185,6 +185,12 @@ can do, live telemetry and events.
 
 The agent runs on a machine that can reach the scope on the LAN (your PC or an LXC container).
 
+**On a PC with a desktop, the simplest way:** download the single-file agent with a window,
+[`benchlink-agent.pyzw`](https://github.com/angeeinstein/benchlink/releases/download/agent-latest/benchlink-agent.pyzw),
+double-click it (needs Python 3.10+ from python.org) and enter the hub URL, the device and its
+key in the window. Details: [agent/README.md](../agent/README.md), section "Single file with a
+window". The rest of this step is the command-line way (servers, containers, Termux).
+
 ```bash
 cd agent
 python3 -m venv .venv

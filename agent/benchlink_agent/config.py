@@ -55,6 +55,70 @@ def _resolve_key(dev: dict, base: Path) -> str:
     raise ConfigError(f"device '{dev.get('id')}': set one of key, key_env or key_file")
 
 
+def load_data(path: str | os.PathLike) -> dict:
+    """The raw TOML document (for editing, e.g. in the GUI)."""
+    path = Path(path)
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{path}: {exc}") from None
+
+
+def _toml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t") + '"'
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    raise ConfigError(f"cannot write {type(v).__name__} to TOML")
+
+
+def dumps(data: dict) -> str:
+    """Write an agent config ({"hub": {...}, "logging": {...}, "device": [{..., "options": {...}}]})
+    as TOML that load() reads back unchanged. Only the shapes agent.toml uses are supported."""
+    out: list[str] = ["# benchlink-agent configuration (written by the benchlink agent GUI)", ""]
+
+    def table(name: str, values: dict, array: bool = False) -> None:
+        out.append(f"[[{name}]]" if array else f"[{name}]")
+        subs = []
+        for k, v in values.items():
+            if isinstance(v, dict):
+                subs.append((k, v))
+            elif v is not None:
+                out.append(f"{k} = {_toml_value(v)}")
+        for k, v in subs:
+            out.append(f"[{name}.{k}]")
+            for kk, vv in v.items():
+                if vv is not None:
+                    out.append(f"{kk} = {_toml_value(vv)}")
+        out.append("")
+
+    for key in ("hub", "logging"):
+        if isinstance(data.get(key), dict):
+            table(key, data[key])
+    for key, val in data.items():
+        if key in ("hub", "logging", "device"):
+            continue
+        if isinstance(val, dict):
+            table(key, val)
+    for dev in data.get("device", []):
+        table("device", dev, array=True)
+    return "\n".join(out)
+
+
+def save_data(path: str | os.PathLike, data: dict) -> None:
+    text = dumps(data)
+    tomllib.loads(text)  # never write a file that cannot be read back
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def load(path: str | os.PathLike) -> Config:
     path = Path(path)
     try:

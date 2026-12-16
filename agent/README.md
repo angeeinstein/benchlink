@@ -6,7 +6,39 @@ WebSocket per device (protocol: [../docs/PROTOCOL.md](../docs/PROTOCOL.md)).
 Pure Python ≥ 3.10, dependencies: `websockets` (+ `tomli` on 3.10). No compiled extensions, so it
 also runs in Termux on Android.
 
-## Quick start
+## Single file with a window
+
+The easiest way to run the agent: one file, no installation besides Python.
+
+1. Install Python 3.10 or newer. On Windows use the installer from python.org: it includes Tk
+   (the window toolkit) and opens `.pyzw` files with a double-click.
+2. Download
+   [`benchlink-agent.pyzw`](https://github.com/angeeinstein/benchlink/releases/download/agent-latest/benchlink-agent.pyzw)
+   (release `agent-latest`, rebuilt on every change to `main`).
+3. Double-click it. If Windows does not know the file type: `pyw benchlink-agent.pyzw`.
+
+In the window:
+
+- **Hub**: the URL of your benchlink (`wss://...`).
+- **Devices**: add one per instrument. Device id and key come from the dashboard (*Add device*,
+  or *New key* on the device page). Pick the driver; for a scope enter its IP address, or tick
+  **Built-in simulated scope** to test without hardware (no second program needed). The
+  simulated power supply (`sim_psu`) needs no instrument at all.
+- **Test instrument** asks the selected instrument for its identity (read-only, without the hub).
+- **Start agent** connects all enabled devices; the list shows each one's state (connected, or
+  why not, e.g. "key rejected"). Tick **Start the agent when this window opens** for everyday use.
+
+The settings are saved as a normal `agent.toml`, by default in `%APPDATA%\benchlink\` (Windows) or
+`~/.config/benchlink/` (Linux). **Open…** loads an existing `agent.toml`. Keys can be stored in the
+file, read from an environment variable or from a key file. Variables set in one PowerShell window
+are not visible to a double-clicked program, so for the window store the key itself or use a key
+file. The file holds the keys in plain text: keep it private.
+
+The same file is also the command-line agent: `python benchlink-agent.pyzw -c agent.toml run`
+(or `check`, `local ...`, see below). To build it yourself: `python tools/build_single_file.py`
+(writes `dist/benchlink-agent.pyzw`).
+
+## Quick start (from the source)
 
 ```bash
 python3 -m venv .venv

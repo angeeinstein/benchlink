@@ -77,6 +77,18 @@ jobs:
         run: |
           (cd e2e && npm init -y > /dev/null && npm install --no-audit --no-fund playwright && npx playwright install --with-deps chromium)
           agent/.venv/bin/python e2e/browser_check.py
+      - name: Single-file agent with its window (Tk in a virtual display)
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb python3-tk > /dev/null
+          agent/.venv/bin/python agent/tools/build_single_file.py
+          # GUI tests with the system Python (it has Tk); websockets comes from the built file
+          (cd agent/tests && PYTHONPATH=..:../dist/benchlink-agent.pyzw xvfb-run -a /usr/bin/python3 -m unittest -v test_gui)
+          # the .pyzw itself, started without any installed packages, against the local Worker
+          xvfb-run -a agent/.venv/bin/python e2e/single_file_check.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchlink-agent.pyzw
+          path: agent/dist/benchlink-agent.pyzw
       - name: Stop wrangler dev
         if: always()
         run: |
@@ -98,3 +110,32 @@ jobs:
       - name: wrangler logs
         if: failure()
         run: tail -n 80 wrangler-*.log
+
+  publish-agent:
+    # One fixed download link for the newest single-file agent:
+    # https://github.com/<owner>/<repo>/releases/download/agent-latest/benchlink-agent.pyzw
+    name: Publish the single-file agent (release agent-latest)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [agent, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python agent/tools/build_single_file.py
+      - name: Update the agent-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="benchlink agent as one file, with its window. Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d).
+          Needs Python 3.10 or newer (on Windows from python.org, which includes Tk and opens .pyzw files with a double-click).
+          See agent/README.md, section \"Single file with a window\"."
+          if gh release view agent-latest > /dev/null 2>&1; then
+            gh release edit agent-latest --notes "$notes"
+          else
+            gh release create agent-latest --title "benchlink agent (latest)" --notes "$notes" --target "$GITHUB_SHA"
+          fi
+          gh release upload agent-latest agent/dist/benchlink-agent.pyzw --clobber

@@ -19,6 +19,7 @@ driver = "rigol_mho"
 # Exactly one of: key = "...", key_env = "BENCHLINK_KEY_MHO934", key_file = "mho934.key"
 key_env = "BENCHLINK_KEY_MHO934"
 host = "192.0.2.10"            # the scope's IP address (port 5555 = SCPI)
+# simulate = true              # instead: a simulated MHO934 started inside the agent (host/port ignored)
 port = 5555
 timeout_s = 5
 # description = "Rigol MHO934 on the bench"   # optional, shown to the model

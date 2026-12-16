@@ -19,6 +19,7 @@ can-lab.
 
 | Path | What |
 |---|---|
+| [`agent/` single file](agent/README.md#single-file-with-a-window) | `benchlink-agent.pyzw`: the agent with a window, one download ([latest](https://github.com/angeeinstein/benchlink/releases/download/agent-latest/benchlink-agent.pyzw)) |
 | [`worker/`](worker) | Cloudflare Worker (TypeScript): OAuth, MCP tools, `DeviceHub` Durable Object, dashboard, D1 migrations |
 | [`agent/`](agent) | `benchlink-agent` (Python ≥ 3.10, pure Python): drivers `scpi_raw` and `rigol_mho`, simulator, tests |
 | [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | device protocol v1: the contract for agents and firmware |

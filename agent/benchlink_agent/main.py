@@ -4,6 +4,7 @@
     benchlink-agent -c agent.toml check                validate config, print manifests
     benchlink-agent -c agent.toml local <device> <action> ['{"json": "args"}'] [--allow-mutating]
         run one driver action directly against the instrument, without the hub
+    benchlink-agent gui [-c agent.toml]                open the window (settings, start/stop, log)
 """
 
 from __future__ import annotations
@@ -37,19 +38,51 @@ def setup_logging(level: str, log_file: str | None) -> None:
     logging.getLogger("websockets").setLevel(logging.WARNING)
 
 
-async def run_agent(cfg: config.Config) -> None:
+SIMULATED_DRIVERS = ("rigol_mho", "scpi_raw")
+
+
+async def start_simulators(cfg: config.Config) -> list:
+    """Devices with `simulate = true` talk to a simulated Rigol MHO934 started here, in the agent
+    itself (no second program): host and port are replaced by the simulator's address."""
+    sims = []
+    for d in cfg.devices:
+        if not d.raw.get("simulate"):
+            continue
+        if d.driver not in SIMULATED_DRIVERS:
+            raise config.ConfigError(f"device '{d.id}': simulate = true needs driver {' or '.join(SIMULATED_DRIVERS)}")
+        from .sim.fake_rigol import FakeRigol
+
+        sim = FakeRigol()
+        port = await sim.start("127.0.0.1", 0)
+        d.raw = dict(d.raw, host="127.0.0.1", port=port)
+        sims.append(sim)
+        log.info("%s: simulated Rigol MHO934 on 127.0.0.1:%d", d.id, port)
+    return sims
+
+
+async def run_agent(cfg: config.Config, stop: asyncio.Event | None = None, on_links=None) -> None:
+    """Run all devices until `stop` is set (or SIGINT/SIGTERM when no event is given).
+    on_links(links) is called once the DeviceLinks exist (the GUI shows their status)."""
+    sims = await start_simulators(cfg)
     drivers = [create_driver(d.driver, d.id, d.raw) for d in cfg.devices]
-    for drv in drivers:
-        drv.manifest()  # fail early on driver errors
-        await drv.start()
+    try:
+        for drv in drivers:
+            drv.manifest()  # fail early on driver errors
+            await drv.start()
+    except BaseException:
+        await asyncio.gather(*(s.stop() for s in sims), return_exceptions=True)
+        raise
     links = [DeviceLink(cfg, d, drv) for d, drv in zip(cfg.devices, drivers)]
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, stop.set)
-        except (NotImplementedError, RuntimeError):  # Windows
-            pass
+    if on_links:
+        on_links(links)
+    if stop is None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop.set)
+            except (NotImplementedError, RuntimeError, ValueError):  # Windows, or not the main thread
+                pass
     log.info("%s starting with %d device(s): %s", AGENT_VERSION, len(links), ", ".join(d.id for d in cfg.devices))
     tasks = [asyncio.ensure_future(link.run()) for link in links]
     try:
@@ -62,6 +95,7 @@ async def run_agent(cfg: config.Config) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
         # Close instrument sockets without sending anything.
         await asyncio.gather(*(drv.close() for drv in drivers), return_exceptions=True)
+        await asyncio.gather(*(s.stop() for s in sims), return_exceptions=True)
         log.info("stopped")
 
 
@@ -70,6 +104,7 @@ async def run_local(cfg: config.Config, device_id: str, action: str, args: dict,
     if dev is None:
         print(f"unknown device '{device_id}'", file=sys.stderr)
         return 2
+    sims = await start_simulators(cfg)
     drv = create_driver(dev.driver, dev.id, dev.raw)
     specs = drv.action_specs()
     spec = specs.get(action)
@@ -92,6 +127,8 @@ async def run_local(cfg: config.Config, device_id: str, action: str, args: dict,
         return 1
     finally:
         await drv.close()
+        for s in sims:
+            await s.stop()
     for item in content:
         if item["type"] == "text":
             print(item["text"])
@@ -109,20 +146,36 @@ async def run_local(cfg: config.Config, device_id: str, action: str, args: dict,
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="benchlink-agent", description="benchlink device agent")
-    p.add_argument("-c", "--config", default="agent.toml", help="path to agent.toml")
+    p.add_argument("-c", "--config", default=None, help="path to agent.toml (default: agent.toml; for gui: the last one used)")
     p.add_argument("--log-level", help="override the log level (DEBUG, INFO, ...)")
     sub = p.add_subparsers(dest="cmd")
-    sub.add_parser("run", help="run the agent (default)")
-    sub.add_parser("check", help="validate the config and print the device manifests")
-    lp = sub.add_parser("local", help="run one action directly against an instrument (no hub)")
+    # -c also after the subcommand (benchlink-agent gui -c my.toml); SUPPRESS keeps the value
+    # given before it when it is not repeated
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("-c", "--config", default=argparse.SUPPRESS, help="path to agent.toml")
+    sub.add_parser("run", help="run the agent (default)", parents=[common])
+    gp = sub.add_parser("gui", help="open the agent window (settings, start/stop, log)", parents=[common])
+    gp.add_argument("--autostart", action="store_true", default=None, help="start the agent when the window opens")
+    gp.add_argument("--selftest", type=float, metavar="SECONDS", help=argparse.SUPPRESS)
+    gp.add_argument("--expect-connected", action="store_true", help=argparse.SUPPRESS)
+    sub.add_parser("check", help="validate the config and print the device manifests", parents=[common])
+    lp = sub.add_parser("local", help="run one action directly against an instrument (no hub)", parents=[common])
     lp.add_argument("device")
     lp.add_argument("action")
     lp.add_argument("args", nargs="?", default="{}", help="JSON object with the action's arguments")
     lp.add_argument("--allow-mutating", action="store_true", help="allow actions that change the instrument")
     ns = p.parse_args(argv)
 
+    if ns.cmd == "gui":
+        try:
+            from .gui import run_gui
+        except ImportError as exc:  # Python without Tk
+            print(f"the window needs Tkinter, which this Python lacks ({exc}). Use the command line instead.", file=sys.stderr)
+            return 2
+        return run_gui(ns.config, autostart=ns.autostart, selftest_s=ns.selftest, expect_connected=ns.expect_connected)
+
     try:
-        cfg = config.load(ns.config)
+        cfg = config.load(ns.config or "agent.toml")
     except config.ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
