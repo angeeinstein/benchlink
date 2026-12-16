@@ -144,6 +144,34 @@ class LinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msg["type"], "error")
         self.assertEqual(msg["code"], "unknown_type")
 
+    async def test_reconnects_when_closed_during_an_action(self):
+        self.sim.latency_s = 2.0  # the action is still running when the hub closes
+        await self.hub.request("busy", "identify")
+        await asyncio.sleep(0.3)
+        self.hub.connected.clear()
+        await self.hub.conn.close(code=4408, reason="test")
+        self.sim.latency_s = 0
+        await asyncio.wait_for(self.hub.connected.wait(), 5)
+        self.assertEqual(len(self.hub.hellos), 2)
+
+    async def test_hub_cancel_does_not_stop_the_worker(self):
+        self.sim.latency_s = 2.0
+        await self.hub.request("c1", "identify")
+        await asyncio.sleep(0.3)
+        await self.hub.conn.send(json.dumps({"type": "cancel", "id": "c1", "reason": "timeout"}))
+        await asyncio.sleep(0.2)
+        self.sim.latency_s = 0
+        await self.hub.request("c2", "identify")  # the queue must still be served
+        r = await self.hub.response("c2", timeout=8)
+        self.assertTrue(r["ok"], r)
+
+    async def test_stop_during_an_action(self):
+        self.sim.latency_s = 2.0
+        await self.hub.request("busy", "identify")
+        await asyncio.sleep(0.3)
+        await self.link.stop()
+        await asyncio.wait_for(self.task, 3)  # must not hang
+
     async def test_reconnects_after_server_close(self):
         self.hub.connected.clear()
         await self.hub.conn.close(code=4408, reason="test")

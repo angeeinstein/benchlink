@@ -404,6 +404,20 @@ def main() -> int:
     check("9. emergency_stop(all) succeeds while a long request is queued", estop_ok and outputs_off, text_of(r)[:200])
     check("9. ...without waiting for the queue", dt < 2.5, f"{dt:.2f} s")
 
+    # read-only switched on while a mutating request waits in the queue
+    sim.latency_s = 2.0
+    with ThreadPoolExecutor(2) as ex:
+        slow = ex.submit(mcp.tool, "call", device_id="mho934", action="identify")
+        time.sleep(0.3)
+        queued = ex.submit(mcp.tool, "call", device_id="mho934", action="run")  # waits behind it
+        time.sleep(0.3)
+        dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="1")
+        sim.latency_s = 0
+        slow.result()
+        r = queued.result()
+    check("read-only also stops requests already waiting in the queue", r.get("isError") and "read-only" in text_of(r), text_of(r)[:120])
+    dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="0")
+
     # control page (manual use from the dashboard)
     st, _, body = admin.request("GET", HUB + "/devices/mho934")
     check("control page renders with actions and SCPI console", st == 200 and b"SCPI console" in body and b'"get_waveform"' in body)

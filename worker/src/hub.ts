@@ -443,6 +443,10 @@ export class DeviceHub extends DurableObject<Env> {
     }
     const timeout = Math.min(Math.max(Math.floor(input.timeoutMs ?? DEFAULT_TIMEOUT_MS), 100), MAX_TIMEOUT_MS);
     return this.enqueue(async () => {
+      // Read-only may have been switched on while this request waited in the queue.
+      if (mutating && (await db.getDevice(this.env.DB, input.deviceId))?.read_only) {
+        return fail(`device was switched to read-only while '${input.action}' waited in the queue; it was not sent`);
+      }
       const sock = this.activeSocket();
       if (!sock) return fail(`device '${input.deviceId}' went offline`);
       return this.send(sock, input.action, args, timeout);

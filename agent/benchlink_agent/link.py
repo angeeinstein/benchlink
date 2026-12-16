@@ -147,7 +147,8 @@ class DeviceLink:
 
     async def _serve(self, ws) -> None:
         queue: asyncio.Queue = asyncio.Queue()
-        state = {"last_rx": time.monotonic(), "current": None}  # current: (id, task)
+        # current: (id, task) of the running request; hub_cancelled: a task the hub cancelled
+        state = {"last_rx": time.monotonic(), "current": None, "hub_cancelled": None}
         side_tasks: set[asyncio.Task] = set()
 
         async def worker():
@@ -158,10 +159,13 @@ class DeviceLink:
                 try:
                     await task
                 except asyncio.CancelledError:
-                    if not task.cancelled():
+                    # Only a cancel from the hub ends one request and keeps the worker running.
+                    # Anything else (disconnect, shutdown) cancels the worker itself: propagate.
+                    if state["hub_cancelled"] is not task:
                         raise
                 finally:
                     state["current"] = None
+                    state["hub_cancelled"] = None
 
         async def pinger():
             while True:
@@ -197,6 +201,7 @@ class DeviceLink:
                     cur = state["current"]
                     if cur and cur[0] == msg.get("id"):
                         self.log.info("request %s cancelled by hub (%s)", msg.get("id"), msg.get("reason"))
+                        state["hub_cancelled"] = cur[1]
                         cur[1].cancel()
                     # also drop it if it is still queued
                     remaining = [m for m in _drain(queue) if m.get("id") != msg.get("id")]
