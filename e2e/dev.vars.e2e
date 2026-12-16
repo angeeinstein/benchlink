@@ -3,3 +3,5 @@ GITHUB_CLIENT_ID=test-client-id
 GITHUB_CLIENT_SECRET=test-client-secret
 COOKIE_ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ALLOWED_GITHUB_LOGINS=alice,Bob
+# wrangler.jsonc points MCP_RESOURCE at the deployed host; local runs use localhost.
+MCP_RESOURCE=http://localhost:8787/mcp

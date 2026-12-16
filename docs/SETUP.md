@@ -7,7 +7,7 @@ Placeholders used below:
 
 | Placeholder | Example |
 |---|---|
-| `<host>` | `benchlink.<your-subdomain>.workers.dev`, or later `bench.<your-domain>` |
+| `<host>` | `benchlink.angeeinstein.stream` (already configured in `worker/wrangler.jsonc`) |
 | `<login>` | your GitHub login |
 
 Requirements: Node.js 20 or newer (for wrangler), Python 3.10 or newer (for the agent), a Cloudflare
@@ -34,19 +34,20 @@ GitHub → Settings → Developer settings → **OAuth Apps** → **New OAuth Ap
 |---|---|
 | Application name | `benchlink` |
 | Homepage URL | `https://<host>` |
-| Authorization callback URL | `https://<host>/callback` |
+| Authorization callback URLs (redirect URIs) | `https://<host>/callback` **and** `https://<host>/callback/dashboard` |
+| Wildcard / sub-path matching | **off** |
+
+The form takes a list of redirect URIs. Register both URLs explicitly: `/callback` is used when
+claude.ai or Claude Code log in, `/callback/dashboard` when you log in to the dashboard. GitHub
+matches sub-paths only when wildcard matching is enabled, and benchlink does not need that, so
+leave it off and list both.
 
 Click **Register application**, then **Generate a new client secret**. Keep the client ID and secret
 for step 3.
 
-The dashboard login uses `https://<host>/callback/dashboard`. GitHub accepts it automatically
-because it is a sub-path of the callback URL.
-
-You don't know `<host>` yet? Deploy once (step 4) to see the workers.dev URL, then come back and
-fill in the app. You can change these URLs later, e.g. after adding a custom domain (step 5).
-
 For local development with `wrangler dev`, create a second OAuth app with homepage
-`http://localhost:8787` and callback `http://localhost:8787/callback`.
+`http://localhost:8787` and the redirect URIs `http://localhost:8787/callback` and
+`http://localhost:8787/callback/dashboard` (wildcard off).
 
 ## 2. Create the Cloudflare resources
 
@@ -61,8 +62,8 @@ npx wrangler kv namespace create OAUTH_KV         # prints an id
 Put both ids into `worker/wrangler.jsonc` in place of the placeholder zeros (`d1_databases[0].database_id`
 and `kv_namespaces[0].id`). These ids are not secrets.
 
-Also set `vars.MCP_RESOURCE` to `https://<host>/mcp`. Every OAuth token is bound to this URL, so it
-must be exactly the URL you will enter in claude.ai.
+`vars.MCP_RESOURCE` is already set to `https://<host>/mcp`. Every OAuth token is bound to this URL,
+so it must be exactly the URL you enter in claude.ai.
 
 Create the database tables:
 
@@ -93,7 +94,7 @@ also runs on every MCP request, so removing a login takes effect immediately.
 npx wrangler deploy
 ```
 
-Wrangler prints the URL (`https://benchlink.<your-subdomain>.workers.dev`). Check it:
+Wrangler prints the URLs, including `https://<host>` (step 5). Check it:
 
 ```bash
 curl https://<host>/healthz                                   # ok
@@ -102,18 +103,25 @@ curl https://<host>/.well-known/oauth-protected-resource/mcp  # shows "resource"
 
 If the resource URL is wrong, fix `MCP_RESOURCE` and deploy again.
 
-## 5. Optional: a custom domain on your Cloudflare zone
+## 5. The custom domain
 
-In `worker/wrangler.jsonc` add:
+The hostname is already configured in `worker/wrangler.jsonc`:
 
 ```jsonc
-"routes": [{ "pattern": "bench.<your-domain>", "custom_domain": true }]
+"routes": [{ "pattern": "benchlink.angeeinstein.stream", "custom_domain": true }]
 ```
 
-Then set `MCP_RESOURCE` to `https://bench.<your-domain>/mcp`, run `npx wrangler deploy`, and change
-the homepage and callback URLs of the GitHub OAuth app to the new host. Cloudflare creates the DNS
-record and the certificate. The workers.dev URL keeps working, but tokens are bound to
-`MCP_RESOURCE`, so use the custom domain everywhere.
+The `angeeinstein.stream` zone must be in the same Cloudflare account you logged in to with
+`wrangler login`. On the first `npx wrangler deploy`, Cloudflare creates the DNS record and the
+certificate for `benchlink.angeeinstein.stream`. If a DNS record with that name already exists,
+the deploy fails: delete the record and deploy again.
+
+The Worker is also reachable at its workers.dev URL, but OAuth tokens are bound to
+`MCP_RESOURCE`, so use `https://<host>` everywhere. To switch the workers.dev URL off, add
+`"workers_dev": false` to `wrangler.jsonc`.
+
+To use another hostname, change the route, `MCP_RESOURCE` and the two redirect URIs of the GitHub
+OAuth app together.
 
 ## 6. Add the device in the dashboard
 
@@ -250,7 +258,8 @@ npx wrangler d1 migrations apply benchlink --local
 npx wrangler dev                      # http://localhost:8787
 ```
 
-Use `http://localhost:8787` (not `127.0.0.1`): `MCP_RESOURCE` in `wrangler.jsonc` says `localhost`.
+`.dev.vars` sets `MCP_RESOURCE=http://localhost:8787/mcp` (overriding the deployed URL in
+`wrangler.jsonc`), so use `http://localhost:8787`, not `127.0.0.1`.
 Point an agent at `ws://localhost:8787`.
 
 Tests:
@@ -269,7 +278,7 @@ For the end-to-end tests with a simulated scope, a fake GitHub and a fake Cloudf
 |---|---|
 | claude.ai: "couldn't connect" | `MCP_RESOURCE` must be exactly the URL you entered; check `/.well-known/oauth-protected-resource/mcp` |
 | "GitHub user … is not allowed" | `ALLOWED_GITHUB_LOGINS` (logins, comma-separated, case does not matter) |
-| GitHub says "redirect_uri is not associated with this application" | the OAuth app's callback URL must be `https://<host>/callback` for the host you are using |
+| GitHub says "redirect_uri is not associated with this application" | the OAuth app must list both `https://<host>/callback` and `https://<host>/callback/dashboard` as redirect URIs (step 1) |
 | Agent: "hub refused the WebSocket upgrade: HTTP 401" | wrong or revoked key, or the key belongs to another device id |
 | Agent connects, then gets close code 4409 | a second agent with the same key is running; the newer connection wins |
 | Device shows offline although the agent runs | the agent log; the hub marks a device offline after 60 s without traffic |

@@ -9,9 +9,9 @@
     // "github" (default): GitHub OAuth app, benchlink issues the MCP tokens.
     // "access": Cloudflare Access in front of the hostname does all logins. See docs/SETUP.md.
     "AUTH_MODE": "github",
-    // github mode: the URL MCP clients connect to; tokens are bound to it. Change it to your
-    // deployed URL, e.g. https://benchlink.<your-subdomain>.workers.dev/mcp or https://bench.<your-domain>/mcp
-    "MCP_RESOURCE": "http://localhost:8787/mcp",
+    // github mode: the URL MCP clients connect to; tokens are bound to it. For `wrangler dev`,
+    // .dev.vars overrides it with http://localhost:8787/mcp.
+    "MCP_RESOURCE": "https://benchlink.angeeinstein.stream/mcp",
     // access mode: your Zero Trust team domain and the Access application's AUD tag
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": ""
@@ -30,7 +30,10 @@
   ],
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
   "observability": { "enabled": true },
-  "dev": { "port": 8787 },
+  // "host" keeps local requests on localhost; otherwise wrangler dev rewrites them to the route below.
+  "dev": { "port": 8787, "host": "localhost:8787" },
+  // Custom domain on the angeeinstein.stream zone: the first deploy creates the DNS record and certificate.
+  "routes": [{ "pattern": "benchlink.angeeinstein.stream", "custom_domain": true }],
   // Secrets (wrangler secret put …): COOKIE_ENCRYPTION_KEY in both modes; github mode:
   // GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, ALLOWED_GITHUB_LOGINS; access mode, optional: ALLOWED_EMAILS.
   // They are not declared in a "secrets" block on purpose: the set depends on AUTH_MODE, and a
