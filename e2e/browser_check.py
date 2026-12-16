@@ -34,6 +34,10 @@ try:
     rc = subprocess.run(["node", os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser_check.js")], env=env).returncode
 finally:
     agent.stop()
+    # devices the JS check created; normally it deletes its own, but not when it fails half-way
+    for d in json.loads(b.request("GET", e2e.HUB + "/dashboard/api/devices")[2]):
+        if d["id"].startswith("browser-"):
+            e2e.dash_post(b, "/dashboard/devices/delete", csrf, device_id=d["id"])
     e2e.dash_post(b, "/dashboard/devices/delete", csrf, device_id="psu-browser")
 # the downloaded agent config must be a valid agent.toml for the agent (tomllib + its checks)
 sys.path.insert(0, os.path.join(e2e.ROOT, "agent"))
