@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  agent:
+    name: Agent tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.13"]
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+
+  worker:
+    name: Worker type-check and tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx vitest run
+
+  e2e:
+    name: End-to-end (wrangler dev + agent + simulated scope)
+    runs-on: ubuntu-latest
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      CI: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: |
+          (cd worker && npm ci)
+          python -m venv agent/.venv
+          agent/.venv/bin/pip install -r agent/requirements.txt
+          cp e2e/dev.vars.e2e worker/.dev.vars
+          (cd worker && npx wrangler d1 migrations apply benchlink --local)
+      - name: GitHub login mode
+        run: |
+          cd worker
+          npx wrangler dev --port 8787 --var GITHUB_OAUTH_BASE:http://127.0.0.1:8790 --var GITHUB_API_BASE:http://127.0.0.1:8790/api > ../wrangler-github.log 2>&1 &
+          cd ..
+          for i in $(seq 60); do curl -sf http://localhost:8787/healthz && break; sleep 1; done
+          agent/.venv/bin/python e2e/e2e.py
+          kill %1 || true; sleep 2
+      - name: Cloudflare Access mode
+        run: |
+          cd worker
+          npx wrangler dev --port 8787 --var AUTH_MODE:access --var ACCESS_TEAM_DOMAIN:http://127.0.0.1:8790 \
+            --var ACCESS_AUD:test-aud --var ALLOWED_EMAILS:alice@example.com > ../wrangler-access.log 2>&1 &
+          cd ..
+          for i in $(seq 60); do curl -sf http://localhost:8787/healthz && break; sleep 1; done
+          agent/.venv/bin/python e2e/e2e_access.py
+      - name: wrangler logs
+        if: failure()
+        run: tail -n 80 wrangler-*.log
