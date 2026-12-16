@@ -498,6 +498,9 @@ if (tele) {
       if (T.again || gen !== T.gen) { T.again = false; load(true); }
     }
   }
+  // the 5 s device-status poll below keeps the live values current even when the history is
+  // bucketed and only reloaded once a minute
+  D.updateReadouts = readouts;
   $("#teleWin").value = "15";
   $("#teleWin").addEventListener("change", (ev) => { T.win = Number(ev.target.value); T.gen++; T.lastT = 0; T.bucketed = false; load(true); });
   load(true);
@@ -519,6 +522,7 @@ setInterval(async () => {
     const d = (await r.json())[0];
     if (!d) return;
     renderAlert($("#devAlert"), d.last_alert);
+    if (D.updateReadouts && d.telemetry_latest) D.updateReadouts(d.telemetry_latest);
     $(".devhead .dot").classList.toggle("on", d.online);
   } catch {}
 }, 5000);

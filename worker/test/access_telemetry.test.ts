@@ -8,6 +8,7 @@ import {
   normalizeLevel,
   parseTelemetry,
   summarizeTelemetry,
+  TelemetryAggregator,
   validateManifest,
 } from "../src/protocol";
 
@@ -135,5 +136,33 @@ describe("telemetry summary", () => {
     const r = summarizeTelemetry(samples, { fromMs: from, toMs: from + 100_000, maxPoints: 5, channels: ["i"] });
     const i = r.channels.i as { v_mean: number[]; n: number };
     expect(i.v_mean).toEqual([1, 1, 1, 1, 1]);
+  });
+});
+
+describe("telemetry aggregator (bounded memory)", () => {
+  const from = 1_765_000_000_000;
+  it("switches a channel to buckets once it passes maxPoints, with the same result", () => {
+    const n = 100_000; // e.g. 10 Hz for almost 3 h
+    const agg = new TelemetryAggregator(from, from + n * 100, 50);
+    for (let i = 0; i < n; i++) agg.add({ t: from + i * 100, v: { v: Math.sin(i / 1000), on: 1 } });
+    const r = agg.result({ v: "V" });
+    const v = r.v as { n: number; unit: string; v_min: number[]; v_max: number[]; bucket_s: number };
+    expect(v.n).toBe(n);
+    expect(v.unit).toBe("V");
+    expect(v.v_min).toHaveLength(50);
+    expect(v.bucket_s).toBe(200);
+    expect(Math.max(...v.v_max)).toBeCloseTo(1, 3);
+    expect(Math.min(...v.v_min)).toBeCloseTo(-1, 3);
+    // internal state holds no raw samples any more
+    expect((agg as unknown as { chans: Map<string, { raw: unknown }> }).chans.get("v")!.raw).toBeNull();
+  });
+  it("keeps raw samples sorted, filters range and channels", () => {
+    const agg = new TelemetryAggregator(from, from + 10_000, 10, ["a"]);
+    agg.add({ t: from + 3000, v: { a: 3, b: 9 } });
+    agg.add({ t: from + 1000, v: { a: 1 } });
+    agg.add({ t: from + 20_000, v: { a: 99 } }); // outside the range
+    const r = agg.result();
+    expect(Object.keys(r)).toEqual(["a"]);
+    expect(r.a).toEqual({ n: 2, t_s: [1, 3], v: [1, 3] });
   });
 });

@@ -40,7 +40,7 @@ import {
   accessError,
   normalizeLevel,
   parseTelemetry,
-  summarizeTelemetry,
+  TelemetryAggregator,
 } from "./protocol";
 
 const ALARM_INTERVAL_MS = 15_000;
@@ -692,21 +692,30 @@ export class DeviceHub extends DurableObject<Env> {
     return last ? { t: new Date(last.t).toISOString(), values: last.v } : null;
   }
 
-  /** Telemetry in [fromMs, toMs], compact (see summarizeTelemetry). Includes unwritten samples. */
+  /**
+   * Telemetry in [fromMs, toMs], compact (see summarizeTelemetry). Includes unwritten samples.
+   * Rows are read one at a time and aggregated on the fly: memory stays bounded by the output size
+   * (channels x maxPoints), not by the number of samples in the range.
+   */
   async telemetry(opts: { fromMs: number; toMs: number; maxPoints?: number; channels?: string[] }): Promise<TelemetryResult> {
     this.ensureTelemetry();
-    const rows = this.ctx.storage.sql
-      .exec<{ samples: string }>("SELECT samples FROM telemetry WHERE k >= ? AND t_first <= ? ORDER BY k", opts.fromMs, opts.toMs)
-      .toArray();
-    const samples: TelemetrySample[] = rows.flatMap((r) => JSON.parse(r.samples) as TelemetrySample[]);
-    samples.push(...this.telemetryBuf);
-    samples.sort((a, b) => a.t - b.t);
+    const agg = new TelemetryAggregator(opts.fromMs, opts.toMs, opts.maxPoints ?? 100, opts.channels);
+    const cursor = this.ctx.storage.sql.exec<{ samples: string }>(
+      "SELECT samples FROM telemetry WHERE k >= ? AND t_first <= ? ORDER BY k",
+      opts.fromMs,
+      opts.toMs,
+    );
+    for (const row of cursor) for (const sample of JSON.parse(row.samples) as TelemetrySample[]) agg.add(sample);
+    for (const sample of this.telemetryBuf) agg.add(sample);
     const manifest = await this.ctx.storage.get<Manifest>("manifest");
     const units = Object.fromEntries((manifest?.telemetry ?? []).map((c) => [c.name, c.unit]));
-    const result = summarizeTelemetry(samples, { fromMs: opts.fromMs, toMs: opts.toMs, maxPoints: opts.maxPoints ?? 100, channels: opts.channels, units });
-    // "latest" means the newest sample overall, not only within the range
-    result.latest = this.latestTelemetry();
-    return result;
+    return {
+      from: new Date(opts.fromMs).toISOString(),
+      to: new Date(opts.toMs).toISOString(),
+      channels: agg.result(units),
+      // "latest" means the newest sample overall, not only within the range
+      latest: this.latestTelemetry(),
+    };
   }
 
   // -- internals ----------------------------------------------------------------------------

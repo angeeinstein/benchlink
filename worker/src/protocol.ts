@@ -333,6 +333,98 @@ export interface TelemetryResult {
 
 const round = (x: number, digits = 6) => Number(x.toPrecision(digits));
 
+type ChannelAgg = {
+  raw: [number, number | null][] | null; // the samples while there are at most maxPoints
+  n: number;
+  mins: (number | null)[];
+  maxs: (number | null)[];
+  sums: number[];
+  counts: number[];
+};
+
+/**
+ * Builds the compact series of summarizeTelemetry() sample by sample, so memory is bounded by
+ * channels x maxPoints however many samples the range holds: a channel keeps its raw samples until
+ * it has more than maxPoints, then switches to min/max/mean buckets (fixed by from, to, maxPoints).
+ */
+export class TelemetryAggregator {
+  private chans = new Map<string, ChannelAgg>();
+  private only: Set<string> | null;
+  readonly maxPoints: number;
+  private bucketMs: number;
+
+  constructor(
+    private fromMs: number,
+    private toMs: number,
+    maxPoints: number,
+    channels?: string[],
+  ) {
+    this.maxPoints = Math.max(2, Math.min(5000, Math.floor(maxPoints)));
+    this.bucketMs = Math.max(1, (toMs - fromMs) / this.maxPoints);
+    this.only = channels?.length ? new Set(channels) : null;
+    for (const c of channels ?? []) this.chan(c);
+  }
+
+  private chan(name: string): ChannelAgg {
+    let c = this.chans.get(name);
+    if (!c) {
+      c = { raw: [], n: 0, mins: [], maxs: [], sums: [], counts: [] };
+      this.chans.set(name, c);
+    }
+    return c;
+  }
+
+  private bucket(c: ChannelAgg, t: number, v: number | null): void {
+    if (v === null) return;
+    const i = Math.min(this.maxPoints - 1, Math.floor((t - this.fromMs) / this.bucketMs));
+    c.mins[i] = c.mins[i] == null ? v : Math.min(c.mins[i] as number, v);
+    c.maxs[i] = c.maxs[i] == null ? v : Math.max(c.maxs[i] as number, v);
+    c.sums[i] = (c.sums[i] ?? 0) + v;
+    c.counts[i] = (c.counts[i] ?? 0) + 1;
+  }
+
+  add(sample: TelemetrySample): void {
+    if (sample.t < this.fromMs || sample.t > this.toMs) return;
+    for (const [name, v] of Object.entries(sample.v)) {
+      if (this.only && !this.only.has(name)) continue;
+      const c = this.chan(name);
+      c.n++;
+      if (c.raw) {
+        c.raw.push([sample.t, v]);
+        if (c.raw.length > this.maxPoints) {
+          for (const [t, x] of c.raw) this.bucket(c, t, x);
+          c.raw = null;
+        }
+      } else this.bucket(c, sample.t, v);
+    }
+  }
+
+  result(units?: Record<string, string | undefined>): Record<string, TelemetrySeries> {
+    const out: Record<string, TelemetrySeries> = {};
+    const names = this.only ? [...this.chans.keys()] : [...this.chans.keys()].sort();
+    for (const name of names) {
+      const c = this.chans.get(name)!;
+      const unit = units?.[name];
+      if (c.raw) {
+        const pts = c.raw.sort((a, b) => a[0] - b[0]);
+        out[name] = { ...(unit ? { unit } : {}), n: c.n, t_s: pts.map(([t]) => round((t - this.fromMs) / 1000, 9)), v: pts.map(([, v]) => v) };
+        continue;
+      }
+      const idx = Array.from({ length: this.maxPoints }, (_, i) => i);
+      out[name] = {
+        ...(unit ? { unit } : {}),
+        n: c.n,
+        t0_s: 0,
+        bucket_s: round(this.bucketMs / 1000),
+        v_min: idx.map((i) => c.mins[i] ?? null),
+        v_max: idx.map((i) => c.maxs[i] ?? null),
+        v_mean: idx.map((i) => (c.counts[i] ? round(c.sums[i] / c.counts[i]) : null)),
+      };
+    }
+    return out;
+  }
+}
+
 /**
  * Compact series per channel for [fromMs, toMs]: the samples themselves if there are at most
  * maxPoints, else min/max/mean per time bucket (maxPoints buckets), like get_waveform.
@@ -341,49 +433,17 @@ export function summarizeTelemetry(
   samples: TelemetrySample[],
   opts: { fromMs: number; toMs: number; maxPoints: number; channels?: string[]; units?: Record<string, string | undefined> },
 ): TelemetryResult {
-  const { fromMs, toMs } = opts;
-  const maxPoints = Math.max(2, Math.min(5000, Math.floor(opts.maxPoints)));
-  const inRange = samples.filter((s) => s.t >= fromMs && s.t <= toMs);
-  const names = opts.channels?.length ? opts.channels : [...new Set(inRange.flatMap((s) => Object.keys(s.v)))].sort();
-  const channels: Record<string, TelemetrySeries> = {};
-  for (const name of names) {
-    const pts = inRange.filter((s) => name in s.v).map((s) => [s.t, s.v[name]] as const);
-    const unit = opts.units?.[name];
-    if (pts.length <= maxPoints) {
-      channels[name] = { ...(unit ? { unit } : {}), n: pts.length, t_s: pts.map(([t]) => round((t - fromMs) / 1000, 9)), v: pts.map(([, v]) => v) };
-      continue;
-    }
-    const bucketMs = Math.max(1, (toMs - fromMs) / maxPoints);
-    const mins: (number | null)[] = new Array(maxPoints).fill(null);
-    const maxs: (number | null)[] = new Array(maxPoints).fill(null);
-    const sums = new Array(maxPoints).fill(0);
-    const counts = new Array(maxPoints).fill(0);
-    for (const [t, v] of pts) {
-      if (v === null) continue;
-      const i = Math.min(maxPoints - 1, Math.floor((t - fromMs) / bucketMs));
-      mins[i] = mins[i] === null ? v : Math.min(mins[i] as number, v);
-      maxs[i] = maxs[i] === null ? v : Math.max(maxs[i] as number, v);
-      sums[i] += v;
-      counts[i]++;
-    }
-    channels[name] = {
-      ...(unit ? { unit } : {}),
-      n: pts.length,
-      t0_s: 0,
-      bucket_s: round(bucketMs / 1000),
-      v_min: mins,
-      v_max: maxs,
-      v_mean: sums.map((sum, i) => (counts[i] ? round(sum / counts[i]) : null)),
-    };
-  }
-  const last = samples.length ? samples[samples.length - 1] : null;
+  const agg = new TelemetryAggregator(opts.fromMs, opts.toMs, opts.maxPoints, opts.channels);
+  for (const s of samples) agg.add(s);
+  const last = samples.length ? samples.reduce((a, b) => (b.t >= a.t ? b : a)) : null;
   return {
-    from: new Date(fromMs).toISOString(),
-    to: new Date(toMs).toISOString(),
-    channels,
+    from: new Date(opts.fromMs).toISOString(),
+    to: new Date(opts.toMs).toISOString(),
+    channels: agg.result(opts.units),
     latest: last ? { t: new Date(last.t).toISOString(), values: last.v } : null,
   };
 }
+
 
 // ---------------------------------------------------------------------------------------------
 // SCPI query detection (read-only devices)
