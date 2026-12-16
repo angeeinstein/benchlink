@@ -371,6 +371,8 @@ class Conformance:
         max_frame_bytes: int = rules.MAX_FRAME_BYTES,
         quick: bool = False,
         reply_timeout_s: float = 5.0,
+        tls_cert: str | None = None,
+        tls_key: str | None = None,
         wait_s: float = 300.0,
         out: Callable[[str], None] = print,
     ):
@@ -385,6 +387,12 @@ class Conformance:
         self.max_frame_bytes = max_frame_bytes
         self.quick = quick
         self.reply_timeout_s = reply_timeout_s
+        self.ssl = None
+        if tls_cert:  # wss://, e.g. to test a device's TLS with a test CA (its rootCA)
+            import ssl
+
+            self.ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.ssl.load_cert_chain(tls_cert, tls_key)
         self.wait_s = wait_s
         self.out = out
         self.report = Report(out)
@@ -458,7 +466,7 @@ class Conformance:
 
     # -- run ----------------------------------------------------------------------------------
     async def run(self) -> Report:
-        async with serve(self._handler, self.host, self.port, max_size=8 * 1024 * 1024, compression=None, ping_interval=None, server_header=AGENT_VERSION + " conform") as server:
+        async with serve(self._handler, self.host, self.port, ssl=self.ssl, max_size=8 * 1024 * 1024, compression=None, ping_interval=None, server_header=AGENT_VERSION + " conform") as server:
             self.port = server.sockets[0].getsockname()[1]
             self._banner()
             self.listening.set()
@@ -478,7 +486,7 @@ class Conformance:
         self.out(f"benchlink device test tool ({AGENT_VERSION})")
         self.out("Point the device at:")
         for ip in _addresses(self.host):
-            self.out(f"    ws://{ip}:{self.port}/device/connect")
+            self.out(f"    {'wss' if self.ssl else 'ws'}://{ip}:{self.port}/device/connect")
         self.out("with any device key" + (" (--key: only that key)" if self.key else "") + ". Waiting for the device...")
         if "emergency_stop" not in self.skip:
             self.out("Note: the test runs emergency_stop (safe state, e.g. outputs off). --skip emergency_stop to leave it out.")
@@ -933,13 +941,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-frame-bytes", type=int, default=rules.MAX_FRAME_BYTES, help="max_frame_bytes sent in welcome (default 262144; smaller values test chunked answers)")
     p.add_argument("--quick", action="store_true", help="leave out the slow check (75 s) after close code 4401")
     p.add_argument("--wait", type=float, default=300.0, help="seconds to wait for the device to connect (default 300)")
+    p.add_argument("--tls-cert", metavar="PEM", help="serve wss:// with this certificate (chain) ...")
+    p.add_argument("--tls-key", metavar="PEM", help="... and this private key (default: in --tls-cert)")
     p.add_argument("--json", metavar="FILE", help="also write the report as JSON")
     ns = p.parse_args(argv)
     skip = tuple(x.strip() for s in ns.skip for x in s.split(",") if x.strip())
     tool = Conformance(
         host=ns.host, port=ns.port, device_id=ns.device_id, key=ns.key, skip=skip, action_timeout_s=ns.timeout,
         ping_interval_s=ns.ping_interval, telemetry_interval_s=ns.telemetry_interval, chunk_bytes=ns.chunk_bytes,
-        max_frame_bytes=ns.max_frame_bytes, quick=ns.quick, wait_s=ns.wait,
+        max_frame_bytes=ns.max_frame_bytes, quick=ns.quick, wait_s=ns.wait, tls_cert=ns.tls_cert, tls_key=ns.tls_key,
     )
     try:
         report = asyncio.run(tool.run())

@@ -2,7 +2,7 @@
 
 #include "ArduinoPlatform.h"
 
-#include "arduino_roots.h"
+#include "default_roots.h"
 
 #if defined(ESP32)
 #include <esp_random.h>

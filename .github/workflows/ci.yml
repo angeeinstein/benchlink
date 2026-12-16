@@ -101,6 +101,66 @@ jobs:
             done
           done
 
+  firmware-espidf:
+    name: Device library for ESP-IDF (idf.py builds, QEMU against the test tool)
+    runs-on: ubuntu-latest
+    env:
+      IDF_VERSION: v5.5.2
+      IDF_TOOLS_PATH: /home/runner/.espressif
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/esp-idf
+            /home/runner/.espressif
+          key: esp-idf-${{ env.IDF_VERSION }}-qemu-v1
+      - name: Install ESP-IDF (from GitHub; cached)
+        run: |
+          sudo apt-get install -y -q libslirp0 libsdl2-2.0-0
+          if [ ! -d /home/runner/esp-idf ]; then
+            git clone -q --depth 1 --branch "$IDF_VERSION" --recursive --shallow-submodules https://github.com/espressif/esp-idf.git /home/runner/esp-idf
+          fi
+          /home/runner/esp-idf/install.sh esp32,esp32c3,esp32s3
+          python /home/runner/esp-idf/tools/idf_tools.py install qemu-xtensa
+      - name: Build the example for ESP32, ESP32-C3, ESP32-S3 (ArduinoJson from the component registry)
+        run: |
+          . /home/runner/esp-idf/export.sh
+          cd firmware/examples/espidf
+          for t in esp32 esp32c3 esp32s3; do
+            echo "::group::$t"
+            idf.py -B "build-$t" set-target "$t"
+            idf.py -B "build-$t" build
+            echo "::endgroup::"
+          done
+      - name: QEMU (ESP32, emulated Ethernet) against the device test tool, ws:// and wss://
+        run: |
+          . /home/runner/esp-idf/export.sh
+          pip install -q -r agent/requirements.txt
+          firmware/host/qemu/run_qemu.sh --quick
+          firmware/host/qemu/run_qemu.sh --tls --quick
+
+  firmware-platformio:
+    name: Device library with PlatformIO (ESP-IDF and Arduino frameworks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-v1-${{ hashFiles('firmware/examples/*/platformio.ini') }}
+      - run: pip install -q platformio
+      - name: framework = espidf (the library as an ESP-IDF component)
+        run: pio run -d firmware/examples/espidf -e esp32 -e esp32c3
+      - name: framework = arduino (core 3.x via pioarduino, and core 2.x)
+        run: pio run -d firmware/examples/pio-arduino
+
   e2e:
     name: End-to-end (wrangler dev + agent + simulated scope)
     runs-on: ubuntu-latest

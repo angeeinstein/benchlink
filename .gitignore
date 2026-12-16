@@ -20,3 +20,12 @@ captures/
 # private, installation-specific notes
 LOCAL_NOTES.md
 *.local.md
+firmware/host/qemu/build*
+firmware/host/qemu/sdkconfig*
+!firmware/host/qemu/sdkconfig.defaults
+firmware/examples/espidf/sdkconfig*
+!firmware/examples/espidf/sdkconfig.defaults
+firmware/examples/*/.pio/
+firmware/examples/espidf/build/
+firmware/examples/espidf/managed_components/
+firmware/examples/espidf/dependencies.lock

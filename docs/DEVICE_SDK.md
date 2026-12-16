@@ -50,13 +50,15 @@ your code only describes what the device can do.
 
 ### Platform
 
-- Arduino core for ESP32 (3.x, based on ESP-IDF 5), usable from PlatformIO and the Arduino IDE.
-  ESP32, ESP32-S3 and ESP32-C3 are the targets that CI builds for.
+- ESP-IDF 5.x (PlatformIO with `framework = espidf`, or `idf.py`): the library is an ESP-IDF
+  component, TLS through `esp-tls` and the CA bundle. And the Arduino core for ESP32 (3.x, also
+  2.x with C++17) from PlatformIO, the Arduino IDE or arduino-cli. ESP32, ESP32-S3 and ESP32-C3
+  are the targets that CI builds for; the ESP-IDF build also runs in QEMU in CI.
 - Dependencies: ArduinoJson 7 only. The WebSocket client (RFC 6455: handshake, text frames,
   ping/pong, close codes) is part of the library, about 300 lines on top of a byte stream. That
   gives the library the hub's close codes (4401, 4409, ...), frames sent in parts without a buffer
   for chunked answers, and the same code on the ESP32 and in the PC tests. On the ESP32 the stream
-  is a `WiFiClientSecure`.
+  is a `WiFiClientSecure` (Arduino) or an `esp-tls` connection (ESP-IDF).
 - TLS against the hub with certificate checks: the core's CA bundle (arduino-esp32 3.3.12 and
   later), otherwise a built-in set of common root CAs; `rootCA(pem)` for a private CA. The hub
   certificate is not pinned, so a certificate renewal does not break devices.
@@ -70,7 +72,7 @@ modules (optional)       Limits (NVS), Scpi, traits: PowerOutput, Telemetry
 device API               Benchlink: describe, action, telemetry, event, onEmergencyStop, ...
 protocol core            messages, manifest, argument checks, chunking, backoff, timers
                          portable C++, no Arduino or ESP-IDF calls: runs on a PC for tests
-transport                WebSocket over WiFiClientSecure (ESP32)  |  over POSIX sockets (PC, tests)
+transport                WebSocket over esp-tls (ESP-IDF) | WiFiClientSecure (Arduino) | POSIX sockets (PC)
 ```
 
 The portable core is what makes the library testable without a board: CI builds the examples for
