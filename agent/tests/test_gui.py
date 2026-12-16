@@ -88,10 +88,21 @@ class GuiTest(unittest.TestCase):
         self.pump(0.1)
         self.assertEqual(app.data["device"][0]["options"]["emergency_stop_commands"], [":SOUR1:OUTP OFF"])
 
+    def test_open_keeps_the_settings_of_the_opened_file(self):
+        other = Path(self.tmp.name) / "other.toml"
+        config.save_data(other, {"hub": {"url": "wss://other.test", "key_in_hello": True}, "logging": {"level": "DEBUG"},
+                                 "device": [{"id": "x", "driver": "sim_psu", "key": "k"}]})
+        self.app.level_var.set("WARNING")  # different values in the window before opening
+        self.app.load_path(other)
+        self.pump()
+        self.assertEqual(self.app.data["logging"]["level"], "DEBUG")
+        self.assertIs(self.app.data["hub"]["key_in_hello"], True)
+        self.assertEqual((self.app.level_var.get(), self.app.hello_var.get()), ("DEBUG", True))
+        self.assertFalse(self.app.dirty)
+
     def test_instrument_test_against_builtin_simulator(self):
         app = self.app
-        app.add_device()  # rigol_mho, built-in simulator
-        app.form_vars["key_value"].set("abc")
+        app.add_device()  # rigol_mho, built-in simulator, no key yet: the test does not need one
         app.test_instrument()
         for _ in range(100):
             self.pump(0.05)

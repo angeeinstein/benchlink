@@ -185,6 +185,7 @@ class AgentApp:
         self.config_path = config_path
         self.settings = load_gui_settings()
         self.dirty = False
+        self.loading = False  # while a file is loaded, variable changes are not edits
         self.current: int | None = None  # index of the device in the form
         self.form_vars: dict[str, tk.Variable] = {}
         self.log_q: queue.Queue = queue.Queue()
@@ -598,6 +599,8 @@ class AgentApp:
         self.tree.set(str(self.current), "target", device_target(d))
 
     def on_hub_change(self, *_):
+        if self.loading:
+            return
         self.data["hub"]["url"] = self.url_var.get().strip()
         if self.hello_var.get():
             self.data["hub"]["key_in_hello"] = True
@@ -637,13 +640,21 @@ class AgentApp:
         if self.dirty and not messagebox.askyesno("Open", "Discard unsaved changes?"):
             return
         p = filedialog.askopenfilename(title="Open agent.toml", initialdir=str(self.config_path.parent), filetypes=[("TOML", "*.toml"), ("All files", "*.*")])
-        if not p:
-            return
-        self.config_path = Path(p)
+        if p:
+            self.load_path(Path(p))
+
+    def load_path(self, path: Path) -> None:
+        self.config_path = path
         self.data = self.load_or_default(self.config_path)
-        self.url_var.set(self.data["hub"].get("url", ""))
-        self.level_var.set(str(self.data["logging"].get("level", "INFO")).upper())
-        self.hello_var.set(bool(self.data["hub"].get("key_in_hello", False)))
+        # Setting the variables fires on_hub_change; it must not copy the old window's values
+        # into the file that was just loaded.
+        self.loading = True
+        try:
+            self.url_var.set(self.data["hub"].get("url", ""))
+            self.level_var.set(str(self.data["logging"].get("level", "INFO")).upper())
+            self.hello_var.set(bool(self.data["hub"].get("key_in_hello", False)))
+        finally:
+            self.loading = False
         self.dirty = False
         self.store_setting("config_path", str(self.config_path))
         self.current = None
@@ -716,9 +727,10 @@ class AgentApp:
         if not action:
             messagebox.showinfo("Test instrument", "No read-only test action is known for this driver.")
             return
-        d.setdefault("key", "-")
+        # the test does not use the hub, so the key does not matter (it may not exist yet)
         for k in ("key_env", "key_file"):
             d.pop(k, None)
+        d["key"] = "-"
         try:
             cfg = validate_data({"hub": {"url": "ws://localhost"}, "device": [d]}, self.config_path.parent)
         except config.ConfigError as exc:
