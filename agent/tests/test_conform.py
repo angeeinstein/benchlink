@@ -100,6 +100,18 @@ class FindingsTest(unittest.TestCase):
         for part in ("Bad", "unknown access", "no description", "not in properties", "mutating is missing", '"float"', "slider"):
             self.assertIn(part, text)
 
+    def test_huge_integers_are_not_finite(self):
+        big = 10**400  # JSON.parse in the hub makes this Infinity
+        with self.assertRaises(rules.RuleError):
+            rules.parse_telemetry({"type": "telemetry", "values": {"a": big}}, 0)
+        with self.assertRaises(rules.RuleError):
+            rules.parse_telemetry({"type": "telemetry", "samples": [{"t": big, "values": {"a": 1}}]}, 0)
+        self.assertFalse(rules.is_finite_number(big))
+        self.assertTrue(rules.is_finite_number(10**300))
+        p = Pending("r1", "x", 4)
+        p.on_response(0, {"type": "response", "id": "r1", "ok": True, "chunks": big, "content": [{"type": "text", "chunked": True}]})
+        self.assertTrue(any("chunks" in text for _, text in p.findings))
+
     def test_content_and_events(self):
         self.assertEqual(rules.check_content([{"type": "text", "text": "x"}, {"type": "json", "data": 1}, {"type": "image", "mime_type": "image/png", "data": "iVBORw=="}]), [])
         bad = rules.check_content([{"type": "text"}, {"type": "image", "data": "%%%"}, {"type": "video"}])

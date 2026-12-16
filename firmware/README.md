@@ -17,6 +17,11 @@ in [`docs/DEVICE_SDK.md`](../docs/DEVICE_SDK.md) and the protocol in
 - [ArduinoJson](https://arduinojson.org) 7 (Library Manager).
 - Nothing else: the WebSocket client is part of the library.
 
+Size: the examples take about 1.1 MB of flash (85–88 % of the default 1.3 MB app partition, mostly
+the core's WiFi and TLS stack) and about 15 % of the RAM. For bigger firmware choose a partition
+scheme with a larger app partition, e.g. *Huge APP* in the Arduino IDE (Tools → Partition Scheme)
+or `board_build.partitions = huge_app.csv` in PlatformIO.
+
 ## Install
 
 - **Arduino IDE**: copy (or link) `firmware/benchlink` into your sketchbook's `libraries` folder,

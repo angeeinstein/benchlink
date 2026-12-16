@@ -45,6 +45,17 @@ class RuleError(Exception):
         self.message = message
 
 
+def is_finite_number(v: Any) -> bool:
+    """A JSON number the hub's JSON.parse keeps finite: not a bool, not NaN, and an integer that
+    fits a double (10**400 parses to Infinity there; math.isfinite would raise on it)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except OverflowError:
+        return False
+
+
 def _str(v: Any, limit: int = 1000) -> str:
     return v[:limit] if isinstance(v, str) else ""
 
@@ -74,7 +85,7 @@ def _sanitize_ui(raw: Any) -> dict | None:
         if isinstance(raw.get(key), str) and raw[key]:
             out[key] = raw[key][:limit]
     order = raw.get("order")
-    if isinstance(order, (int, float)) and not isinstance(order, bool) and math.isfinite(order):
+    if is_finite_number(order):
         out["order"] = order
     return out or None
 
@@ -243,7 +254,7 @@ def _sample_values(raw: Any) -> dict:
             raise RuleError("too_large", f"more than {MAX_TELEMETRY_CHANNELS} telemetry channels")
         if isinstance(v, bool):
             out[k] = 1 if v else 0
-        elif v is None or (isinstance(v, (int, float)) and math.isfinite(v)):
+        elif v is None or is_finite_number(v):
             out[k] = v
         else:
             raise RuleError("bad_message", f"telemetry value of '{k}' must be a number, boolean or null")
@@ -251,7 +262,7 @@ def _sample_values(raw: Any) -> dict:
 
 
 def _is_num(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    return is_finite_number(v)
 
 
 def parse_telemetry(msg: dict, now_s: float) -> list[tuple[float, dict]]:

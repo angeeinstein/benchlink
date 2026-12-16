@@ -225,6 +225,23 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.data(await h.call("get_status"))["outputs"][0]["v_set"], v)  # stopped where it was
         self.assertFalse(any(m.get("id") == ramp for m in h.msgs))
 
+    async def test_a_trip_or_a_new_setpoint_answers_the_running_ramp(self):
+        h = self.hub
+        await h.call("set_load", {"ohms": 0.1})
+        await h.call("set_output", {"voltage_v": 0, "enabled": True})  # 0 V: no short yet
+        ramp = await h.send_request("ramp_voltage", {"target_v": 5, "seconds": 10})
+        r = await h.response(ramp, 3)  # trips as soon as the voltage rises
+        self.assertFalse(r["ok"])
+        self.assertIn("protection tripped", r["error"])
+        await h.call("reset_protection")
+        await h.call("set_load", {"ohms": 10})
+        ramp = await h.send_request("ramp_voltage", {"target_v": 5, "seconds": 10})
+        await asyncio.sleep(0.2)
+        self.assertTrue((await h.call("set_output", {"voltage_v": 1}))["ok"])
+        r = await h.response(ramp, 3)
+        self.assertFalse(r["ok"])
+        self.assertIn("replaced", r["error"])
+
     async def test_short_circuit_trips_until_a_person_resets(self):
         h = self.hub
         await h.call("set_output", {"voltage_v": 5, "enabled": True})

@@ -23,7 +23,6 @@ import asyncio
 import base64
 import binascii
 import json
-import math
 import re
 import socket
 import sys
@@ -174,7 +173,7 @@ class Pending:
             return
         content = msg.get("content")
         marked = [c for c in content if isinstance(c, dict) and c.get("chunked") is True] if isinstance(content, list) else []
-        integral = isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n) and float(n).is_integer()
+        integral = rules.is_finite_number(n) and float(n).is_integer()
         if integral:
             n = msg["chunks"] = int(n)  # 2.0 is fine, as Number.isInteger() in the hub
         if not integral or n < 1 or n > -(-rules.MAX_REASSEMBLED_BYTES // 1024):

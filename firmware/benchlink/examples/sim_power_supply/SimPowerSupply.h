@@ -139,14 +139,20 @@ class SimPowerSupply {
 
   void safeState() {
     enabled_ = false;
+    ramping_ = false;  // the library ends the ramp's request (emergency stop, connection lost)
+  }
+
+  /** Stop a running ramp and answer its request, so the hub's queue goes on. */
+  void stopRamp(const char* why) {
     ramping_ = false;
+    if (ramp_.active()) ramp_.error(why);
   }
 
   Meas measure() {
     if (enabled_ && load_ < kShortOhm && vSet_ > 0) {
       enabled_ = false;
-      ramping_ = false;
       tripped_ = true;
+      stopRamp("protection tripped (SCP) during the ramp: output switched off");
       bl_->event("protection_tripped", benchlink::Level::Alarm, [](JsonObject d) {
         d["protection"] = "SCP";
         d["message"] = "short circuit on out1: output switched off; reset it in the dashboard";
@@ -189,7 +195,10 @@ class SimPowerSupply {
     if (a.has("voltage_v") && a.number("voltage_v") > vMax_) return (void)refuse(r, "voltage", a.number("voltage_v"), "V", vMax_);
     if (a.has("current_a") && a.number("current_a") > iMax_) return (void)refuse(r, "current", a.number("current_a"), "A", iMax_);
     if (a.boolean("enabled") && tripped_) return r.error("protection tripped (SCP): a person must reset it in the dashboard (reset_protection) first");
-    if (a.has("voltage_v")) vSet_ = a.number("voltage_v"), ramping_ = false;
+    if (a.has("voltage_v")) {
+      if (ramping_) stopRamp("replaced by a new voltage setpoint (set_output)");
+      vSet_ = a.number("voltage_v");
+    }
     if (a.has("current_a")) iSet_ = a.number("current_a");
     if (a.has("enabled")) enabled_ = a.boolean("enabled");
     status(r.json());
