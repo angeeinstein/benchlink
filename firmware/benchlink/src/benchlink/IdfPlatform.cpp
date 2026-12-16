@@ -144,8 +144,9 @@ bool wifiConnect(const char* ssid, const char* password, uint32_t timeoutMs) {
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &onWifiEvent, nullptr));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &onWifiEvent, nullptr));
     wifi_config_t cfg = {};
-    strncpy((char*)cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid) - 1);
-    strncpy((char*)cfg.sta.password, password, sizeof(cfg.sta.password) - 1);
+    // fixed-size fields: a 32-byte SSID or a 64-character hex key fills them without a NUL
+    memcpy(cfg.sta.ssid, ssid, strnlen(ssid, sizeof(cfg.sta.ssid)));
+    memcpy(cfg.sta.password, password, strnlen(password, sizeof(cfg.sta.password)));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
