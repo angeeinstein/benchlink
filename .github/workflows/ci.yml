@@ -73,7 +73,14 @@ jobs:
           cd ..
           for i in $(seq 60); do curl -sf http://localhost:8787/healthz && break; sleep 1; done
           agent/.venv/bin/python e2e/e2e.py
-          kill %1 || true; sleep 2
+      - name: Stop wrangler dev
+        if: always()
+        run: |
+          # `kill %1` only stops the npx wrapper; workerd keeps serving the port.
+          pkill -f "wrangler dev" || true
+          pkill -f workerd || true
+          for i in $(seq 30); do curl -sf http://localhost:8787/healthz > /dev/null || break; sleep 1; done
+          if curl -sf http://localhost:8787/healthz > /dev/null; then echo "port 8787 still in use"; exit 1; fi
       - name: Cloudflare Access mode
         run: |
           cd worker
@@ -81,6 +88,8 @@ jobs:
             --var ACCESS_AUD:test-aud --var ALLOWED_EMAILS:alice@example.com > ../wrangler-access.log 2>&1 &
           cd ..
           for i in $(seq 60); do curl -sf http://localhost:8787/healthz && break; sleep 1; done
+          # make sure the Access-mode server answers, not a leftover GitHub-mode one
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8787/authorize)" = 404
           agent/.venv/bin/python e2e/e2e_access.py
       - name: wrangler logs
         if: failure()
