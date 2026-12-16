@@ -407,6 +407,7 @@ const tele = $("#tele");
 if (tele) {
   // gen: bumped when the window changes, so an answer for the old window is thrown away;
   // again: a full reload was asked for while a request was running.
+  const POINT_BUDGET = 1500; // points per chart
   const T = { win: 15, pts: {}, lastT: 0, bucketed: false, busy: false, gen: 0, again: false };
   const units = Object.fromEntries((D.telemetry || []).map((c) => [c.name, c]));
   const fmtNum = (v) => { if (v == null || !isFinite(v)) return "–"; const a = Math.abs(v); return a !== 0 && (a < 1e-3 || a >= 1e6) ? v.toExponential(3) : String(Number(v.toPrecision(4))); };
@@ -419,9 +420,10 @@ if (tele) {
     const add = (tag, a, text) => { const n = document.createElementNS(ns, tag); for (const k in a) n.setAttribute(k, a[k]); if (text != null) n.textContent = text; svg.append(n); return n; };
     const c = units[name] || {};
     add("text", { x: L, y: 15, "font-size": 13, fill: "currentColor", "font-weight": 600 }, (c.label || name) + (c.unit ? " [" + c.unit + "]" : ""));
-    const vals = pts.flatMap((p) => [p.v, p.lo, p.hi]).filter((x) => x != null && isFinite(x));
-    if (!vals.length) { add("text", { x: W / 2, y: H / 2, "font-size": 12, fill: "currentColor", "text-anchor": "middle", opacity: 0.6 }, "no data in this window"); return svg; }
-    let vmin = Math.min(...vals), vmax = Math.max(...vals);
+    // min/max in a loop: spreading a long series into Math.min/max can overflow the call stack
+    let vmin = Infinity, vmax = -Infinity;
+    for (const p of pts) for (const x of [p.v, p.lo, p.hi]) if (x != null && isFinite(x)) { if (x < vmin) vmin = x; if (x > vmax) vmax = x; }
+    if (vmin === Infinity) { add("text", { x: W / 2, y: H / 2, "font-size": 12, fill: "currentColor", "text-anchor": "middle", opacity: 0.6 }, "no data in this window"); return svg; }
     if (vmin === vmax) { const d = Math.abs(vmin) * 0.05 || 1; vmin -= d; vmax += d; }
     const pad = (vmax - vmin) * 0.08; vmin -= pad; vmax += pad;
     const x = (t) => L + ((t - from) / (to - from || 1)) * (W - L - R);
@@ -476,7 +478,7 @@ if (tele) {
     const gen = T.gen;
     try {
       const incremental = !full && !T.bucketed && T.lastT > 0;
-      const q = "minutes=" + T.win + "&max_points=1500" + (incremental ? "&since_ms=" + T.lastT : "");
+      const q = "minutes=" + T.win + "&max_points=" + POINT_BUDGET + (incremental ? "&since_ms=" + T.lastT : "");
       const r = await fetch("/dashboard/api/telemetry/" + encodeURIComponent(D.id) + "?" + q);
       if (!r.ok) return;
       const data = await r.json();
@@ -491,6 +493,9 @@ if (tele) {
       if (T.bucketed) T.lastT = Date.now();
       const cut = Date.now() - T.win * 60000;
       for (const n in T.pts) T.pts[n] = T.pts[n].filter((p) => p.t >= cut);
+      // Incremental updates add raw samples; once a series outgrows the point budget, reload the
+      // whole window, which the hub then returns as min/max/mean buckets.
+      if (!T.bucketed && Object.values(T.pts).some((a) => a.length > POINT_BUDGET)) T.again = true;
       readouts(data.latest);
       draw();
     } catch {} finally {
