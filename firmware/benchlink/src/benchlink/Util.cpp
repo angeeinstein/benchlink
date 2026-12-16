@@ -143,4 +143,13 @@ bool equalsIgnoreCase(const std::string& a, const std::string& b) {
   return true;
 }
 
+size_t utf16Length(const char* s) {
+  size_t n = 0;
+  for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
+    if ((*p & 0xC0) == 0x80) continue;  // continuation byte
+    n += *p >= 0xF0 ? 2 : 1;            // 4-byte sequences are surrogate pairs in UTF-16
+  }
+  return n;
+}
+
 }  // namespace benchlink

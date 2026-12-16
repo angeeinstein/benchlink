@@ -597,7 +597,7 @@ bool Device::validateArgs(const ActionSpec& a, JsonObjectConst args, std::string
     } else if (s.type == "string") {
       if (!v.is<const char*>()) return err = "argument '" + s.name + "' must be string", false;
       const char* str = v.as<const char*>();
-      if (s.maxLength && strlen(str) > s.maxLength) return err = "argument '" + s.name + "' is too long", false;
+      if (s.maxLength && utf16Length(str) > s.maxLength) return err = "argument '" + s.name + "' is too long", false;
       if (!s.choices.empty()) {
         bool ok = false;
         for (const std::string& c : s.choices) ok |= sameChoice(c, str);

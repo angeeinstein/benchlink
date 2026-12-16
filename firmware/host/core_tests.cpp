@@ -73,6 +73,12 @@ int main() {
   CHECK(!parseIsoTime("yesterday", t));
   CHECK(!parseIsoTime("2026-12-15T10:00:00+01:00", t));
 
+  // string length as the hub counts it (UTF-16 units)
+  CHECK(utf16Length("") == 0 && utf16Length("abc") == 3);
+  CHECK(utf16Length("\xd0\x9f\xd1\x80\xd0\xb8") == 3);  // "При": 6 bytes, 3 characters
+  CHECK(utf16Length("\xe2\x82\xac") == 1);                 // euro sign
+  CHECK(utf16Length("\xf0\x9f\x94\x8c") == 2);            // an emoji is a surrogate pair
+
   // wrap-around of millis()
   CHECK(since(5, 0xFFFFFFFBu) == 10);
 

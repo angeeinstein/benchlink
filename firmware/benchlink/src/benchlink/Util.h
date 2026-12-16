@@ -32,4 +32,7 @@ inline uint32_t since(uint32_t now, uint32_t then) { return now - then; }
 
 bool equalsIgnoreCase(const std::string& a, const std::string& b);
 
+/** Length of a UTF-8 string as JavaScript counts it (UTF-16 units), like the hub's maxLength. */
+size_t utf16Length(const char* utf8);
+
 }  // namespace benchlink
