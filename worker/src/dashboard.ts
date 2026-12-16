@@ -38,6 +38,9 @@ input[type=text],input[type=number],select,textarea{font:inherit;padding:5px 8px
 .card .meta{color:var(--mut);font-size:13px}.card .actions{display:flex;gap:8px;margin-top:auto;align-items:center}
 .thumb{width:100%;aspect-ratio:16/10;object-fit:contain;background:#000;border-radius:6px;border:1px solid var(--line);display:block}
 .card.add{border-style:dashed;justify-content:center}.card.add input{width:100%}
+.tele{display:flex;flex-wrap:wrap;gap:6px 16px}.tele .rd{display:flex;flex-direction:column}.tele .rd b{font-size:20px;font-variant-numeric:tabular-nums}.tele .rd span{font-size:11px;color:var(--mut)}
+.lv-warning{color:var(--warn)}.lv-alarm{color:var(--bad);font-weight:600}
+.alert{border-radius:6px;padding:4px 8px;font-size:13px;border:1px solid var(--warn);color:var(--warn)}.alert.alarm{border-color:var(--bad);color:var(--bad);font-weight:600}
 details>summary{cursor:pointer}details.box{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:8px 0}
 details.box>summary{font-weight:600}
 .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
@@ -91,6 +94,35 @@ export function flashHtml(flash?: Flash): string {
   return `<div class="notice${flash.kind === "error" ? " err" : ""}"><p class="${flash.kind === "error" ? "bad" : ""}">${e(flash.text)}</p></div>`;
 }
 
+/** Number for display: about 4 significant digits, no exponent for everyday magnitudes. */
+export function fmtNum(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "–";
+  const a = Math.abs(v);
+  if (a !== 0 && (a < 1e-3 || a >= 1e6)) return v.toExponential(3);
+  return String(Number(v.toPrecision(4)));
+}
+
+type TeleChannel = { name: string; unit?: string; label?: string };
+
+/** Big readouts of the newest telemetry values (declared channels first, at most `max`). */
+export function readoutsHtml(latest: { t: string; values: Record<string, number | null> } | null, channels: TeleChannel[], max = 6): string {
+  if (!latest) return "";
+  const known = new Map(channels.map((c) => [c.name, c]));
+  const names = [...channels.map((c) => c.name).filter((n) => n in latest.values), ...Object.keys(latest.values).filter((n) => !known.has(n))].slice(0, max);
+  return names
+    .map((n) => {
+      const c = known.get(n);
+      return `<div class="rd" data-ch="${e(n)}"><b>${e(fmtNum(latest.values[n]))}${c?.unit ? ` <small>${e(c.unit)}</small>` : ""}</b><span>${e(c?.label || n)}</span></div>`;
+    })
+    .join("");
+}
+
+export function alertHtml(ev: { ts: string; name: string; level?: string; data?: unknown } | null, maxAgeMs = 24 * 3600_000): string {
+  if (!ev || Date.now() - Date.parse(ev.ts) > maxAgeMs) return "";
+  const detail = ev.data && typeof ev.data === "object" && "message" in (ev.data as object) ? String((ev.data as { message: unknown }).message) : "";
+  return `<div class="alert ${ev.level === "alarm" ? "alarm" : ""}" title="${e(JSON.stringify(ev.data ?? null).slice(0, 300))}">${ev.level === "alarm" ? "⚠ alarm" : "warning"} ${e(ago(ev.ts))}: ${e(ev.name)}${detail ? ` – ${e(detail.slice(0, 120))}` : ""}</div>`;
+}
+
 export function thumbUrl(deviceId: string, historyId: number): string {
   return `/dashboard/history/${encodeURIComponent(deviceId)}/${historyId}/image`;
 }
@@ -124,6 +156,8 @@ ${dev.read_only ? `<span class="badge">read-only</span>` : ""}${keyBadge}</div>
 ${dev.label ? `<div>${e(dev.label)}</div>` : ""}
 <div class="meta">${e([dev.vendor, dev.model].filter(Boolean).join(" ") || "never connected")}${dev.kind ? ` · ${e(dev.kind)}` : ""}</div>
 <div class="meta" data-state>${dev.online ? `<span class="ok">online</span>` : `<span>offline</span>`} · seen ${e(ago(dev.last_seen))}${dev.busy ? ` · busy, ${dev.queue_length} queued` : ""}</div>
+<div data-alert>${alertHtml(dev.last_alert)}</div>
+<div class="tele" data-tele>${readoutsHtml(dev.telemetry_latest, dev.telemetry_channels, 4)}</div>
 ${thumb}
 <div class="actions"><a class="btn primary" href="/devices/${encodeURIComponent(dev.id)}">Open</a>
 <form class="inline" method="post" action="/dashboard/estop"><input type="hidden" name="csrf" value="${e(csrf)}"><input type="hidden" name="device_id" value="${e(dev.id)}"><button class="stop">STOP</button></form></div>
@@ -131,6 +165,7 @@ ${thumb}
 }
 
 const HOME_SCRIPT = String.raw`
+const fmtNum = (v) => { if (v == null || !isFinite(v)) return "–"; const a = Math.abs(v); return a !== 0 && (a < 1e-3 || a >= 1e6) ? v.toExponential(3) : String(Number(v.toPrecision(4))); };
 // Keep the cards current without reloading the page (paused while the tab is hidden).
 const ago = (iso) => { if (!iso) return "never"; const s = Math.round((Date.now() - Date.parse(iso)) / 1000);
   return s < 60 ? s + " s ago" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : iso.slice(0, 16).replace("T", " "); };
@@ -141,6 +176,11 @@ async function refresh() {
     const card = document.querySelector('[data-device="' + CSS.escape(d.id) + '"]'); if (!card) continue;
     card.querySelector("[data-dot]").classList.toggle("on", d.online);
     card.querySelector("[data-state]").innerHTML = (d.online ? '<span class="ok">online</span>' : "<span>offline</span>") + " · seen " + ago(d.last_seen) + (d.busy ? " · busy, " + d.queue_length + " queued" : "");
+    const tele = card.querySelector("[data-tele]");
+    if (d.telemetry_latest) for (const [k, v] of Object.entries(d.telemetry_latest.values)) {
+      const b = tele.querySelector('[data-ch="' + CSS.escape(k) + '"] b');
+      if (b && b.firstChild) b.firstChild.textContent = fmtNum(v) + (b.children.length ? " " : "");
+    }
     if (!d.last_image_id) continue;
     let img = card.querySelector("[data-thumb]");
     if (!img) {
@@ -184,7 +224,7 @@ export interface ActivityData {
   csrf: string;
   deviceIds: string[];
   audit: AuditRow[];
-  events: { device_id: string; ts: string; name: string; data: unknown }[];
+  events: { device_id: string; ts: string; name: string; data: unknown; level?: string }[];
   filters: ActivityFilters;
 }
 
@@ -201,7 +241,7 @@ export function activityPage(d: ActivityData): string {
     )
     .join("");
   const evRows = d.events
-    .map((ev) => `<tr><td class="mono nw">${e(ev.ts.slice(5, 19).replace("T", " "))}</td><td>${e(ev.device_id)}</td><td>${e(ev.name)}</td><td class="mono wrap">${e(JSON.stringify(ev.data).slice(0, 240))}</td></tr>`)
+    .map((ev) => `<tr><td class="mono nw">${e(ev.ts.slice(5, 19).replace("T", " "))}</td><td>${e(ev.device_id)}</td><td class="lv-${e(ev.level ?? "info")}">${e(ev.level ?? "info")}</td><td>${e(ev.name)}</td><td class="mono wrap">${e(JSON.stringify(ev.data).slice(0, 240))}</td></tr>`)
     .join("");
   const body = `<section><h2>Requests (audit log)</h2>
 <form class="filters" method="get" action="/activity">
@@ -212,8 +252,8 @@ export function activityPage(d: ActivityData): string {
 <button>Filter</button> <a href="/activity">reset</a></form>
 <div class="scroll"><table><tr><th>Time (UTC)</th><th>Caller</th><th>Device</th><th>Tool / action</th><th>Args</th><th>Result</th><th>Duration</th></tr>
 ${rows || `<tr><td colspan="7" class="mut">No matching requests.</td></tr>`}</table></div></section>
-<section><h2>Device events</h2><div class="scroll"><table><tr><th>Time (UTC)</th><th>Device</th><th>Event</th><th>Data</th></tr>
-${evRows || `<tr><td colspan="4" class="mut">No events.</td></tr>`}</table></div></section>`;
+<section><h2>Device events</h2><div class="scroll"><table><tr><th>Time (UTC)</th><th>Device</th><th>Level</th><th>Event</th><th>Data</th></tr>
+${evRows || `<tr><td colspan="5" class="mut">No events.</td></tr>`}</table></div></section>`;
   return layout("benchlink – activity", body, d.login, d.csrf, "activity");
 }
 

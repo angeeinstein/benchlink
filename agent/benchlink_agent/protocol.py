@@ -80,6 +80,24 @@ def hello(device_id: str, agent_version: str, manifest: dict, key: str | None = 
     return msg
 
 
+EVENT_LEVELS = ("info", "warning", "alarm")
+
+
+def event(name: str, data: Any = None, level: str = "info") -> dict:
+    """An event message (PROTOCOL.md section 3.9). Hubs without levels ignore the field."""
+    if level not in EVENT_LEVELS:
+        raise ValueError(f"event level must be one of {EVENT_LEVELS}")
+    return {"type": "event", "name": name, "data": data, "level": level}
+
+
+def telemetry(samples: list[tuple[float, dict]]) -> dict:
+    """A telemetry message (PROTOCOL.md section 3.10): samples as (unix_time_s, {channel: value})."""
+    if len(samples) == 1:
+        t, values = samples[0]
+        return {"type": "telemetry", "t": round(t, 3), "values": values}
+    return {"type": "telemetry", "samples": [{"t": round(t, 3), "values": v} for t, v in samples]}
+
+
 def error(code: str, message: str, id: str | None = None) -> dict:
     msg = {"type": "error", "code": code, "message": message}
     if id is not None:

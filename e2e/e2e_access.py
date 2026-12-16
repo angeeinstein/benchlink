@@ -164,7 +164,8 @@ def main() -> int:
 
     # MCP
     r = AccessMcp(alice).rpc("tools/list")
-    check("MCP with a valid Access JWT works", "result" in r and len(r["result"]["tools"]) == 6, str(r)[:200])
+    tools = {t["name"] for t in r.get("result", {}).get("tools", [])}
+    check("MCP with a valid Access JWT works", tools == {"list_devices", "describe_device", "call", "scpi", "emergency_stop", "get_audit_log", "get_telemetry", "get_events"}, str(r)[:200])
     bad = {
         "no token": "",
         "wrong signature": jwt(OTHER, email="alice@example.com"),

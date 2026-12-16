@@ -1,0 +1,250 @@
+"""Simulated lab power supply (one output, RD6024-like ranges), entirely in the agent.
+
+For building and testing the hub and dashboard side of power supplies before the ESP32 firmware
+exists (docs/ROADMAP.md section 6). It follows the conventions planned for the firmware:
+
+- hard limits (`v_max`, `i_max`) are enforced on every setpoint; a setpoint above them is refused
+  and reported as a warning event. Changing them is a separate action with access "explicit":
+  Claude may only do it when the user explicitly asked for exactly that;
+- a short circuit on the output trips the protection (alarm event, output off). Only a person in
+  the dashboard can reset it (access "dashboard");
+- telemetry: voltage, current, power and output state;
+- emergency_stop switches the output off.
+
+agent.toml:
+
+    [[device]]
+    id = "psu-sim"
+    driver = "sim_psu"
+    key_env = "BENCHLINK_KEY_PSU"
+    [device.options]
+    v_limit = 25          # initial hard limits
+    i_limit = 5
+    load_ohm = 10         # simulated load
+    telemetry_period_s = 1
+"""
+
+from __future__ import annotations
+
+import random
+
+from .base import ActionError, Driver, action
+
+HW_MAX_V = 60.0
+HW_MAX_I = 24.0
+SHORT_OHM = 0.5
+
+
+def _num(lo: float, hi: float, desc: str, unit: str, step: float, slider: bool = True) -> dict:
+    return {
+        "type": "number",
+        "minimum": lo,
+        "maximum": hi,
+        "description": desc,
+        "ui": {"widget": "slider" if slider else "number", "unit": unit, "step": step},
+    }
+
+
+class SimPsuDriver(Driver):
+    vendor = "benchlink"
+    model = "Simulated power supply"
+    kind = "power_supply"
+    description = (
+        "Simulated single-output lab power supply (0-60 V, 0-24 A) with hard limits, short-circuit "
+        "protection and a simulated resistive load. Nothing real is connected."
+    )
+    traits = ["power_output/1", "telemetry/1", "limits/1"]
+    telemetry_channels = [
+        {"name": "out1.v", "unit": "V", "label": "Voltage"},
+        {"name": "out1.i", "unit": "A", "label": "Current"},
+        {"name": "out1.p", "unit": "W", "label": "Power"},
+        {"name": "out1.on", "label": "Output on"},
+    ]
+
+    def __init__(self, device_id: str, config: dict):
+        super().__init__(device_id, config)
+        o = self.options
+        self.v_max = min(HW_MAX_V, float(o.get("v_limit", 25.0)))
+        self.i_max = min(HW_MAX_I, float(o.get("i_limit", 5.0)))
+        self.load_ohm = float(o.get("load_ohm", 10.0))
+        self.noise = float(o.get("noise", 0.002))  # relative measurement noise
+        self.rng = random.Random(o.get("seed"))
+        self.enabled = False
+        self.v_set = 0.0
+        self.i_set = min(1.0, self.i_max)
+        self.tripped: str | None = None
+
+    # -- simulation ---------------------------------------------------------------------------
+    def _check_protection(self) -> None:
+        if self.enabled and self.load_ohm < SHORT_OHM and self.v_set > 0:
+            self.enabled = False
+            self.tripped = "SCP"
+            self.emit_event(
+                "protection_tripped",
+                {"protection": "SCP", "message": "short circuit on out1: output switched off; reset it in the dashboard"},
+                level="alarm",
+            )
+
+    def _measure(self) -> dict:
+        self._check_protection()
+        if not self.enabled:
+            return {"v": 0.0, "i": 0.0, "mode": "OFF"}
+        i_load = self.v_set / self.load_ohm
+        if i_load > self.i_set:
+            v, i, mode = self.i_set * self.load_ohm, self.i_set, "CC"
+        else:
+            v, i, mode = self.v_set, i_load, "CV"
+        n = lambda x: round(x * (1 + self.rng.uniform(-self.noise, self.noise)), 4)  # noqa: E731
+        return {"v": n(v), "i": n(i), "mode": mode}
+
+    def _status(self) -> dict:
+        m = self._measure()
+        return {
+            "outputs": [
+                {
+                    "id": "out1",
+                    "enabled": self.enabled,
+                    "v_set": self.v_set,
+                    "i_set": self.i_set,
+                    "v_meas": m["v"],
+                    "i_meas": m["i"],
+                    "p_meas": round(m["v"] * m["i"], 4),
+                    "mode": m["mode"],
+                }
+            ],
+            "protection": self.tripped,
+            "limits": {"v_max": self.v_max, "i_max": self.i_max},
+            "load_ohm": self.load_ohm,
+        }
+
+    async def read_telemetry(self) -> dict:
+        m = self._measure()
+        return {"out1.v": m["v"], "out1.i": m["i"], "out1.p": round(m["v"] * m["i"], 4), "out1.on": self.enabled}
+
+    # -- power_output/1 -------------------------------------------------------------------------
+    @action(
+        "get_status",
+        "Output state: enabled, setpoints, measured voltage/current/power, CV/CC mode, protection state and limits.",
+        ui={"group": "Output", "widget": "readout", "order": 0},
+    )
+    async def get_status(self):
+        return self._status()
+
+    @action(
+        "set_output",
+        "Set voltage and/or current setpoint and/or switch the output. Setpoints above the hard limits "
+        "(get_limits) are refused; the limits themselves are changed only with set_limits.",
+        {
+            "type": "object",
+            "properties": {
+                "voltage_v": _num(0, HW_MAX_V, "Voltage setpoint", "V", 0.01),
+                "current_a": _num(0, HW_MAX_I, "Current limit setpoint", "A", 0.001),
+                "enabled": {"type": "boolean", "description": "Output on/off", "ui": {"widget": "toggle"}},
+            },
+            "additionalProperties": False,
+        },
+        mutating=True,
+        ui={"group": "Output", "order": 1},
+    )
+    async def set_output(self, voltage_v=None, current_a=None, enabled=None):
+        if voltage_v is None and current_a is None and enabled is None:
+            raise ActionError("give voltage_v, current_a and/or enabled")
+        if voltage_v is not None and voltage_v > self.v_max:
+            self.emit_event("setpoint_refused", {"voltage_v": voltage_v, "v_max": self.v_max, "message": f"{voltage_v} V is above the hard limit {self.v_max} V"}, level="warning")
+            raise ActionError(f"voltage {voltage_v} V is above the hard limit of {self.v_max} V; the limit can only be changed with set_limits")
+        if current_a is not None and current_a > self.i_max:
+            self.emit_event("setpoint_refused", {"current_a": current_a, "i_max": self.i_max, "message": f"{current_a} A is above the hard limit {self.i_max} A"}, level="warning")
+            raise ActionError(f"current {current_a} A is above the hard limit of {self.i_max} A; the limit can only be changed with set_limits")
+        if enabled and self.tripped:
+            raise ActionError(f"protection tripped ({self.tripped}): a person must reset it in the dashboard (reset_protection) first")
+        if voltage_v is not None:
+            self.v_set = float(voltage_v)
+        if current_a is not None:
+            self.i_set = float(current_a)
+        if enabled is not None:
+            self.enabled = bool(enabled)
+        return self._status()
+
+    # -- limits/1 -------------------------------------------------------------------------------
+    @action(
+        "get_limits",
+        "Hard limits enforced by the supply on every setpoint, and the hardware maximum.",
+        ui={"group": "Limits", "order": 0},
+    )
+    async def get_limits(self):
+        return {"v_max": self.v_max, "i_max": self.i_max, "hardware": {"v_max": HW_MAX_V, "i_max": HW_MAX_I}}
+
+    @action(
+        "set_limits",
+        "Change the hard limits. Protected: only when the user explicitly asked for this exact change. "
+        "Setpoints above new, lower limits are lowered to them.",
+        {
+            "type": "object",
+            "properties": {
+                "v_max": _num(0.1, HW_MAX_V, "Voltage limit", "V", 0.1, slider=False),
+                "i_max": _num(0.01, HW_MAX_I, "Current limit", "A", 0.01, slider=False),
+            },
+            "additionalProperties": False,
+        },
+        mutating=True,
+        access="explicit",
+        confirm=True,
+        ui={"group": "Limits", "order": 1},
+    )
+    async def set_limits(self, v_max=None, i_max=None):
+        if v_max is None and i_max is None:
+            raise ActionError("give v_max and/or i_max")
+        old = {"v_max": self.v_max, "i_max": self.i_max}
+        if v_max is not None:
+            self.v_max = float(v_max)
+        if i_max is not None:
+            self.i_max = float(i_max)
+        lowered = {}
+        if self.v_set > self.v_max:
+            self.v_set = lowered["v_set"] = self.v_max
+        if self.i_set > self.i_max:
+            self.i_set = lowered["i_set"] = self.i_max
+        self.emit_event("limits_changed", {"old": old, "new": {"v_max": self.v_max, "i_max": self.i_max}, "setpoints_lowered": lowered}, level="warning")
+        return {"v_max": self.v_max, "i_max": self.i_max, "setpoints_lowered": lowered}
+
+    # -- protection -------------------------------------------------------------------------------
+    @action(
+        "reset_protection",
+        "Clear a tripped protection (e.g. after a short circuit). The output stays off. Only a person in the dashboard may do this.",
+        mutating=True,
+        access="dashboard",
+        confirm=True,
+        ui={"group": "Protection"},
+    )
+    async def reset_protection(self):
+        was, self.tripped = self.tripped, None
+        if was:
+            self.emit_event("protection_reset", {"protection": was}, level="info")
+        return {"reset": was, "enabled": self.enabled}
+
+    @action(
+        "calibrate",
+        "Calibration of the output. Only on the supply itself (front panel); listed for information.",
+        mutating=True,
+        access="none",
+        ui={"group": "Protection"},
+    )
+    async def calibrate(self):  # never reached through the hub
+        raise ActionError("calibration is only available on the device itself")
+
+    # -- simulation -------------------------------------------------------------------------------
+    @action(
+        "set_load",
+        "Simulation only: resistance of the simulated load. Below 0.5 ohm counts as a short circuit and trips the protection.",
+        {"type": "object", "properties": {"ohms": {"type": "number", "minimum": 0.01, "maximum": 100000, "description": "Load resistance"}}, "required": ["ohms"], "additionalProperties": False},
+        mutating=True,
+        ui={"group": "Simulation", "unit": "Ω"},
+    )
+    async def set_load(self, ohms):
+        self.load_ohm = float(ohms)
+        return self._status()
+
+    @action("emergency_stop", "Switch the output off immediately.", mutating=True)
+    async def emergency_stop(self):
+        self.enabled = False
+        return {"output": "off"}

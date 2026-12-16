@@ -17,6 +17,8 @@ from .scpi import _reason
 
 STABLE_AFTER_S = 30.0
 WELCOME_TIMEOUT_S = 15.0
+DEFAULT_TELEMETRY_INTERVAL_S = 5.0
+MAX_TELEMETRY_BATCH = 200  # samples per message, keeps frames well below max_frame_bytes
 
 
 class DeviceLink:
@@ -32,6 +34,8 @@ class DeviceLink:
         self.max_frame_bytes = protocol.DEFAULT_MAX_FRAME_BYTES
         self.ping_interval_s = protocol.DEFAULT_PING_INTERVAL_S
         self.offline_after_s = protocol.DEFAULT_OFFLINE_AFTER_S
+        self.features: set[str] = set()
+        self.telemetry_interval_s = DEFAULT_TELEMETRY_INTERVAL_S
         self.last_close_code: int | None = None
 
     # -- public -----------------------------------------------------------------------------
@@ -145,6 +149,9 @@ class DeviceLink:
         self.max_frame_bytes = int(w.get("max_frame_bytes") or protocol.DEFAULT_MAX_FRAME_BYTES)
         self.ping_interval_s = float(w.get("ping_interval_s") or protocol.DEFAULT_PING_INTERVAL_S)
         self.offline_after_s = float(w.get("offline_after_s") or protocol.DEFAULT_OFFLINE_AFTER_S)
+        features = w.get("features")
+        self.features = {f for f in features if isinstance(f, str)} if isinstance(features, list) else set()
+        self.telemetry_interval_s = max(0.5, float(w.get("telemetry_interval_s") or DEFAULT_TELEMETRY_INTERVAL_S))
 
     async def _serve(self, ws) -> None:
         queue: asyncio.Queue = asyncio.Queue()
@@ -177,8 +184,47 @@ class DeviceLink:
                     return
                 await ws.send(protocol.PING_FRAME)
 
+        async def event_sender():
+            signal = self.driver.event_signal()
+            while True:
+                await signal.wait()
+                signal.clear()
+                events = self.driver.take_events()
+                for i, ev in enumerate(events):
+                    try:
+                        await ws.send(protocol.dumps(ev))
+                    except Exception:
+                        self.driver.requeue_events(events[i:])  # sent after the reconnect
+                        raise
+
+        async def telemetry_sender():
+            # Sample every telemetry_period_s, send the samples in one message per interval the hub
+            # asked for (one stored row per message on the hub; PROTOCOL.md section 3.10).
+            period = self.driver.telemetry_period_s
+            batch: list[tuple[float, dict]] = []
+            last_send = time.monotonic()
+            while True:
+                t0 = time.monotonic()
+                try:
+                    values = await asyncio.wait_for(self.driver.read_telemetry(), max(1.0, period * 2))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.log.warning("telemetry read failed: %s", _reason(exc))
+                    values = None
+                if values:
+                    batch.append((self.driver.now(), values))
+                if batch and (time.monotonic() - last_send >= self.telemetry_interval_s or len(batch) >= MAX_TELEMETRY_BATCH):
+                    await ws.send(protocol.dumps(protocol.telemetry(batch)))
+                    batch = []
+                    last_send = time.monotonic()
+                await asyncio.sleep(max(0.0, period - (time.monotonic() - t0)))
+
         worker_task = asyncio.ensure_future(worker())
         pinger_task = asyncio.ensure_future(pinger())
+        extra = [asyncio.ensure_future(event_sender())]
+        if self.driver.telemetry_channels and "telemetry" in self.features:
+            extra.append(asyncio.ensure_future(telemetry_sender()))
         try:
             async for frame in ws:
                 state["last_rx"] = time.monotonic()
@@ -219,12 +265,12 @@ class DeviceLink:
         except ConnectionClosed:
             pass
         finally:
-            for task in (worker_task, pinger_task, *side_tasks):
+            for task in (worker_task, pinger_task, *extra, *side_tasks):
                 task.cancel()
             cur = state["current"]
             if cur:
                 cur[1].cancel()
-            await asyncio.gather(worker_task, pinger_task, *side_tasks, return_exceptions=True)
+            await asyncio.gather(worker_task, pinger_task, *extra, *side_tasks, return_exceptions=True)
             dropped = len(_drain(queue))
             if dropped:
                 self.log.info("dropped %d queued request(s) on disconnect", dropped)

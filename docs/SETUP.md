@@ -176,6 +176,11 @@ Requests from the dashboard use the same queue, read-only rules and audit log as
 `dashboard:<login>`). **Activity** in the header shows the audit log with filters and the device
 events.
 
+To try a power supply without hardware, add a device (e.g. `psu-sim`) and give it the driver
+`sim_psu` in the agent (commented example in `agent/agent.example.toml`). It has hard limits that
+Claude can only change with an explicit confirmation, a protection reset that only the dashboard
+can do, live telemetry and events.
+
 ## 7. Configure and start the agent
 
 The agent runs on a machine that can reach the scope on the LAN (your PC or an LXC container).

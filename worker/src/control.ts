@@ -3,7 +3,7 @@
 // Every request goes through the same path as the MCP tools (queue, read-only rules, audit log).
 
 import { escapeHtml as e } from "./auth";
-import { ago, flashHtml, layout, type Flash } from "./dashboard";
+import { ago, alertHtml, flashHtml, layout, readoutsHtml, type Flash } from "./dashboard";
 import type { AuditRow, KeyRow } from "./db";
 import type { HistoryEntry, StoredEvent } from "./hub";
 import type { Manifest } from "./protocol";
@@ -21,6 +21,8 @@ export interface DevicePageData {
     agent_version: string | null;
   };
   manifest: Manifest | null;
+  telemetry_latest: { t: string; values: Record<string, number | null> } | null;
+  last_alert: StoredEvent | null;
   keys: KeyRow[]; // this device's keys, newest first
   history: HistoryEntry[];
   audit: AuditRow[];
@@ -57,7 +59,12 @@ svg.plot{width:100%;height:220px;background:var(--bg);border:1px solid var(--lin
 details.section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:20px}
 details.section>summary{font-weight:600}.hist img{width:96px;height:60px;object-fit:contain;background:#000;border-radius:4px;cursor:zoom-in;display:block}
 .oldkey code,.oldkey{color:var(--bad)}
-#histView:empty{display:none}#histView{border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:12px}
+#histView:empty{display:none}
+.badges .badge{margin-left:2px}.act.off{opacity:.6}.inline-result:empty{display:none}.inline-result{margin-top:6px}
+.slider{display:flex;gap:6px;align-items:center}
+.teleCharts{display:grid;grid-template-columns:repeat(auto-fill,minmax(520px,1fr));gap:12px;margin-top:10px}
+svg.tplot{height:auto;aspect-ratio:3/1}
+.lv-warning{color:var(--warn)}.lv-alarm{color:var(--bad);font-weight:600}#histView{border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:12px}
 `;
 
 // The data for the script is embedded as JSON; "<" is escaped so it cannot close the script tag.
@@ -87,7 +94,7 @@ async function call(action, args, opts = {}) {
     resp = await fetch("/dashboard/api/call", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": D.csrf },
-      body: JSON.stringify({ device_id: D.id, action, args, timeout_ms: opts.timeout_ms, history: opts.history !== false }),
+      body: JSON.stringify({ device_id: D.id, action, args, timeout_ms: opts.timeout_ms, history: opts.history !== false, confirmed: opts.confirmed === true }),
     });
   } catch (err) {
     return { ok: false, error: "network error: " + err, content: [], duration_ms: 0 };
@@ -242,17 +249,36 @@ if (shot) {
 }
 
 // -- actions -----------------------------------------------------------------------------------
-function fieldFor(name, spec, required) {
-  const label = el("label", {}, human(name) + (required ? " *" : ""));
+// Optional hints (docs/PROTOCOL.md section 3.1): per argument in input_schema.properties[name].ui
+// ({widget, unit, step}) or for the whole action in a.ui ({group, widget, unit, label, order}).
+function fieldFor(name, spec, required, actionUi) {
+  const ui = spec.ui || {};
+  const unit = ui.unit || (actionUi && actionUi.unit) || "";
+  const widget = ui.widget || (actionUi && actionUi.widget) || "";
+  // "voltage_v" with unit V reads "Voltage (V)": drop a name suffix that only repeats the unit
+  const shortName = unit && name.toLowerCase().endsWith("_" + unit.toLowerCase()) ? name.slice(0, -unit.length - 1) : name;
+  const label = el("label", {}, human(shortName) + (unit ? " (" + unit + ")" : "") + (required ? " *" : ""));
   let input;
+  const isNum = spec.type === "integer" || spec.type === "number";
   if (Array.isArray(spec.enum)) {
     input = el("select", { "data-name": name, "data-type": spec.type || "string" });
     if (!required && spec.default === undefined) input.append(el("option", { value: "" }, "—"));
     for (const v of spec.enum) input.append(el("option", { value: String(v), selected: spec.default === v }, String(v)));
+  } else if (spec.type === "boolean" && widget === "toggle") {
+    input = el("input", { type: "checkbox", "data-name": name, "data-type": "check", checked: spec.default === true });
   } else if (spec.type === "boolean") {
     input = el("select", { "data-name": name, "data-type": "boolean" }, el("option", { value: "" }, "—"), el("option", { value: "true", selected: spec.default === true }, "yes"), el("option", { value: "false", selected: spec.default === false }, "no"));
-  } else if (spec.type === "integer" || spec.type === "number") {
-    input = el("input", { type: "number", "data-name": name, "data-type": spec.type, step: spec.type === "integer" ? 1 : "any", min: spec.minimum, max: spec.maximum, value: spec.default, style: "width:8em" });
+  } else if (isNum && widget === "slider" && spec.minimum != null && spec.maximum != null) {
+    const step = ui.step || (spec.type === "integer" ? 1 : "any");
+    input = el("input", { type: "number", "data-name": name, "data-type": spec.type, step, min: spec.minimum, max: spec.maximum, value: spec.default, style: "width:7em" });
+    const range = el("input", { type: "range", min: spec.minimum, max: spec.maximum, step: step === "any" ? (spec.maximum - spec.minimum) / 1000 : step, value: spec.default ?? spec.minimum, style: "width:12em" });
+    range.addEventListener("input", () => { input.value = range.value; });
+    input.addEventListener("input", () => { range.value = input.value; });
+    label.append(el("span", { class: "slider" }, range, input));
+    label.title = spec.description || "";
+    return label;
+  } else if (isNum) {
+    input = el("input", { type: "number", "data-name": name, "data-type": spec.type, step: ui.step || (spec.type === "integer" ? 1 : "any"), min: spec.minimum, max: spec.maximum, value: spec.default, style: "width:8em" });
   } else if (spec.type === "object" || spec.type === "array") {
     input = el("textarea", { "data-name": name, "data-type": "json", rows: 2, cols: 24, placeholder: "JSON" });
   } else {
@@ -265,43 +291,76 @@ function fieldFor(name, spec, required) {
 function collect(form) {
   const args = {};
   for (const inp of form.querySelectorAll("[data-name]")) {
+    const t = inp.dataset.type;
+    if (t === "check") { args[inp.dataset.name] = inp.checked; continue; }
     const v = inp.value.trim();
     if (v === "") continue;
-    const t = inp.dataset.type;
     args[inp.dataset.name] = t === "integer" ? parseInt(v, 10) : t === "number" ? Number(v) : t === "boolean" ? v === "true" : t === "json" ? JSON.parse(v) : v;
   }
   return args;
 }
-for (const a of D.actions) {
-  if (a.name === "emergency_stop" || a.name === "screenshot") continue;
+const ACCESS = {
+  explicit: ["explicit", "warn", "Protected: runs only after an explicit confirmation. Claude needs confirm: true, which it may only use when you asked for exactly this."],
+  dashboard: ["dashboard only", "warn", "Only a person in this dashboard can run this; Claude is refused."],
+  none: ["on the device only", "", "Cannot be run through benchlink; listed for information."],
+};
+function actionForm(a) {
   const schema = a.input_schema || {};
   const req = new Set(schema.required || []);
   const props = Object.entries(schema.properties || {});
-  const blocked = a.mutating && D.read_only;
-  const btn = el("button", { class: a.mutating ? "" : "primary", disabled: blocked || !D.online, title: blocked ? "device is read-only" : !D.online ? "device is offline" : "" }, "Run");
-  const fields = props.length ? el("div", { class: "fields" }, ...props.map(([n, s]) => fieldFor(n, s, req.has(n)))) : null;
-  const form = el("form", { class: "act" },
-    el("div", { class: "top" }, el("h3", {}, human(a.name), " ", el("span", { class: "name mono" }, a.name)), props.length ? null : btn),
-    a.description ? el("p", { class: "desc", title: "click to show all", onclick: (ev) => ev.currentTarget.classList.toggle("full") }, a.description) : null, fields, props.length ? btn : null);
+  const access = a.access || "normal";
+  const blocked = (a.mutating && D.read_only) || access === "none";
+  const why = access === "none" ? "only on the device itself" : a.mutating && D.read_only ? "device is read-only" : !D.online ? "device is offline" : "";
+  const btn = el("button", { class: a.mutating ? "" : "primary", disabled: blocked || !D.online, title: why }, "Run");
+  const fields = props.length ? el("div", { class: "fields" }, ...props.map(([n, s]) => fieldFor(n, s, req.has(n), props.length === 1 ? a.ui : null))) : null;
+  const badges = el("span", { class: "badges" },
+    a.mutating && D.grouped ? el("span", { class: "badge", title: "changes the instrument" }, "changes") : null,
+    ACCESS[access] ? el("span", { class: "badge " + ACCESS[access][1], title: ACCESS[access][2] }, ACCESS[access][0]) : null);
+  const inline = el("div", { class: "inline-result" });
+  const form = el("form", { class: "act" + (access === "none" ? " off" : ""), "data-action": a.name },
+    el("div", { class: "top" }, el("h3", {}, (a.ui && a.ui.label) || human(a.name), " ", el("span", { class: "name mono" }, a.name), " ", badges), props.length ? null : btn),
+    a.description ? el("p", { class: "desc", title: "click to show all", onclick: (ev) => ev.currentTarget.classList.toggle("full") }, a.description) : null, fields, props.length ? btn : null, inline);
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     let args;
     try { args = collect(form); } catch (err) { logResult(a.name, {}, { ok: false, error: "invalid JSON in a field", content: [], duration_ms: 0 }); return; }
-    if (a.mutating && !confirm("Run '" + a.name + "'? It changes the instrument.")) return;
+    let confirmed = false;
+    if (access === "explicit") {
+      if (!confirm("'" + a.name + "' is protected (explicit confirmation).\n\nRun it with " + JSON.stringify(args) + "?")) return;
+      confirmed = true;
+    } else if ((a.mutating || a.confirm) && !confirm("Run '" + a.name + "'?" + (a.mutating ? " It changes the instrument." : ""))) return;
     btn.disabled = true; btn.textContent = "Running…";
     try {
-      const res = await call(a.name, args);
-      logResult(a.name, args, res);
+      const res = await call(a.name, args, { confirmed });
+      if (a.ui && a.ui.widget === "readout") { inline.textContent = ""; inline.append(renderContent(res, a.name)); }
+      else logResult(a.name, args, res);
       if (res.ok && !a.mutating) loadHistory();
     } finally { btn.disabled = blocked || !D.online; btn.textContent = "Run"; }
   });
-  $(a.mutating ? "#actWrite" : "#actRead").append(form);
+  return form;
 }
-for (const g of ["#actRead", "#actWrite"]) {
-  const box = $(g); if (!box) continue;
-  const n = box.querySelectorAll("form").length;
-  box.closest("details").querySelector(".count").textContent = "(" + n + ")";
-  if (!n) box.closest("details").hidden = true;
+const shown = D.actions.filter((a) => a.name !== "emergency_stop" && a.name !== "screenshot");
+D.grouped = shown.some((a) => a.ui && a.ui.group);
+if (D.grouped) {
+  // Groups from the manifest, in the order of their first action (ui.order sorts inside a group).
+  const groups = new Map();
+  for (const a of shown) { const g = (a.ui && a.ui.group) || "Other"; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(a); }
+  if (groups.has("Other")) { const o = groups.get("Other"); groups.delete("Other"); groups.set("Other", o); }
+  for (const [g, list] of groups) {
+    list.sort((x, y) => ((x.ui && x.ui.order) ?? 0) - ((y.ui && y.ui.order) ?? 0));
+    const box = el("div");
+    for (const a of list) box.append(actionForm(a));
+    $("#actGroups").append(el("details", { class: "group", open: true }, el("summary", {}, g, " ", el("span", { class: "mut" }, "(" + list.length + ")")), box));
+  }
+  for (const g of ["#actRead", "#actWrite"]) $(g).closest("details").hidden = true;
+} else {
+  for (const a of shown) $(a.mutating ? "#actWrite" : "#actRead").append(actionForm(a));
+  for (const g of ["#actRead", "#actWrite"]) {
+    const box = $(g); if (!box) continue;
+    const n = box.querySelectorAll("form").length;
+    box.closest("details").querySelector(".count").textContent = "(" + n + ")";
+    if (!n) box.closest("details").hidden = true;
+  }
 }
 
 // -- SCPI console ------------------------------------------------------------------------------
@@ -330,6 +389,98 @@ if ($("#scpiForm")) {
     if (ev.key === "ArrowDown") { hi = Math.min(hist.length, hi + 1); inp.value = hist[hi] || ""; ev.preventDefault(); }
   });
   for (const b of document.querySelectorAll("[data-scpi]")) b.addEventListener("click", () => send(b.dataset.scpi));
+}
+
+// -- telemetry ---------------------------------------------------------------------------------
+// The page keeps the samples of the chosen window and asks only for newer ones (since_ms), so a
+// tab left open reads just the newest rows. Long windows come bucketed and are reloaded whole.
+const tele = $("#tele");
+if (tele) {
+  const T = { win: 15, pts: {}, lastT: 0, bucketed: false, busy: false };
+  const units = Object.fromEntries((D.telemetry || []).map((c) => [c.name, c]));
+  const fmtNum = (v) => { if (v == null || !isFinite(v)) return "–"; const a = Math.abs(v); return a !== 0 && (a < 1e-3 || a >= 1e6) ? v.toExponential(3) : String(Number(v.toPrecision(4))); };
+  const clock = (ms, secs) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: secs ? "2-digit" : undefined });
+  function chart(name, pts, from, to) {
+    const W = 540, H = 180, L = 56, R = 10, TP = 22, B = 22;
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H); svg.setAttribute("class", "plot tplot");
+    const add = (tag, a, text) => { const n = document.createElementNS(ns, tag); for (const k in a) n.setAttribute(k, a[k]); if (text != null) n.textContent = text; svg.append(n); return n; };
+    const c = units[name] || {};
+    add("text", { x: L, y: 15, "font-size": 13, fill: "currentColor", "font-weight": 600 }, (c.label || name) + (c.unit ? " [" + c.unit + "]" : ""));
+    const vals = pts.flatMap((p) => [p.v, p.lo, p.hi]).filter((x) => x != null && isFinite(x));
+    if (!vals.length) { add("text", { x: W / 2, y: H / 2, "font-size": 12, fill: "currentColor", "text-anchor": "middle", opacity: 0.6 }, "no data in this window"); return svg; }
+    let vmin = Math.min(...vals), vmax = Math.max(...vals);
+    if (vmin === vmax) { const d = Math.abs(vmin) * 0.05 || 1; vmin -= d; vmax += d; }
+    const pad = (vmax - vmin) * 0.08; vmin -= pad; vmax += pad;
+    const x = (t) => L + ((t - from) / (to - from || 1)) * (W - L - R);
+    const y = (v) => H - B - ((v - vmin) / (vmax - vmin)) * (H - B - TP);
+    add("rect", { x: L, y: TP, width: W - L - R, height: H - B - TP, fill: "none", stroke: "currentColor", "stroke-opacity": 0.2 });
+    const band = pts.filter((p) => p.lo != null && p.hi != null);
+    if (band.length) add("polygon", { points: band.map((p) => x(p.t).toFixed(1) + "," + y(p.hi).toFixed(1)).concat(band.slice().reverse().map((p) => x(p.t).toFixed(1) + "," + y(p.lo).toFixed(1))).join(" "), fill: "#2f6fd6", "fill-opacity": 0.2 });
+    // a gap longer than 3 sample spacings (or 30 s) breaks the line
+    let seg = [], prev = null;
+    const gap = Math.max(30000, (to - from) / 200);
+    const flush = () => { if (seg.length) add("polyline", { points: seg.join(" "), fill: "none", stroke: "#2f6fd6", "stroke-width": 1.5 }); seg = []; };
+    for (const p of pts) {
+      if (p.v == null || !isFinite(p.v)) { flush(); prev = null; continue; }
+      if (prev && p.t - prev > gap) flush();
+      seg.push(x(p.t).toFixed(1) + "," + y(p.v).toFixed(1)); prev = p.t;
+    }
+    flush();
+    add("text", { x: L - 4, y: TP + 9, "font-size": 11, fill: "currentColor", "text-anchor": "end" }, fmtNum(vmax));
+    add("text", { x: L - 4, y: H - B, "font-size": 11, fill: "currentColor", "text-anchor": "end" }, fmtNum(vmin));
+    const secs = to - from <= 3600_000;
+    add("text", { x: L, y: H - 5, "font-size": 11, fill: "currentColor" }, clock(from, secs));
+    add("text", { x: W - R, y: H - 5, "font-size": 11, fill: "currentColor", "text-anchor": "end" }, clock(to, secs));
+    return svg;
+  }
+  function draw() {
+    const to = Date.now(), from = to - T.win * 60000;
+    const box = $("#teleCharts"); box.textContent = "";
+    const names = [...new Set([...(D.telemetry || []).map((c) => c.name), ...Object.keys(T.pts)])];
+    for (const n of names) box.append(chart(n, (T.pts[n] || []).filter((p) => p.t >= from), from, to));
+  }
+  function readouts(latest) {
+    if (!latest) return;
+    for (const [k, v] of Object.entries(latest.values)) {
+      const b = tele.querySelector('[data-ch="' + CSS.escape(k) + '"] b');
+      if (b && b.firstChild) b.firstChild.textContent = fmtNum(v) + (b.children.length ? " " : "");
+    }
+    $("#teleAge").textContent = "newest sample " + new Date(latest.t).toLocaleTimeString();
+  }
+  async function load(full) {
+    if (T.busy) return; T.busy = true;
+    try {
+      const incremental = !full && !T.bucketed && T.lastT > 0;
+      const q = "minutes=" + T.win + "&max_points=1500" + (incremental ? "&since_ms=" + T.lastT : "");
+      const r = await fetch("/dashboard/api/telemetry/" + encodeURIComponent(D.id) + "?" + q);
+      if (!r.ok) return;
+      const data = await r.json();
+      const from = Date.parse(data.from);
+      if (!incremental) { T.pts = {}; T.bucketed = false; }
+      for (const [name, s] of Object.entries(data.channels)) {
+        const arr = T.pts[name] || (T.pts[name] = []);
+        if (s.t_s) s.t_s.forEach((t, i) => { const ms = from + t * 1000; arr.push({ t: ms, v: s.v[i] }); if (ms > T.lastT) T.lastT = ms; });
+        else { T.bucketed = true; s.v_mean.forEach((v, i) => arr.push({ t: from + (s.t0_s + (i + 0.5) * s.bucket_s) * 1000, v, lo: s.v_min[i], hi: s.v_max[i] })); }
+      }
+      if (T.bucketed) T.lastT = Date.now();
+      const cut = Date.now() - T.win * 60000;
+      for (const n in T.pts) T.pts[n] = T.pts[n].filter((p) => p.t >= cut);
+      readouts(data.latest);
+      draw();
+    } catch {} finally { T.busy = false; }
+  }
+  $("#teleWin").value = "15";
+  $("#teleWin").addEventListener("change", (ev) => { T.win = Number(ev.target.value); T.lastT = 0; load(true); });
+  load(true);
+  let n = 0;
+  setInterval(() => {
+    if (document.visibilityState !== "visible") return;
+    n++;
+    if (T.bucketed) { if (n % 12 === 0) load(true); } // long windows: every minute
+    else load(false);
+  }, 5000);
 }
 
 // -- measurement history ----------------------------------------------------------------------
@@ -401,17 +552,20 @@ export function devicePage(d: DevicePageData): string {
   const csrf = `<input type="hidden" name="csrf" value="${e(d.csrf)}">`;
   const idField = `<input type="hidden" name="device_id" value="${e(dev.id)}">`;
   const lastImage = d.history.find((h) => h.kind === "image");
-  const data = { id: dev.id, csrf: d.csrf, online: dev.online, read_only: dev.read_only, actions, history: d.history };
+  const data = { id: dev.id, csrf: d.csrf, online: dev.online, read_only: dev.read_only, actions, history: d.history, telemetry: m?.telemetry ?? [] };
+  const hasTelemetry = !!(m?.telemetry?.length || d.telemetry_latest);
   const activeKeys = d.keys.filter((k) => !k.revoked_at).length;
 
   const head = `<section class="devhead"><div class="grow">
 <h2><span class="dot ${dev.online ? "on" : ""}"></span>${e(dev.id)}${dev.label ? ` <span class="mut" style="font-size:15px;font-weight:400">${e(dev.label)}</span>` : ""}
 ${dev.read_only ? `<span class="badge warn" title="Actions that change the instrument are refused">read-only</span>` : `<span class="badge">read/write</span>`}
-${activeKeys > 1 ? `<span class="badge warn">${activeKeys} active keys</span>` : ""}</h2>
+${activeKeys > 1 ? `<span class="badge warn">${activeKeys} active keys</span>` : ""}
+${(m?.traits ?? []).map((t) => `<span class="badge" title="trait: a shared convention this device follows (docs/ROADMAP.md)">${e(t)}</span>`).join("")}</h2>
 <div class="mut">${dev.online ? `<span class="ok">online</span>${dev.connected_since ? ` since ${e(ago(dev.connected_since))}` : ""}` : `<span class="bad">offline</span> · seen ${e(ago(dev.last_seen))}`}
 · ${e(m ? `${m.vendor} ${m.model}` : "never connected")}${m?.kind ? ` · ${e(m.kind)}` : ""}${dev.agent_version ? ` · agent ${e(dev.agent_version)}` : ""}</div>
 ${m?.description ? `<div class="mut" style="margin-top:4px">${e(m.description)}</div>` : ""}
 ${dev.online ? "" : `<p class="bad" style="margin:8px 0 0">The device is offline; actions fail until its agent reconnects.</p>`}
+${d.last_alert ? `<div style="margin-top:8px">${alertHtml(d.last_alert)}</div>` : ""}
 </div>
 <form id="estop" method="post" action="/dashboard/estop">${csrf}${idField}<input type="hidden" name="return_to" value="device"><button class="stop big">EMERGENCY STOP</button></form>
 </section>`;
@@ -428,8 +582,18 @@ ${dev.online ? "" : `<p class="bad" style="margin:8px 0 0">The device is offline
 <p class="mut" style="font-size:12px;margin:6px 0 0">Click the picture to enlarge it. Screenshots taken with the button are kept in the history; auto-refreshed frames are not.</p></section>`
     : "";
 
+  const telemetry = hasTelemetry
+    ? `<section id="tele"><h2>Live values</h2>
+<div class="tele">${readoutsHtml(d.telemetry_latest, m?.telemetry ?? [], 12) || `<span class="mut">No telemetry received yet.</span>`}</div>
+<div class="shotbar"><label class="mut">Window <select id="teleWin"><option value="5">5 min</option><option value="15" selected>15 min</option><option value="60">1 h</option><option value="360">6 h</option><option value="1440">24 h</option></select></label>
+<span id="teleAge" class="mut">${d.telemetry_latest ? `newest sample ${e(ago(d.telemetry_latest.t))}` : ""}</span></div>
+<div id="teleCharts" class="teleCharts"></div>
+<p class="mut" style="font-size:12px;margin:6px 0 0">Updates every 5 s while this tab is visible. Claude reads the same data with <code>get_telemetry</code>.</p></section>`
+    : "";
+
   const actionsBox = `<section><h2>Actions</h2>
 ${actions.length ? "" : `<p class="mut">No manifest yet: the device has never connected.</p>`}
+<div id="actGroups"></div>
 <details class="group" open><summary>Read / measure <span class="count mut"></span></summary><div id="actRead"></div></details>
 <details class="group"${dev.read_only ? "" : " open"}><summary>Changes the instrument <span class="count mut"></span>${dev.read_only ? ` <span class="badge warn">refused: read-only</span>` : ""}</summary><div id="actWrite"></div></details>
 ${
@@ -456,7 +620,10 @@ ${
     )
     .join("");
   const events = d.events
-    .map((ev) => `<tr><td class="mono nw">${e(ev.ts.slice(5, 19).replace("T", " "))}</td><td>${e(ev.name)}</td><td class="mono wrap">${e(JSON.stringify(ev.data).slice(0, 200))}</td></tr>`)
+    .map(
+      (ev) =>
+        `<tr><td class="mono nw">${e(ev.ts.slice(5, 19).replace("T", " "))}</td><td class="lv-${e(ev.level ?? "info")}">${e(ev.level ?? "info")}</td><td>${e(ev.name)}</td><td class="mono wrap">${e(JSON.stringify(ev.data).slice(0, 200))}</td></tr>`,
+    )
     .join("");
 
   const manage = `<details class="section"${d.flash ? " open" : ""}><summary>Manage device: keys, access, delete</summary>
@@ -474,12 +641,13 @@ ${dev.read_only ? "<b>Read-only</b>: Claude and this page can only read." : "<b>
 </details>
 <details class="section"><summary>Recent requests and events</summary>
 <div class="scroll"><table><tr><th>Time (UTC)</th><th>Caller</th><th>Action</th><th>Args</th><th>Result</th><th>Duration</th></tr>${audit || `<tr><td colspan="6" class="mut">No requests yet.</td></tr>`}</table></div>
-${events ? `<div class="scroll" style="margin-top:12px"><table><tr><th>Time (UTC)</th><th>Event</th><th>Data</th></tr>${events}</table></div>` : ""}
+${events ? `<div class="scroll" style="margin-top:12px"><table><tr><th>Time (UTC)</th><th>Level</th><th>Event</th><th>Data</th></tr>${events}</table></div>` : ""}
 <p><a href="/activity?device=${encodeURIComponent(dev.id)}">All activity of ${e(dev.id)} →</a></p></details>`;
 
   const body = `<style>${PAGE_CSS}</style>
 <p style="margin:0 0 12px"><a href="/">← All devices</a></p>
 ${flashHtml(d.flash)}${head}
+${telemetry}
 <div class="grid"><div>${screen}${output}</div><div>${actionsBox}</div></div>
 ${history}${manage}
 <div id="lightbox" class="lb" hidden><img alt="full size"><div class="cap"></div></div>

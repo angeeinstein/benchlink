@@ -3,10 +3,12 @@
 from .base import ActionError, Driver, action
 from .rigol_mho import RigolMhoDriver
 from .scpi_raw import ScpiRawDriver
+from .sim_psu import SimPsuDriver
 
 DRIVERS: dict[str, type[Driver]] = {
     "scpi_raw": ScpiRawDriver,
     "rigol_mho": RigolMhoDriver,
+    "sim_psu": SimPsuDriver,
 }
 
 

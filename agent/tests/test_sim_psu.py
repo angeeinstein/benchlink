@@ -1,0 +1,152 @@
+"""Simulated power supply driver, and telemetry/events over the link."""
+
+import asyncio
+import time
+import unittest
+
+from websockets.asyncio.server import serve
+
+from benchlink_agent import config, protocol
+from benchlink_agent.drivers import ActionError, create_driver
+from benchlink_agent.link import DeviceLink
+
+from test_link import KEY, MiniHub
+
+
+def psu(**options):
+    return create_driver("sim_psu", "psu-sim", {"options": {"noise": 0, "seed": 1, **options}})
+
+
+class SimPsuDriverTest(unittest.IsolatedAsyncioTestCase):
+    def test_manifest_has_access_levels_traits_and_channels(self):
+        m = psu().manifest()
+        by = {a["name"]: a for a in m["actions"]}
+        self.assertEqual(by["set_limits"]["access"], "explicit")
+        self.assertTrue(by["set_limits"]["confirm"])
+        self.assertEqual(by["reset_protection"]["access"], "dashboard")
+        self.assertEqual(by["calibrate"]["access"], "none")
+        self.assertNotIn("access", by["set_output"])  # normal is the default and not sent
+        self.assertNotIn("access", by["emergency_stop"])
+        self.assertEqual(by["set_output"]["ui"]["group"], "Output")
+        self.assertEqual(by["set_output"]["input_schema"]["properties"]["voltage_v"]["ui"]["widget"], "slider")
+        self.assertIn("power_output/1", m["traits"])
+        self.assertEqual([c["name"] for c in m["telemetry"]], ["out1.v", "out1.i", "out1.p", "out1.on"])
+
+    async def test_cv_and_cc(self):
+        d = psu(load_ohm=10)
+        st = await d.handle("set_output", {"voltage_v": 12, "current_a": 2, "enabled": True})
+        out = st[0]["data"]["outputs"][0]
+        self.assertEqual((out["mode"], out["v_meas"], out["i_meas"]), ("CV", 12.0, 1.2))
+        st = await d.handle("set_output", {"current_a": 0.5})
+        out = st[0]["data"]["outputs"][0]
+        self.assertEqual((out["mode"], out["v_meas"], out["i_meas"]), ("CC", 5.0, 0.5))
+        t = await d.read_telemetry()
+        self.assertEqual(t, {"out1.v": 5.0, "out1.i": 0.5, "out1.p": 2.5, "out1.on": True})
+
+    async def test_hard_limit_refuses_and_warns(self):
+        d = psu(v_limit=25)
+        with self.assertRaisesRegex(ActionError, "hard limit of 25.0 V"):
+            await d.handle("set_output", {"voltage_v": 30})
+        self.assertEqual(d.v_set, 0)
+        ev = d.take_events()
+        self.assertEqual((ev[0]["name"], ev[0]["level"]), ("setpoint_refused", "warning"))
+
+    async def test_set_limits_lowers_setpoints(self):
+        d = psu(v_limit=25)
+        await d.handle("set_output", {"voltage_v": 20})
+        r = (await d.handle("set_limits", {"v_max": 15}))[0]["data"]
+        self.assertEqual(r["setpoints_lowered"], {"v_set": 15.0})
+        self.assertEqual(d.v_set, 15)
+        await d.handle("set_limits", {"v_max": 40})
+        await d.handle("set_output", {"voltage_v": 30})
+        self.assertEqual(d.v_set, 30)
+
+    async def test_short_circuit_trips_until_reset(self):
+        d = psu()
+        await d.handle("set_output", {"voltage_v": 5, "enabled": True})
+        await d.handle("set_load", {"ohms": 0.1})
+        t = await d.read_telemetry()
+        self.assertEqual(t["out1.on"], False)
+        alarm = [e for e in d.take_events() if e["level"] == "alarm"]
+        self.assertEqual(alarm[0]["name"], "protection_tripped")
+        await d.handle("set_load", {"ohms": 10})
+        with self.assertRaisesRegex(ActionError, "reset_protection"):
+            await d.handle("set_output", {"enabled": True})
+        await d.handle("reset_protection", {})
+        await d.handle("set_output", {"enabled": True})
+        self.assertTrue(d.enabled)
+
+    async def test_emergency_stop(self):
+        d = psu()
+        await d.handle("set_output", {"voltage_v": 5, "enabled": True})
+        await d.handle("emergency_stop", {})
+        self.assertFalse(d.enabled)
+
+
+class TelemetryLinkTest(unittest.IsolatedAsyncioTestCase):
+    async def start(self, welcome_extra):
+        self.hub = MiniHub(welcome_extra)
+        self.server = await serve(self.hub.handler, "127.0.0.1", 0)
+        port = self.server.sockets[0].getsockname()[1]
+        cfg = config.from_dict({
+            "hub": {"url": f"ws://127.0.0.1:{port}"},
+            "device": [{"id": "psu-sim", "key": KEY, "driver": "sim_psu", "options": {"telemetry_period_s": 0.1, "noise": 0}}],
+        })
+        dev = cfg.devices[0]
+        self.driver = create_driver(dev.driver, dev.id, dev.raw)
+        self.link = DeviceLink(cfg, dev, self.driver)
+        self.task = asyncio.ensure_future(self.link.run())
+        await asyncio.wait_for(self.hub.connected.wait(), 5)
+
+    async def asyncTearDown(self):
+        await self.link.stop()
+        await asyncio.wait_for(self.task, 5)
+        self.server.close()
+        await self.server.wait_closed()
+
+    async def next_of(self, type_, timeout=5):
+        deadline = time.monotonic() + timeout
+        while True:
+            msg = await asyncio.wait_for(self.hub.inbox.get(), max(0.05, deadline - time.monotonic()))
+            if msg["type"] == type_:
+                return msg
+
+    async def test_batches_per_interval_when_the_hub_supports_telemetry(self):
+        await self.start({"features": ["telemetry", "event_levels"], "telemetry_interval_s": 0.5})
+        self.assertIn("telemetry", self.hub.hellos[0]["manifest"]["traits"][1])
+        msg = await self.next_of("telemetry")
+        self.assertGreaterEqual(len(msg["samples"]), 3)  # 0.1 s sampling, 0.5 s per message
+        s = msg["samples"][-1]
+        self.assertAlmostEqual(s["t"], time.time(), delta=2)
+        self.assertEqual(set(s["values"]), {"out1.v", "out1.i", "out1.p", "out1.on"})
+
+    async def test_no_telemetry_for_hubs_without_the_feature(self):
+        await self.start({})
+        await self.hub.request("r1", "get_status")
+        await self.hub.response("r1")
+        await asyncio.sleep(0.5)
+        msgs = []
+        while not self.hub.inbox.empty():
+            msgs.append(self.hub.inbox.get_nowait())
+        self.assertFalse([m for m in msgs if m["type"] == "telemetry"])
+
+    async def test_driver_events_reach_the_hub(self):
+        await self.start({"features": ["telemetry"]})
+        await self.hub.request("r1", "set_output", {"voltage_v": 30})
+        r = await self.hub.response("r1")
+        self.assertFalse(r["ok"])
+        ev = await self.next_of("event")
+        self.assertEqual((ev["name"], ev["level"]), ("setpoint_refused", "warning"))
+
+
+class ProtocolHelpersTest(unittest.TestCase):
+    def test_telemetry_message_forms(self):
+        self.assertEqual(protocol.telemetry([(1.23456, {"a": 1})]), {"type": "telemetry", "t": 1.235, "values": {"a": 1}})
+        m = protocol.telemetry([(1, {"a": 1}), (2, {"a": 2})])
+        self.assertEqual(len(m["samples"]), 2)
+        with self.assertRaises(ValueError):
+            protocol.event("x", level="panic")
+
+
+if __name__ == "__main__":
+    unittest.main()

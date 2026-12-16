@@ -32,6 +32,17 @@ channels = 4
 # raw_window_points = 250000    # points per :WAV:DATA? in RAW mode
 # csv_max_bytes = 100000
 
+# A simulated power supply (nothing real connected), to try limits, access levels and telemetry:
+# [[device]]
+# id = "psu-sim"
+# driver = "sim_psu"
+# key_env = "BENCHLINK_KEY_PSU"
+# [device.options]
+# v_limit = 25              # initial hard limits (V, A)
+# i_limit = 5
+# load_ohm = 10             # simulated load
+# telemetry_period_s = 1
+
 # A generic SCPI instrument (any device that speaks SCPI on a raw socket):
 # [[device]]
 # id = "dmm"

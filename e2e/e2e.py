@@ -295,6 +295,101 @@ def device(m: Mcp, did="mho934"):
     return next((d for d in devs if d["id"] == did), None)
 
 
+class PsuAgent(AgentProc):
+    """Agent with one simulated power supply (driver sim_psu)."""
+
+    def __init__(self, key: str):
+        super().__init__(key, 0)
+        ws = HUB.replace("http://", "ws://").replace("https://", "wss://")
+        with open(self.cfg, "w") as f:
+            f.write(f'[hub]\nurl = "{ws}"\n[logging]\nfile = "{self.dir}/agent.log"\nlevel = "INFO"\n'
+                    f'[[device]]\nid = "psu-sim"\ndriver = "sim_psu"\nkey = "{key}"\n'
+                    f'[device.options]\nv_limit = 25\ni_limit = 5\nload_ohm = 10\nnoise = 0\ntelemetry_period_s = 0.5\n')
+
+
+def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
+    page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="psu-sim", label="simulated supply")
+    key = html.unescape(re.search(r'<div class="key">([^<]+)</div>', page).group(1))
+    agent = PsuAgent(key)
+    agent.start()
+    try:
+        check("psu: simulated supply connects", wait_for(lambda: (device(mcp, "psu-sim") or {}).get("online"), 20) is not None, agent.log()[-500:])
+        desc = json.loads(text_of(mcp.tool("describe_device", device_id="psu-sim")))
+        acc = {a["name"]: a.get("access", "normal") for a in desc["actions"]}
+        check("psu: describe_device shows access levels, traits and channels",
+              acc.get("set_limits") == "explicit" and acc.get("reset_protection") == "dashboard" and acc.get("calibrate") == "none"
+              and "power_output/1" in desc.get("traits", []) and any(c["name"] == "out1.v" and c.get("unit") == "V" for c in desc.get("telemetry_channels", [])),
+              str(acc))
+
+        call = lambda action, **kw: mcp.tool("call", device_id="psu-sim", action=action, **kw)  # noqa: E731
+        r = call("set_output", args={"voltage_v": 12, "current_a": 2, "enabled": True})
+        out = json.loads(text_of(r))["outputs"][0] if not r.get("isError") else {}
+        check("psu: Claude sets 12 V (normal)", out.get("v_meas") == 12 and out.get("mode") == "CV", text_of(r)[:200])
+        r = call("set_output", args={"voltage_v": 30})
+        check("psu: 30 V above the 25 V hard limit is refused by the device", r.get("isError") and "hard limit" in text_of(r), text_of(r)[:200])
+        ev = json.loads(text_of(mcp.tool("get_events", device_id="psu-sim", level="warning")))
+        check("psu: the refusal is a warning event (get_events)", ev and ev[0]["name"] == "setpoint_refused" and ev[0]["level"] == "warning", str(ev)[:200])
+
+        r = call("set_limits", args={"v_max": 40})
+        check("psu: set_limits (explicit) without confirm is refused by the hub", r.get("isError") and "confirm: true" in text_of(r), text_of(r)[:200])
+        r = call("set_limits", args={"v_max": 40}, confirm=True)
+        check("psu: set_limits with confirm: true works", not r.get("isError") and json.loads(text_of(r))["v_max"] == 40, text_of(r)[:200])
+        audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="psu-sim", limit=2)))
+        check("psu: the audit log marks the confirmed call", audit[0]["tool"] == "call+confirm", str(audit[0]))
+        r = call("reset_protection")
+        check("psu: reset_protection (dashboard) is refused for Claude", r.get("isError") and "dashboard" in text_of(r), text_of(r)[:200])
+        r = call("reset_protection", confirm=True)
+        check("psu: ...even with confirm: true", r.get("isError") and "dashboard" in text_of(r))
+        r = call("calibrate")
+        check("psu: calibrate (none) is refused", r.get("isError") and "access: none" in text_of(r))
+        r = call("emergency_stop", args={})
+        check("psu: emergency_stop is never protected", not r.get("isError"), text_of(r)[:200])
+
+        api_h = {"Content-Type": "application/json", "X-CSRF-Token": csrf, "Origin": HUB}
+        dash = lambda action, args=None, **kw: json.loads(admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "psu-sim", "action": action, "args": args or {}, **kw}), api_h)[2])  # noqa: E731
+        check("psu: dashboard may run reset_protection", dash("reset_protection")["ok"])
+        res = dash("set_limits", {"v_max": 25})
+        check("psu: dashboard set_limits needs the confirmation too", not res["ok"] and "confirmation" in res["error"], str(res)[:200])
+        check("psu: ...and works with it", dash("set_limits", {"v_max": 25}, confirmed=True)["ok"])
+        check("psu: calibrate refused in the dashboard as well", "access: none" in (dash("calibrate").get("error") or ""))
+
+        # telemetry: 0.5 s sampling, batches every telemetry_interval_s (5 s)
+        call("set_output", args={"voltage_v": 10, "current_a": 2, "enabled": True})
+        def tele_ok():
+            t = json.loads(text_of(mcp.tool("get_telemetry", device_id="psu-sim", minutes=1, channels=["out1.v", "out1.i"])))
+            v = t["channels"]["out1.v"]
+            return t if v["n"] >= 3 and v.get("unit") == "V" and t["latest"]["values"]["out1.v"] == 10 else None
+        t = wait_for(tele_ok, 20)
+        tele = tele_ok() if t is not None else {}
+        check("psu: get_telemetry returns voltage samples with unit and latest values", t is not None, str(tele)[:300])
+        if tele:
+            check("psu: current follows the load (10 V / 10 ohm = 1 A)", tele["latest"]["values"]["out1.i"] == 1)
+        r = json.loads(text_of(mcp.tool("get_telemetry", device_id="psu-sim", minutes=1, max_points=2)))
+        check("psu: get_telemetry buckets min/max/mean above max_points", "v_min" in r["channels"]["out1.v"] and len(r["channels"]["out1.v"]["v_max"]) == 2, str(r)[:300])
+        st, _, body = admin.request("GET", HUB + "/dashboard/api/telemetry/psu-sim?minutes=5")
+        d1 = json.loads(body) if st == 200 else {}
+        n_all = d1.get("channels", {}).get("out1.v", {}).get("n", 0)
+        last_ms = __import__("datetime").datetime.fromisoformat(d1["latest"]["t"].replace("Z", "+00:00")).timestamp() * 1000 if d1.get("latest") else 0
+        st, _, body = admin.request("GET", HUB + f"/dashboard/api/telemetry/psu-sim?minutes=5&since_ms={int(last_ms)}")
+        n_new = json.loads(body).get("channels", {}).get("out1.v", {}).get("n", 0) if st == 200 else 99
+        check("psu: dashboard telemetry API, incremental with since_ms", n_all >= 3 and n_new < n_all, f"{n_all} then {n_new}")
+
+        # short circuit: alarm event, shown on the card
+        call("set_load", args={"ohms": 0.1})
+        t = wait_for(lambda: (device(mcp, "psu-sim") or {}).get("last_alert", {}) and device(mcp, "psu-sim")["last_alert"]["level"] == "alarm", 10)
+        check("psu: short circuit trips the protection (alarm event)", t is not None, str((device(mcp, "psu-sim") or {}).get("last_alert"))[:200])
+        r = call("set_output", args={"enabled": True})
+        check("psu: output stays off until a person resets it", r.get("isError") and "reset_protection" in text_of(r), text_of(r)[:200])
+        page = admin.follow("GET", HUB + "/")[2].decode()
+        card = page[page.index('data-device="psu-sim"'):]
+        check("psu: home card shows the alarm and live values", "⚠ alarm" in card[:3000] and 'data-ch="out1.v"' in card[:3000])
+        page = admin.follow("GET", HUB + "/devices/psu-sim")[2].decode()
+        check("psu: device page shows live values, traits and access badges", "Live values" in page and "power_output/1" in page and '"access":"explicit"' in page and '"access":"dashboard"' in page)
+    finally:
+        agent.stop()
+        dash_post(admin, "/dashboard/devices/delete", csrf, device_id="psu-sim")
+
+
 # -- main --------------------------------------------------------------------------------------------
 def main() -> int:
     gh = http.server.ThreadingHTTPServer(("127.0.0.1", FAKE_GH_PORT), FakeGitHub)
@@ -310,7 +405,7 @@ def main() -> int:
     page = dashboard_login(admin, "alice")
     check("dashboard login with allowed GitHub user", "Add device" in page)
     csrf = csrf_of(page)
-    for leftover in ("mho934", "esp32-test"):  # from an earlier run
+    for leftover in ("mho934", "esp32-test", "psu-sim"):  # from an earlier run
         if f'data-device="{leftover}"' in page:
             dash_post(admin, "/dashboard/devices/delete", csrf, device_id=leftover)
     check("dashboard refuses disallowed user", "not allowed" in dashboard_login(Browser(), "mallory"))
@@ -334,7 +429,7 @@ def main() -> int:
     init = mcp.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}})
     check("MCP initialize", init.get("result", {}).get("serverInfo", {}).get("name") == "benchlink", str(init)[:200])
     tools = {t["name"] for t in mcp.rpc("tools/list")["result"]["tools"]}
-    check("tools/list has the fixed tool set", tools == {"list_devices", "describe_device", "call", "scpi", "emergency_stop", "get_audit_log"}, str(tools))
+    check("tools/list has the fixed tool set", tools == {"list_devices", "describe_device", "call", "scpi", "emergency_stop", "get_audit_log", "get_telemetry", "get_events"}, str(tools))
     check("unauthenticated MCP request gets 401", Mcp("bogus").rpc("tools/list").get("http_error") == 401)
 
     # Agent
@@ -525,6 +620,9 @@ def main() -> int:
     time.sleep(1)
     check("clean shutdown sends no commands to the instrument", len(sim.commands) == n)
     check("agent logged a clean stop", "stopped" in agent.log())
+
+    # simulated power supply: access levels, hard limits, events, telemetry
+    psu_check(admin, csrf, mcp)
 
     # 10 audit log
     audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="mho934", limit=100)))
