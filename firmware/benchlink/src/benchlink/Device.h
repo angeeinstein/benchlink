@@ -1,0 +1,274 @@
+// The benchlink device: connection to the hub, protocol v1, actions, telemetry, events and the
+// safety rules (docs/PROTOCOL.md, docs/DEVICE_SDK.md). Portable C++: no Arduino or ESP-IDF calls.
+#pragma once
+
+#include <ArduinoJson.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+#include "Platform.h"
+#include "Util.h"
+#include "WebSocket.h"
+
+namespace benchlink {
+
+/** Who may run an action (PROTOCOL.md 3.1); enforced by the hub. */
+enum class Access { Normal, Explicit, Dashboard, None };
+/** Event level (PROTOCOL.md 3.9). */
+enum class Level { Info, Warning, Alarm };
+
+class Device;
+struct Slot;
+
+/** The arguments of a request, already checked against the action's schema. */
+class Args {
+ public:
+  explicit Args(JsonObjectConst o) : o_(o) {}
+  bool has(const char* name) const { return !o_[name].isNull(); }
+  double number(const char* name, double def = 0) const { return o_[name].is<double>() ? o_[name].as<double>() : def; }
+  long integer(const char* name, long def = 0) const { return o_[name].is<double>() ? (long)o_[name].as<double>() : def; }  // 5.0 counts
+  bool boolean(const char* name, bool def = false) const { return o_[name].is<bool>() ? o_[name].as<bool>() : def; }
+  const char* string(const char* name, const char* def = "") const { return o_[name].is<const char*>() ? o_[name].as<const char*>() : def; }
+  JsonObjectConst raw() const { return o_; }
+
+ private:
+  JsonObjectConst o_;
+};
+
+/**
+ * The answer to one request. A handler fills it (text, json, image) and either returns (the
+ * library sends it), calls error(), or calls defer() to finish it later from loop() with send()
+ * or error(). Copies refer to the same answer; it becomes inactive once sent, cancelled by the
+ * hub, ended by emergency_stop or dropped with the connection.
+ */
+class Reply {
+ public:
+  Reply() = default;
+  Reply& text(const std::string& t);
+  /** A json item; fill the returned object: r.json()["celsius"] = 21.5 */
+  JsonObject json();
+  /** A json item holding any value (array, number, ...); fill the returned variant. */
+  JsonVariant jsonValue();
+  /** An image (or other bytes, see mime). The data must stay valid until the reply is sent;
+   *  large ones are sent in chunks without copying. One per reply. */
+  Reply& image(const uint8_t* data, size_t len, const char* mime = "image/png");
+  /** Large text sent in chunks without copying (e.g. a CSV buffer). Same rules as image(). */
+  Reply& largeText(const char* data, size_t len);
+  void send();
+  void error(const std::string& message);
+  /** Keep the request open after the handler returns; finish it later with send()/error(). */
+  Reply& defer();
+  bool active() const;
+  /** The request id, and the action it is for. */
+  std::string id() const;
+  std::string action() const;
+
+ private:
+  friend class Device;
+  Reply(Device* d, int slot, uint32_t gen) : d_(d), slot_(slot), gen_(gen) {}
+  Device* d_ = nullptr;
+  int slot_ = -1;
+  uint32_t gen_ = 0;
+};
+
+using Handler = std::function<void(Args&, Reply&)>;
+using CancelHandler = std::function<void(Reply&)>;
+
+struct ArgSpec {
+  std::string name, type, description, unit, widget;
+  double min = 0, max = 0, step = 0;
+  bool hasMin = false, hasMax = false, required = false;
+  size_t maxLength = 0;
+  std::vector<std::string> choices;
+};
+
+struct ActionSpec {
+  std::string name, description;
+  bool mutating = false;
+  Access access = Access::Normal;
+  bool confirm = false;
+  std::string uiGroup, uiWidget, uiUnit, uiLabel;
+  double uiOrder = 0;
+  bool hasOrder = false;
+  std::vector<ArgSpec> args;
+  Handler handler;
+  CancelHandler onCancel;
+};
+
+/** Builds an action: bl.action("set_heater", "...").mutating().number("percent", 0, 100, "%").required().handler(...) */
+class ActionBuilder {
+ public:
+  ActionBuilder(Device& d, size_t index) : d_(d), i_(index) {}
+  ActionBuilder& mutating(bool m = true);
+  ActionBuilder& access(Access a);
+  /** The dashboard asks before running it. */
+  ActionBuilder& confirm(bool c = true);
+  /** Dashboard hints: section, widget ("readout": show the result inside the action), unit, label, order. */
+  ActionBuilder& ui(const char* group, const char* widget = nullptr);
+  ActionBuilder& unit(const char* u);
+  ActionBuilder& label(const char* l);
+  ActionBuilder& order(double o);
+
+  ActionBuilder& number(const char* name, const char* description = nullptr);
+  ActionBuilder& number(const char* name, double min, double max, const char* unit = nullptr, const char* description = nullptr);
+  ActionBuilder& integer(const char* name, long min, long max, const char* unit = nullptr, const char* description = nullptr);
+  ActionBuilder& boolean(const char* name, const char* description = nullptr);
+  ActionBuilder& string(const char* name, size_t maxLength = 256, const char* description = nullptr);
+  ActionBuilder& choice(const char* name, std::initializer_list<const char*> values, const char* description = nullptr);
+  /** Modifiers for the argument added last. */
+  ActionBuilder& required();
+  ActionBuilder& widget(const char* w);  // "slider" (numbers with min and max), "toggle", "number"
+  ActionBuilder& step(double s);
+
+  ActionBuilder& handler(Handler h);
+  /** Called when the hub cancels a deferred request of this action (timeout). */
+  ActionBuilder& onCancel(CancelHandler h);
+
+ private:
+  ActionSpec& spec();
+  ArgSpec& last();
+  Device& d_;
+  size_t i_;
+};
+
+struct ChannelSpec {
+  std::string name, unit, label;
+  uint32_t periodMs = 1000;
+  std::function<double()> read;
+  uint32_t nextDue = 0;
+};
+
+class TelemetryBuilder {
+ public:
+  TelemetryBuilder(Device& d, size_t index) : d_(d), i_(index) {}
+  /** Sample every ms milliseconds with read(); NaN is sent as null. */
+  TelemetryBuilder& every(uint32_t ms, std::function<double()> read);
+
+ private:
+  Device& d_;
+  size_t i_;
+};
+
+struct Slot {
+  bool used = false;
+  bool deferred = false;
+  uint32_t gen = 0;
+  std::string id, action;
+  JsonDocument content;
+  const uint8_t* blob = nullptr;
+  size_t blobLen = 0;
+  std::string blobType, blobMime;
+};
+
+class Device : private WebSocket::Listener {
+ public:
+  enum class State { Stopped, Waiting, AwaitWelcome, Online };
+
+  explicit Device(Platform& p);
+
+  // -- configuration (before begin) ------------------------------------------------------------
+  Device& hub(const std::string& url);
+  Device& device(const std::string& id, const std::string& key);
+  /** Send the key in hello instead of the Authorization header (PROTOCOL.md 2). */
+  Device& keyInHello(bool on = true);
+  Device& describe(const std::string& kind, const std::string& description);
+  Device& vendor(const std::string& v);
+  Device& model(const std::string& m);
+  Device& version(const std::string& agentVersion);
+  /** A shared convention the device follows, e.g. "power_output/1" (docs/traits). */
+  Device& trait(const std::string& t);
+  ActionBuilder action(const char* name, const char* description);
+  TelemetryBuilder telemetry(const char* name, const char* unit = nullptr, const char* label = nullptr);
+  /** Required: bring the hardware into its safe state (outputs off). Runs at once, also while a
+   *  deferred request is open (that request is ended). */
+  Device& onEmergencyStop(std::function<void()> fn);
+  /** Safe state after the hub has been unreachable for ms (also after boot until connected). */
+  Device& onConnectionLost(uint32_t ms, std::function<void()> fn);
+  Device& onLog(std::function<void(LogLevel, const char*)> fn);
+
+  /** Check the configuration and start connecting. False (and a log line) if it is incomplete. */
+  bool begin();
+  /** Call from loop(): never blocks except while connecting (TLS handshake). */
+  void loop();
+  /** Disconnect and stop reconnecting. */
+  void end();
+
+  // -- at run time -----------------------------------------------------------------------------
+  /** Unsolicited event; data may be filled in the callback. Queued while offline (last 16). */
+  void event(const char* name, Level level, const std::function<void(JsonObject)>& fill = nullptr);
+  void event(const char* name, const char* message, Level level = Level::Info);
+
+  State state() const { return state_; }
+  bool online() const { return state_ == State::Online; }
+  /** Text for a display or serial console, e.g. "online", "offline: hub answered HTTP 401; retry in 60 s". */
+  std::string status() const;
+  /** The manifest sent in hello (for tests and the serial console). */
+  std::string manifestJson() const;
+  /** Unix time from the hub's clock (0 until the first welcome). */
+  double unixTime() const;
+
+ private:
+  friend class Reply;
+  friend class ActionBuilder;
+  friend class TelemetryBuilder;
+
+  void onWsText(const char* data, size_t len) override;
+  void onWsClosed(uint16_t code, const std::string& reason) override;
+
+  void connect();
+  void scheduleRetry(uint16_t closeCode, const std::string& why);
+  void handleWelcome(JsonObjectConst msg);
+  void handleRequest(JsonObjectConst msg);
+  void handleCancel(JsonObjectConst msg);
+  void runEmergencyStop(Reply& r);
+  bool validateArgs(const ActionSpec& a, JsonObjectConst args, std::string& err) const;
+  int allocSlot(const std::string& id, const std::string& action);
+  Slot* slotOf(const Reply& r);
+  void finish(Slot& s, bool ok, const std::string& error);
+  void freeSlot(Slot& s);
+  void dropAllSlots(const char* why);
+  bool sendJson(const JsonDocument& doc);
+  void sendError(const char* code, const std::string& message);
+  void sampleTelemetry(uint32_t now);
+  void flushTelemetry(uint32_t now, bool force);
+  void flushEvents();
+  void logf(LogLevel l, const char* fmt, ...);
+
+  Platform& p_;
+  WebSocket ws_;
+  Url url_;
+  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = "benchlink-esp32/0.1.0";
+  bool keyInHello_ = false;
+  std::vector<std::string> traits_;
+  std::vector<ActionSpec> actions_;
+  std::vector<ChannelSpec> channels_;
+  std::function<void()> estop_, lost_;
+  uint32_t lostMs_ = 0;
+  std::function<void(LogLevel, const char*)> log_;
+
+  State state_ = State::Stopped;
+  std::string lastProblem_;
+  uint32_t attempt_ = 0, nextTryAt_ = 0, retryDelay_ = 0;
+  uint32_t openedAt_ = 0, welcomedAt_ = 0, lastRx_ = 0, lastPing_ = 0;
+  uint32_t offlineSince_ = 0;
+  bool everOnline_ = false, safeApplied_ = false, safeReported_ = true;
+  // from welcome
+  uint32_t pingIntervalMs_ = 20000, offlineAfterMs_ = 60000, chunkBytes_ = 49152, maxFrameBytes_ = 262144;
+  bool telemetryOn_ = false;
+  uint32_t telemetryIntervalMs_ = 5000, lastTelemetrySend_ = 0;
+  double serverTime_ = 0;  // Unix seconds at welcomedAt_
+
+  static const int kSlots = 4;
+  Slot slots_[kSlots];
+  uint32_t gen_ = 0;
+  JsonDocument samples_;  // pending telemetry samples [{t, values}]
+  size_t sampleCount_ = 0;
+  std::vector<std::string> events_;  // serialized, waiting to be sent
+};
+
+}  // namespace benchlink

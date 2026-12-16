@@ -1,0 +1,237 @@
+// A simulated single-output lab power supply, like the Python agent's sim_psu driver: hard limits
+// on every setpoint, a short-circuit protection that only a person can reset, access levels,
+// events and telemetry. Plus a voltage ramp that answers later (a deferred reply).
+//
+// Used by sim_power_supply.ino on the ESP32 and by the PC build (firmware/host) for tests.
+// A real supply keeps this structure and replaces the simulation with its hardware.
+#pragma once
+
+#include <cmath>
+#include <cstdio>
+#include <functional>
+
+#include "benchlink/Device.h"
+
+class SimPowerSupply {
+ public:
+  static constexpr double kHwMaxV = 60, kHwMaxI = 24, kShortOhm = 0.5;
+
+  explicit SimPowerSupply(std::function<uint32_t()> clock) : clock_(std::move(clock)) {}
+
+  void setup(benchlink::Device& bl) {
+    bl_ = &bl;
+    bl.describe("power_supply",
+                "Simulated single-output lab power supply (0-60 V, 0-24 A) with hard limits, short-circuit protection and a "
+                "simulated resistive load. Nothing real is connected.")
+        .vendor("benchlink")
+        .model("ESP32 simulated power supply");
+    bl.trait("power_output/1").trait("telemetry/1").trait("limits/1");
+
+    bl.action("get_status", "Output state: enabled, setpoints, measured voltage/current/power, CV/CC mode, protection state and limits.")
+        .ui("Output", "readout")
+        .order(0)
+        .handler([this](benchlink::Args&, benchlink::Reply& r) { status(r.json()); });
+
+    bl.action("set_output", "Set voltage and/or current setpoint and/or switch the output. Setpoints above the hard limits (get_limits) are refused; the limits themselves are changed only with set_limits.")
+        .mutating()
+        .ui("Output")
+        .order(1)
+        .number("voltage_v", 0, kHwMaxV, "V", "Voltage setpoint").widget("slider").step(0.01)
+        .number("current_a", 0, kHwMaxI, "A", "Current limit setpoint").widget("slider").step(0.001)
+        .boolean("enabled", "Output on/off").widget("toggle")
+        .handler([this](benchlink::Args& a, benchlink::Reply& r) { setOutput(a, r); });
+
+    bl.action("ramp_voltage", "Ramp the voltage setpoint linearly to a target, then answer. Ends early on emergency_stop.")
+        .mutating()
+        .ui("Output")
+        .order(2)
+        .number("target_v", 0, kHwMaxV, "V", "Target voltage").required()
+        .number("seconds", 0.1, 60, "s", "Duration of the ramp").required()
+        .handler([this](benchlink::Args& a, benchlink::Reply& r) { startRamp(a, r); })
+        .onCancel([this](benchlink::Reply&) { ramping_ = false; });
+
+    bl.action("get_limits", "Hard limits enforced by the supply on every setpoint, and the hardware maximum.")
+        .ui("Limits")
+        .order(0)
+        .handler([this](benchlink::Args&, benchlink::Reply& r) {
+          JsonObject d = r.json();
+          d["v_max"] = vMax_;
+          d["i_max"] = iMax_;
+          d["hardware"]["v_max"] = kHwMaxV;
+          d["hardware"]["i_max"] = kHwMaxI;
+        });
+
+    bl.action("set_limits", "Change the hard limits. Protected: only when the user explicitly asked for this exact change. Setpoints above new, lower limits are lowered to them.")
+        .mutating()
+        .access(benchlink::Access::Explicit)
+        .confirm()
+        .ui("Limits")
+        .order(1)
+        .number("v_max", 0.1, kHwMaxV, "V", "Voltage limit").widget("number").step(0.1)
+        .number("i_max", 0.01, kHwMaxI, "A", "Current limit").widget("number").step(0.01)
+        .handler([this](benchlink::Args& a, benchlink::Reply& r) { setLimits(a, r); });
+
+    bl.action("reset_protection", "Clear a tripped protection (e.g. after a short circuit). The output stays off. Only a person in the dashboard may do this.")
+        .mutating()
+        .access(benchlink::Access::Dashboard)
+        .confirm()
+        .ui("Protection")
+        .handler([this](benchlink::Args&, benchlink::Reply& r) {
+          bool was = tripped_;
+          tripped_ = false;
+          if (was) bl_->event("protection_reset", "protection reset", benchlink::Level::Info);
+          JsonObject d = r.json();
+          d["reset"] = was ? "SCP" : nullptr;
+          d["enabled"] = enabled_;
+        });
+
+    bl.action("calibrate", "Calibration of the output. Only on the supply itself (front panel); listed for information.")
+        .mutating()
+        .access(benchlink::Access::None)
+        .ui("Protection")
+        .handler([](benchlink::Args&, benchlink::Reply& r) { r.error("calibration is only available on the device itself"); });
+
+    bl.action("set_load", "Simulation only: resistance of the simulated load. Below 0.5 ohm counts as a short circuit and trips the protection.")
+        .mutating()
+        .ui("Simulation")
+        .unit("Ω")
+        .number("ohms", 0.01, 100000, nullptr, "Load resistance").required()
+        .handler([this](benchlink::Args& a, benchlink::Reply& r) {
+          load_ = a.number("ohms");
+          status(r.json());
+        });
+
+    bl.telemetry("out1.v", "V", "Voltage").every(1000, [this] { return measure().v; });
+    bl.telemetry("out1.i", "A", "Current").every(1000, [this] { return measure().i; });
+    bl.telemetry("out1.p", "W", "Power").every(1000, [this] { Meas m = measure(); return m.v * m.i; });
+    bl.telemetry("out1.on", nullptr, "Output on").every(1000, [this] { return enabled_ ? 1.0 : 0.0; });
+
+    bl.onEmergencyStop([this] { safeState(); });
+    bl.onConnectionLost(5000, [this] { safeState(); });  // the hub cannot switch it off for us
+  }
+
+  /** Call from loop(): runs the ramp and the protection. */
+  void loop() {
+    measure();  // trips the protection on a short circuit
+    if (!ramping_) return;
+    if (!ramp_.active()) {  // cancelled by the hub or the connection dropped: stop where it is
+      ramping_ = false;
+      return;
+    }
+    double f = (clock_() - rampStart_) / rampMs_;
+    if (f >= 1) {
+      vSet_ = rampTarget_;
+      ramping_ = false;
+      ramp_.json()["v_set"] = vSet_;
+      ramp_.send();
+      return;
+    }
+    vSet_ = rampFrom_ + (rampTarget_ - rampFrom_) * f;
+  }
+
+  bool outputOn() const { return enabled_; }
+
+ private:
+  struct Meas {
+    double v, i;
+    const char* mode;
+  };
+
+  void safeState() {
+    enabled_ = false;
+    ramping_ = false;
+  }
+
+  Meas measure() {
+    if (enabled_ && load_ < kShortOhm && vSet_ > 0) {
+      enabled_ = false;
+      ramping_ = false;
+      tripped_ = true;
+      bl_->event("protection_tripped", benchlink::Level::Alarm, [](JsonObject d) {
+        d["protection"] = "SCP";
+        d["message"] = "short circuit on out1: output switched off; reset it in the dashboard";
+      });
+    }
+    if (!enabled_) return {0, 0, "OFF"};
+    double iLoad = vSet_ / load_;
+    if (iLoad > iSet_) return {iSet_ * load_, iSet_, "CC"};
+    return {vSet_, iLoad, "CV"};
+  }
+
+  void status(JsonObject d) {
+    Meas m = measure();
+    JsonObject o = d["outputs"].to<JsonArray>().add<JsonObject>();
+    o["id"] = "out1";
+    o["enabled"] = enabled_;
+    o["v_set"] = vSet_;
+    o["i_set"] = iSet_;
+    o["v_meas"] = m.v;
+    o["i_meas"] = m.i;
+    o["p_meas"] = m.v * m.i;
+    o["mode"] = m.mode;
+    if (tripped_) d["protection"] = "SCP";
+    else d["protection"] = nullptr;
+    d["limits"]["v_max"] = vMax_;
+    d["limits"]["i_max"] = iMax_;
+    d["load_ohm"] = load_;
+  }
+
+  bool refuse(benchlink::Reply& r, const char* what, double value, const char* unit, double limit) {
+    char msg[160];
+    snprintf(msg, sizeof msg, "%s %g %s is above the hard limit of %g %s; the limit can only be changed with set_limits", what, value, unit, limit, unit);
+    bl_->event("setpoint_refused", msg, benchlink::Level::Warning);
+    r.error(msg);
+    return false;
+  }
+
+  void setOutput(benchlink::Args& a, benchlink::Reply& r) {
+    if (!a.has("voltage_v") && !a.has("current_a") && !a.has("enabled")) return r.error("give voltage_v, current_a and/or enabled");
+    if (a.has("voltage_v") && a.number("voltage_v") > vMax_) return (void)refuse(r, "voltage", a.number("voltage_v"), "V", vMax_);
+    if (a.has("current_a") && a.number("current_a") > iMax_) return (void)refuse(r, "current", a.number("current_a"), "A", iMax_);
+    if (a.boolean("enabled") && tripped_) return r.error("protection tripped (SCP): a person must reset it in the dashboard (reset_protection) first");
+    if (a.has("voltage_v")) vSet_ = a.number("voltage_v"), ramping_ = false;
+    if (a.has("current_a")) iSet_ = a.number("current_a");
+    if (a.has("enabled")) enabled_ = a.boolean("enabled");
+    status(r.json());
+  }
+
+  void startRamp(benchlink::Args& a, benchlink::Reply& r) {
+    double target = a.number("target_v");
+    if (target > vMax_) return (void)refuse(r, "voltage", target, "V", vMax_);
+    if (ramping_ && ramp_.active()) ramp_.error("replaced by a new ramp");
+    rampFrom_ = vSet_;
+    rampTarget_ = target;
+    rampStart_ = clock_();
+    rampMs_ = a.number("seconds") * 1000.0;
+    ramping_ = true;
+    ramp_ = r.defer();  // answered from loop() when the ramp is done
+  }
+
+  void setLimits(benchlink::Args& a, benchlink::Reply& r) {
+    if (!a.has("v_max") && !a.has("i_max")) return r.error("give v_max and/or i_max");
+    double oldV = vMax_, oldI = iMax_;
+    if (a.has("v_max")) vMax_ = a.number("v_max");
+    if (a.has("i_max")) iMax_ = a.number("i_max");
+    JsonObject d = r.json();
+    JsonObject lowered = d["setpoints_lowered"].to<JsonObject>();
+    if (vSet_ > vMax_) vSet_ = vMax_, lowered["v_set"] = vMax_;
+    if (iSet_ > iMax_) iSet_ = iMax_, lowered["i_set"] = iMax_;
+    d["v_max"] = vMax_;
+    d["i_max"] = iMax_;
+    bl_->event("limits_changed", benchlink::Level::Warning, [&](JsonObject e) {
+      e["old"]["v_max"] = oldV;
+      e["old"]["i_max"] = oldI;
+      e["new"]["v_max"] = vMax_;
+      e["new"]["i_max"] = iMax_;
+    });
+  }
+
+  std::function<uint32_t()> clock_;
+  benchlink::Device* bl_ = nullptr;
+  double vMax_ = 25, iMax_ = 5, vSet_ = 0, iSet_ = 1, load_ = 10;
+  bool enabled_ = false, tripped_ = false;
+  bool ramping_ = false;
+  double rampFrom_ = 0, rampTarget_ = 0, rampMs_ = 1;
+  uint32_t rampStart_ = 0;
+  benchlink::Reply ramp_;
+};

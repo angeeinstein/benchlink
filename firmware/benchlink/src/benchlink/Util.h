@@ -1,0 +1,35 @@
+// Small portable helpers: base64, SHA-1 (for the WebSocket handshake), URLs, time.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace benchlink {
+
+size_t base64Length(size_t rawLen);
+std::string base64Encode(const uint8_t* data, size_t len);
+/** Encodes into out (base64Length(len) bytes, no terminator). */
+void base64EncodeTo(const uint8_t* data, size_t len, char* out);
+
+void sha1(const uint8_t* data, size_t len, uint8_t out[20]);
+
+struct Url {
+  bool tls = false;
+  std::string host;
+  uint16_t port = 0;
+  std::string path = "/";  // with the query, if any
+};
+
+/** ws:// or wss:// URL. The hub path /device/connect is added when missing. */
+bool parseHubUrl(const std::string& url, Url& out, std::string& err);
+
+/** "2026-12-15T10:00:00.000Z" -> Unix seconds; returns false if it cannot be read. */
+bool parseIsoTime(const char* s, double& unixSeconds);
+
+/** Elapsed ms between two millis() readings, correct across the 49-day wrap-around. */
+inline uint32_t since(uint32_t now, uint32_t then) { return now - then; }
+
+bool equalsIgnoreCase(const std::string& a, const std::string& b);
+
+}  // namespace benchlink

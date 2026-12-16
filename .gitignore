@@ -8,6 +8,7 @@ agent.toml
 node_modules/
 .wrangler/
 dist/
+build/
 __pycache__/
 *.pyc
 .venv/

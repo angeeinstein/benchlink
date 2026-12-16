@@ -43,6 +43,64 @@ jobs:
       - run: npx tsc --noEmit
       - run: npx vitest run
 
+  firmware:
+    name: Device library on the PC (unit tests, examples against the test tool)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r agent/requirements.txt
+      - run: cmake -S firmware/host -B build/firmware && cmake --build build/firmware -j
+      - run: build/firmware/core_tests
+      - run: python firmware/host/test_host.py -v
+      - name: Same tests with AddressSanitizer and UndefinedBehaviorSanitizer
+        env:
+          BENCHLINK_RUN_EXAMPLE: build/firmware-asan/run_example
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          cmake -S firmware/host -B build/firmware-asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build/firmware-asan -j
+          build/firmware-asan/core_tests
+          python firmware/host/test_host.py
+
+  firmware-esp32:
+    name: Device library for ESP32 (arduino-esp32 ${{ matrix.core }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - core: "3.3.13"  # built-in CA bundle
+            boards: "esp32 esp32s3 esp32c3"
+          - core: "3.0.7"   # older cores: the library's own root certificates
+            boards: "esp32"
+    env:
+      ESP32_INDEX: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/.cache/arduino
+          key: arduino-esp32-${{ matrix.core }}-v1
+      - uses: arduino/setup-arduino-cli@v2
+      - run: arduino-cli core update-index --additional-urls "$ESP32_INDEX"
+      - run: arduino-cli core install "esp32:esp32@${{ matrix.core }}" --additional-urls "$ESP32_INDEX"
+      - run: arduino-cli lib install "ArduinoJson@7.4.3"
+      - name: Compile the examples
+        run: |
+          set -e
+          for board in ${{ matrix.boards }}; do
+            for ex in firmware/benchlink/examples/*/; do
+              echo "::group::$board $ex"
+              arduino-cli compile --fqbn "esp32:esp32:$board" --library firmware/benchlink --warnings default "$ex"
+              echo "::endgroup::"
+            done
+          done
+
   e2e:
     name: End-to-end (wrangler dev + agent + simulated scope)
     runs-on: ubuntu-latest

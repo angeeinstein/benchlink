@@ -26,7 +26,7 @@ this document describes the tools around it.
 |---|---|---|
 | Instrument on the LAN, USB or serial, without its own Android (most bench instruments) | **Bridge agent** on a PC, LXC container or Raspberry Pi: `agent/` (Python), with a window or headless | done |
 | Instrument that runs Android itself (e.g. Rigol MHO900 and other newer Rigol series) | **Android agent**: an APK installed over ADB, talks SCPI to the instrument on `127.0.0.1` (`ANDROID_AGENT.md`) | planned |
-| Self-built device: ESP32 or another microcontroller | **Firmware library**: the device connects to the hub itself, no agent (below) | planned |
+| Self-built device: ESP32 or another microcontroller | **Firmware library**: the device connects to the hub itself, no agent (below, `firmware/`) | core done, modules planned |
 
 All three speak protocol v1 and look the same to the hub.
 
@@ -52,11 +52,14 @@ your code only describes what the device can do.
 
 - Arduino core for ESP32 (3.x, based on ESP-IDF 5), usable from PlatformIO and the Arduino IDE.
   ESP32, ESP32-S3 and ESP32-C3 are the targets that CI builds for.
-- Dependencies: ArduinoJson 7, and a WebSocket client with TLS and custom headers. The candidate is
-  arduinoWebSockets (links2004); ESP-IDF's `esp_websocket_client` is the alternative. It sits
-  behind a transport interface, so it can be replaced without touching the rest.
-- TLS against the hub with a CA bundle; the hub certificate is not pinned, so a certificate
-  renewal does not break devices.
+- Dependencies: ArduinoJson 7 only. The WebSocket client (RFC 6455: handshake, text frames,
+  ping/pong, close codes) is part of the library, about 300 lines on top of a byte stream. That
+  gives the library the hub's close codes (4401, 4409, ...), frames sent in parts without a buffer
+  for chunked answers, and the same code on the ESP32 and in the PC tests. On the ESP32 the stream
+  is a `WiFiClientSecure`.
+- TLS against the hub with certificate checks: the core's CA bundle (arduino-esp32 3.3.12 and
+  later), otherwise a built-in set of common root CAs; `rootCA(pem)` for a private CA. The hub
+  certificate is not pinned, so a certificate renewal does not break devices.
 
 ### Layers
 
@@ -67,7 +70,7 @@ modules (optional)       Limits (NVS), Scpi, traits: PowerOutput, Telemetry
 device API               Benchlink: describe, action, telemetry, event, onEmergencyStop, ...
 protocol core            messages, manifest, argument checks, chunking, backoff, timers
                          portable C++, no Arduino or ESP-IDF calls: runs on a PC for tests
-transport                WebSocket + TLS (ESP32)  |  plain WebSocket over POSIX sockets (tests)
+transport                WebSocket over WiFiClientSecure (ESP32)  |  over POSIX sockets (PC, tests)
 ```
 
 The portable core is what makes the library testable without a board: CI builds the examples for
@@ -85,13 +88,13 @@ void setup() {
   bl.describe("thermometer", "ESP32 temperature probe").vendor("diy").model("thermo v1");
 
   bl.action("read_temperature", "Temperature of the probe in °C")
-    .handler([](Args& a, Reply& r) { r.json("celsius", readTemp()); });
+    .handler([](Args& a, Reply& r) { r.json()["celsius"] = readTemp(); });
 
   bl.action("set_heater", "Heater power in percent")
     .mutating()
-    .number("percent", 0, 100, "%").required()
-    .ui("Heater", "slider")
-    .handler([](Args& a, Reply& r) { setHeater(a.number("percent")); r.ok(); });
+    .ui("Heater")
+    .number("percent", 0, 100, "%", "Heater power").required().widget("slider")
+    .handler([](Args& a, Reply& r) { setHeater(a.number("percent")); });
 
   bl.telemetry("temp", "°C", "Temperature").every(1000, [] { return readTemp(); });
 
@@ -104,13 +107,17 @@ void loop() { bl.loop(); }                                 // non-blocking
 ```
 
 - **Actions** are described with small builders (`number`, `integer`, `boolean`, `string`,
-  `choice`, `required`, `access(EXPLICIT)`, `ui(...)`), which produce the JSON schema, access level
-  and UI hints of the manifest. Arguments are checked before your handler runs.
-- **Long actions** (a ramp, a measurement over seconds) keep the `Reply` and finish it later from
-  `loop()`; the library never blocks. `emergency_stop` is handled the moment it arrives, even while
-  a long action runs, and it ends that action.
-- **Events**: `bl.event("limit_refused", data, Level::Warning)`. The library also reports its own:
-  after a reconnect it sends `safe_state_entered` if the safe state was applied while offline.
+  `choice`, then `required`, `widget`, `step` for that argument; `mutating`, `access(Access::Explicit)`,
+  `confirm`, `ui(group, widget)`, `order`, `unit`, `label` for the action), which produce the JSON
+  schema, access level and UI hints of the manifest. Arguments are checked before your handler
+  runs. A handler that returns without an error answers `ok`.
+- **Long actions** (a ramp, a measurement over seconds) call `r.defer()`, keep the `Reply` and
+  finish it later from `loop()`; the library never blocks. `emergency_stop` is handled the moment
+  it arrives, even while a long action runs, and it ends that action; `onCancel` is called when
+  the hub gives up on a request.
+- **Events**: `bl.event("limit_refused", "12 V is above the limit", Level::Warning)`, or with a
+  callback that fills the data. The library also reports its own: after a reconnect it sends
+  `safe_state_entered` if the safe state was applied while offline.
 - **Telemetry**: channels are sampled on your interval, batched and sent at the hub's
   `telemetry_interval_s`, only if the hub announced the feature.
 - **Large answers** (a buffer of samples, an image) are split into chunks automatically.
@@ -138,10 +145,10 @@ for several devices.
 
 | Example | Shows | Needs hardware |
 |---|---|---|
-| `sensor` | read-only actions, telemetry | no (simulated values) |
-| `sim_power_supply` | the `sim_psu` behaviour: PowerOutput and Limits traits, access levels, protection trip with dashboard-only reset, events | no |
-| `scpi_device` | Scpi module, raw `scpi` tool | no |
-| `rd60xx_power_supply` | the Riden RD60xx over Modbus RTU as a real power supply (Modbus part outside the library) | yes, RD60xx + wiring |
+| `sensor` (done) | read-only actions, telemetry, a large answer in chunks | no (simulated values) |
+| `sim_power_supply` (done) | the `sim_psu` behaviour: power_output/limits traits, access levels, protection trip with dashboard-only reset, events, a ramp that answers later, safe state on connection loss | no |
+| `scpi_device` (planned) | Scpi module, raw `scpi` tool | no |
+| `rd60xx_power_supply` (planned) | the Riden RD60xx over Modbus RTU as a real power supply (Modbus part outside the library) | yes, RD60xx + wiring |
 
 ## Python devices (Raspberry Pi and similar)
 
@@ -222,7 +229,9 @@ the PC will follow. The hub's manifest and telemetry rules are kept as shared te
 ## Status and order
 
 1. Test tool, with the shared test cases: **done**.
-2. ESP32 library: portable core and POSIX transport, CI against the test tool; then the ESP32
-   transport, examples, and a check on real boards.
+2. ESP32 library: portable core, PC build, CI against the test tool, ESP32 transport, the
+   `sensor` and `sim_power_supply` examples, CI builds for ESP32/-S3/-C3: **done**
+   (`firmware/`). Next: a check on real boards, then the Limits and Scpi modules, trait helpers
+   and provisioning over the serial console.
 3. `rd60xx_power_supply` example, once the RD60xx is on the bench.
 4. Python entry point for own scripts.
