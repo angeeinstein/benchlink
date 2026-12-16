@@ -189,6 +189,9 @@ class AgentApp:
         self.change_gen = 0  # bumped by every edit; compared with run_gen to offer a restart
         self.run_gen = 0
         self.restart_pending = False
+        # set when a stop was requested, cleared once the agent thread's exit was handled: in
+        # between, runner.running may already be False, but nothing may be started
+        self.stopping = False
         self.loading = False  # while a file is loaded, variable changes are not edits
         # form fields whose text is not a valid value: (field name -> message); the stored value
         # is the last valid one, so Save and Start refuse while any are left
@@ -819,6 +822,7 @@ class AgentApp:
         finally:
             self.loading = False
         self.dirty = False
+        self.change_gen += 1  # a running agent still uses the previous file: offer a restart
         self.store_setting("config_path", str(self.config_path))
         self.current = None
         self.clear_form()
@@ -839,14 +843,23 @@ class AgentApp:
 
     # -- running ------------------------------------------------------------------------------
     def toggle_agent(self):
+        if self.stopping:
+            return
         if self.runner.running:
-            self.runner.stop()
-            self.state_label.config(text="Stopping…")
-            self.start_btn.config(state="disabled")
+            self.request_stop("Stopping…")
             return
         self.start_agent()
 
+    def request_stop(self, text: str) -> None:
+        self.stopping = True
+        self.runner.stop()
+        self.state_label.config(text=text)
+        self.start_btn.config(state="disabled")
+        self.restart_btn.config(state="disabled")
+
     def start_agent(self) -> bool:
+        if self.stopping or self.runner.running:
+            return False  # never two agents at once (they would fight over the same devices)
         problem = self.form_problem()
         if problem:
             self.alert("Cannot start", problem)
@@ -882,21 +895,29 @@ class AgentApp:
         return True
 
     def restart_agent(self):
-        """Stop, then start again with the saved settings (agent_exited does the start)."""
+        """Stop, then start again with the saved settings (agent_exited does the start). The new
+        settings are checked first: if they cannot start, the running agent is left alone."""
+        if self.stopping or self.restart_pending:
+            return
         if self.form_problem():
             self.alert("Cannot restart", self.form_problem())
+            return
+        try:
+            validate_data(self.clean_data(), self.config_path.parent)
+        except config.ConfigError as exc:
+            self.alert("Cannot restart", f"{exc}\n\nThe agent keeps running with the previous settings.")
             return
         if self.dirty and not self.save():
             return
         if self.runner.running:
             self.restart_pending = True
-            self.runner.stop()
-            self.state_label.config(text="Restarting…")
-            self.start_btn.config(state="disabled")
+            self.request_stop("Restarting…")
         else:
             self.start_agent()
 
     def agent_exited(self):
+        self.stopping = False
+        self.restart_btn.config(state="normal")
         self.start_btn.config(text="▶ Start agent", state="normal")
         self.state_label.config(text="Agent stopped" + (f" – error: {self.runner.error}" if self.runner.error else ""))
         if self.runner.error:
