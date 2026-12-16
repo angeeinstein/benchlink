@@ -163,6 +163,27 @@ class GuiTest(unittest.TestCase):
                 if not app.runner.running:
                     break
 
+    def test_closing_cancels_a_pending_restart(self):
+        app = self.app
+        app.add_device()
+        app.change_driver("sim_psu")
+        app.form_vars["key_value"].set("k")
+        app.url_var.set("ws://127.0.0.1:9")
+        self.assertTrue(app.start_agent())
+        self.pump(0.3)
+        app.restart_agent()  # stop requested, restart pending
+        self.assertTrue(app.restart_pending)
+        app.dirty = False
+        app.root.destroy = lambda: None  # keep the test's window; on_close would destroy it
+        app.on_close()
+        for _ in range(100):
+            self.pump(0.05)
+            if not app.runner.running and not app.stopping:
+                break
+        self.pump(0.3)
+        self.assertFalse(app.runner.running)  # no replacement agent was started
+        self.assertFalse(app.restart_pending)
+
     def test_no_second_start_while_stopping(self):
         app = self.app
         app.stopping = True

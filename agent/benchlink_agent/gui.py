@@ -192,6 +192,7 @@ class AgentApp:
         # set when a stop was requested, cleared once the agent thread's exit was handled: in
         # between, runner.running may already be False, but nothing may be started
         self.stopping = False
+        self.closing = False  # the window is shutting down: never start an agent again
         self.loading = False  # while a file is loaded, variable changes are not edits
         # form fields whose text is not a valid value: (field name -> message); the stored value
         # is the last valid one, so Save and Start refuse while any are left
@@ -858,7 +859,7 @@ class AgentApp:
         self.restart_btn.config(state="disabled")
 
     def start_agent(self) -> bool:
-        if self.stopping or self.runner.running:
+        if self.closing or self.stopping or self.runner.running:
             return False  # never two agents at once (they would fight over the same devices)
         problem = self.form_problem()
         if problem:
@@ -924,7 +925,7 @@ class AgentApp:
             self.errors.append(self.runner.error)
         self.refresh_tree()
         self.update_title()
-        if self.restart_pending:
+        if self.restart_pending and not self.closing:
             self.restart_pending = False
             self.start_agent()
 
@@ -1005,9 +1006,10 @@ class AgentApp:
                 return
             if ans and not self.save():
                 return
+        self.closing = True
+        self.restart_pending = False
         if self.runner.running:
-            self.runner.stop()
-            self.state_label.config(text="Stopping…")
+            self.request_stop("Stopping…")
             self.wait_and_quit(time.monotonic() + 10)
         else:
             self.dispose()
