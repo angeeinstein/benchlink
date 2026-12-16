@@ -26,9 +26,11 @@
 
 ## Checks before pushing
 
+From the repository root:
+
 ```bash
-cd agent && python -m unittest discover -s tests       # agent
-cd worker && npx tsc --noEmit && npx vitest run        # Worker
+(cd agent && python -m unittest discover -s tests)       # agent
+(cd worker && npx tsc --noEmit && npx vitest run)        # Worker
 ```
 
 End-to-end and browser checks: see `e2e/README.md` (CI runs them on every pull request).
