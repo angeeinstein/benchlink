@@ -170,7 +170,8 @@ export function validateManifest(raw: unknown): Manifest {
   for (const a of m.actions as unknown[]) {
     if (!a || typeof a !== "object") throw new ProtocolError("bad_message", "manifest action must be an object");
     const act = a as Record<string, unknown>;
-    const name = str(act.name, 64);
+    // Not truncated: a longer name is invalid (max 64 characters, PROTOCOL.md 3.1).
+    const name = typeof act.name === "string" ? act.name : "";
     if (!ACTION_NAME_RE.test(name)) throw new ProtocolError("bad_message", `invalid action name ${JSON.stringify(act.name)}`);
     if (seen.has(name)) throw new ProtocolError("bad_message", `duplicate action ${name}`);
     seen.add(name);

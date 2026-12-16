@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import random
 import re
 from typing import Any
@@ -39,8 +40,22 @@ CLOSE_TEXT = {
 }
 
 
-def dumps(msg: dict) -> str:
-    return json.dumps(msg, separators=(",", ":"), ensure_ascii=False)
+def _finite(v: Any) -> Any:
+    if isinstance(v, float) and not math.isfinite(v):
+        return None
+    if isinstance(v, dict):
+        return {k: _finite(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_finite(x) for x in v]
+    return v
+
+
+def dumps(msg: Any) -> str:
+    """Compact JSON. NaN and infinities become null: the hub's JSON.parse refuses them."""
+    try:
+        return json.dumps(msg, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    except ValueError:
+        return json.dumps(_finite(msg), separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
 def parse(frame: str | bytes) -> dict:
@@ -142,7 +157,7 @@ def _item_payload(item: dict) -> bytes:
     if t == "text":
         return item["text"].encode("utf-8")
     if t == "json":
-        return json.dumps(item["data"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        return dumps(item["data"]).encode("utf-8")  # NaN -> null, as everywhere
     raise ValueError(f"cannot chunk content type {t!r}")
 
 

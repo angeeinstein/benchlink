@@ -1,0 +1,334 @@
+"""The ESP32 library built for the PC (firmware/host), tested end to end.
+
+1. The device test tool (benchlink-agent conform) checks both examples.
+2. A small hub of its own drives what the tool does not call: setpoints, limits, the ramp with its
+   deferred answer, emergency stop and cancel during the ramp, the protection trip, argument checks,
+   and the safe state when the hub is unreachable.
+
+    cmake -S firmware/host -B build/firmware && cmake --build build/firmware -j
+    python firmware/host/test_host.py          (needs the agent's requirements: websockets)
+"""
+
+import asyncio
+import base64
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "agent"))
+
+from websockets.asyncio.server import serve  # noqa: E402
+
+from benchlink_agent.conform import Conformance  # noqa: E402
+
+BIN = Path(os.environ.get("BENCHLINK_RUN_EXAMPLE", ROOT / "build" / "firmware" / "run_example"))
+KEY = "k" * 43
+
+
+def start_device(example: str, port: int, device_id: str, *extra: str) -> subprocess.Popen:
+    return subprocess.Popen([str(BIN), example, f"ws://127.0.0.1:{port}", device_id, KEY, "--quiet", *extra], stderr=subprocess.PIPE, text=True)
+
+
+def stop_device(proc: subprocess.Popen) -> str:
+    proc.terminate()
+    try:
+        return proc.communicate(timeout=5)[1]
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return proc.communicate()[1]
+
+
+@unittest.skipUnless(BIN.exists(), f"build the host examples first ({BIN} missing)")
+class ConformTest(unittest.IsolatedAsyncioTestCase):
+    async def run_tool(self, example, *extra, **kw):
+        lines = []
+        tool = Conformance(host="127.0.0.1", port=0, quick=True, ping_interval_s=1, telemetry_interval_s=1, action_timeout_s=5, reply_timeout_s=2, wait_s=10, out=lines.append, **kw)
+        task = asyncio.ensure_future(tool.run())
+        await asyncio.wait_for(tool.listening.wait(), 5)
+        proc = start_device(example, tool.port, f"{example.replace('_', '-')}-host", *extra)
+        try:
+            report = await asyncio.wait_for(task, 60)
+        finally:
+            err = stop_device(proc)
+        log = "\n".join(lines) + "\n--- device ---\n" + err
+        self.assertNotIn("Sanitizer", err)  # the sanitizer build in CI: memory errors and leaks
+        return report, log
+
+    def assertClean(self, report, log, passes):
+        st = {}
+        for c in report.checks:
+            st.setdefault(c.status, set()).add(c.name)
+        self.assertFalse(report.failed, log)
+        self.assertNotIn("note", st, log)
+        for name in passes:
+            self.assertIn(name, st.get("pass", set()), log)
+
+    async def test_sensor(self):
+        report, log = await self.run_tool("sensor", max_frame_bytes=16384, chunk_bytes=4096)
+        self.assertClean(report, log, ("connect: manifest", "request: read", "request: get_log", "large answers", "telemetry", "emergency stop", "reconnect", "telemetry: older hub"))
+
+    async def test_power_supply_with_key_in_hello(self):
+        report, log = await self.run_tool("sim_power_supply", "--key-in-hello")
+        self.assertClean(report, log, ("connect: manifest", "request: get_status", "telemetry", "emergency stop", "cancel"))
+        self.assertTrue(any("key in the hello" in c.detail for c in report.checks), log)
+
+
+class Hub:
+    """A minimal hub: welcome, requests, and everything else collected."""
+
+    def __init__(self):
+        self.ws = None
+        self.connected = asyncio.Event()
+        self.welcomes = 0
+        self.msgs: list[dict] = []
+        self.new_msg = asyncio.Event()
+        self.n = 0
+        self.handshake_delay = 0.0
+        self.chunk_bytes = 49152
+
+    async def process_request(self, connection, request):
+        if self.handshake_delay:
+            await asyncio.sleep(self.handshake_delay)  # a slow hub: the device waits in connect()
+        return None
+
+    async def handler(self, ws):
+        hello = json.loads(await ws.recv())
+        assert hello["type"] == "hello", hello
+        self.hello = hello
+        await ws.send(json.dumps({"type": "welcome", "protocol": 1, "device_id": hello["device_id"], "server_time": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                                  "ping_interval_s": 1, "offline_after_s": 60, "max_frame_bytes": 262144, "chunk_bytes": self.chunk_bytes, "features": ["telemetry", "event_levels"], "telemetry_interval_s": 1}))
+        self.ws = ws
+        self.welcomes += 1
+        self.connected.set()
+        try:
+            async for frame in ws:
+                msg = json.loads(frame)
+                if msg["type"] == "ping":
+                    await ws.send('{"type":"pong"}')
+                    continue
+                self.msgs.append(msg)
+                self.new_msg.set()
+        finally:
+            self.connected.clear()
+
+    async def wait_for(self, pred, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while True:
+            for m in self.msgs:
+                if pred(m):
+                    return m
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise AssertionError(f"timed out; got {[m.get('type') + ':' + str(m.get('name') or m.get('id')) for m in self.msgs]}")
+            self.new_msg.clear()
+            try:
+                await asyncio.wait_for(self.new_msg.wait(), left)
+            except asyncio.TimeoutError:
+                pass
+
+    async def send_request(self, action, args=None, timeout_ms=10000):
+        self.n += 1
+        rid = f"h-{self.n}"
+        await self.ws.send(json.dumps({"type": "request", "id": rid, "action": action, "args": args or {}, "timeout_ms": timeout_ms}))
+        return rid
+
+    async def call(self, action, args=None, timeout=5.0):
+        rid = await self.send_request(action, args)
+        return await self.response(rid, timeout)
+
+    async def response(self, rid, timeout=5.0):
+        return await self.wait_for(lambda m: m.get("type") == "response" and m.get("id") == rid, timeout)
+
+    def event(self, name):
+        return next((m for m in self.msgs if m.get("type") == "event" and m.get("name") == name), None)
+
+
+@unittest.skipUnless(BIN.exists(), f"build the host examples first ({BIN} missing)")
+class SensorTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.hub = Hub()
+        self.hub.chunk_bytes = 1024  # the CSV log (about 12 KB) goes out in 12 chunks
+        self.server = await serve(self.hub.handler, "127.0.0.1", 0)
+        self.proc = start_device("sensor", self.server.sockets[0].getsockname()[1], "sensor-host")
+        await asyncio.wait_for(self.hub.connected.wait(), 10)
+
+    async def asyncTearDown(self):
+        log = stop_device(self.proc)
+        self.server.close()
+        await self.server.wait_closed()
+        self.assertNotIn("Sanitizer", log)
+
+    async def test_emergency_stop_is_answered_between_the_chunks_of_a_large_answer(self):
+        h = self.hub
+        ws = h.ws
+        # both requests in one write, so they are waiting on the device together
+        for rid, action in (("big", "get_log"), ("stop", "emergency_stop")):
+            ws.protocol.send_text(json.dumps({"type": "request", "id": rid, "action": action, "args": {}, "timeout_ms": 10000}).encode())
+        ws.transport.write(b"".join(ws.protocol.data_to_send()))
+        head = await h.wait_for(lambda m: m.get("type") == "response" and m.get("id") == "big")
+        n = head["chunks"]
+        await h.wait_for(lambda m: m.get("type") == "chunk" and m.get("id") == "big" and m.get("seq") == n - 1)
+        order = [(m["type"], m.get("id"), m.get("seq")) for m in h.msgs if m.get("id") in ("big", "stop")]
+        stop_at = order.index(("response", "stop", None))
+        last_at = order.index(("chunk", "big", n - 1))
+        self.assertLess(stop_at, last_at, order)  # not after the whole transfer
+        data = b"".join(base64.b64decode(m["data_b64"]) for m in h.msgs if m.get("type") == "chunk" and m.get("id") == "big")
+        self.assertTrue(data.startswith(b"time_s,temperature_c,humidity_pct\n"))
+        self.assertEqual(data.count(b"\n"), 601)
+
+
+@unittest.skipUnless(BIN.exists(), f"build the host examples first ({BIN} missing)")
+class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.hub = Hub()
+        self.server = await serve(self.hub.handler, "127.0.0.1", 0, process_request=self.hub.process_request)
+        self.port = self.server.sockets[0].getsockname()[1]
+        self.proc = start_device("sim_power_supply", self.port, "psu-host")
+        await asyncio.wait_for(self.hub.connected.wait(), 10)
+
+    async def asyncTearDown(self):
+        log = stop_device(self.proc)
+        self.server.close()
+        await self.server.wait_closed()
+        self.assertNotIn("Sanitizer", log)  # the sanitizer build in CI: memory errors and leaks
+
+    def data(self, r):
+        self.assertTrue(r["ok"], r)
+        return next(i["data"] for i in r["content"] if i["type"] == "json")
+
+    async def test_setpoints_limits_and_telemetry(self):
+        h = self.hub
+        st = self.data(await h.call("set_output", {"voltage_v": 5, "current_a": 2, "enabled": True}))
+        out = st["outputs"][0]
+        self.assertTrue(out["enabled"])
+        self.assertAlmostEqual(out["v_meas"], 5)
+        self.assertAlmostEqual(out["i_meas"], 0.5)  # 5 V into 10 ohm
+        r = await h.call("set_output", {"voltage_v": 30})
+        self.assertFalse(r["ok"])
+        self.assertIn("hard limit", r["error"])
+        ev = await h.wait_for(lambda m: m.get("type") == "event" and m.get("name") == "setpoint_refused")
+        self.assertEqual(ev["level"], "warning")
+        lim = self.data(await h.call("set_limits", {"v_max": 3}))
+        self.assertEqual(lim["setpoints_lowered"], {"v_set": 3})
+        self.assertEqual((await h.wait_for(lambda m: m.get("name") == "limits_changed"))["level"], "warning")
+        tel = await h.wait_for(lambda m: m.get("type") == "telemetry" and any(s["values"].get("out1.on") == 1 for s in m["samples"]), 4)
+        s = tel["samples"][-1]
+        self.assertGreater(s["t"], time.time() - 60)  # the device took its clock from welcome
+        self.assertEqual(set(s["values"]), {"out1.v", "out1.i", "out1.p", "out1.on"})
+
+    async def test_argument_checks(self):
+        h = self.hub
+        for args, part in (({"voltage_v": "5"}, "must be number"), ({"voltage_v": 99}, "<= 60"), ({"volts": 1}, "unknown argument"), ({"enabled": 1}, "must be boolean")):
+            r = await h.call("set_output", args)
+            self.assertFalse(r["ok"], args)
+            self.assertIn(part, r["error"])
+        r = await h.call("ramp_voltage", {"target_v": 1})
+        self.assertIn("missing required argument 'seconds'", r["error"])
+        r = await h.call("calibrate")
+        self.assertFalse(r["ok"])
+
+    async def test_ramp_answers_later(self):
+        h = self.hub
+        t0 = time.monotonic()
+        r = await h.call("ramp_voltage", {"target_v": 4, "seconds": 0.6})
+        self.assertGreater(time.monotonic() - t0, 0.5)
+        self.assertEqual(self.data(r)["v_set"], 4)
+
+    async def test_emergency_stop_ends_a_running_ramp(self):
+        h = self.hub
+        await h.call("set_output", {"enabled": True})
+        ramp = await h.send_request("ramp_voltage", {"target_v": 10, "seconds": 20})
+        await asyncio.sleep(0.3)
+        t0 = time.monotonic()
+        stop = await h.response(await h.send_request("emergency_stop"))
+        self.assertLess(time.monotonic() - t0, 1)
+        self.assertTrue(stop["ok"])
+        self.assertIn("running action was stopped", stop["content"][0]["text"])
+        r = await h.response(ramp)
+        self.assertFalse(r["ok"])
+        self.assertIn("emergency_stop", r["error"])
+        st = self.data(await h.call("get_status"))
+        self.assertFalse(st["outputs"][0]["enabled"])
+        self.assertLess(st["outputs"][0]["v_set"], 10)
+
+    async def test_cancel_stops_the_ramp_without_an_answer(self):
+        h = self.hub
+        ramp = await h.send_request("ramp_voltage", {"target_v": 10, "seconds": 20})
+        await asyncio.sleep(0.3)
+        await h.ws.send(json.dumps({"type": "cancel", "id": ramp, "reason": "timeout"}))
+        st = self.data(await h.call("get_status"))
+        v = st["outputs"][0]["v_set"]
+        await asyncio.sleep(0.5)
+        self.assertEqual(self.data(await h.call("get_status"))["outputs"][0]["v_set"], v)  # stopped where it was
+        self.assertFalse(any(m.get("id") == ramp for m in h.msgs))
+
+    async def test_a_trip_or_a_new_setpoint_answers_the_running_ramp(self):
+        h = self.hub
+        await h.call("set_load", {"ohms": 0.1})
+        await h.call("set_output", {"voltage_v": 0, "enabled": True})  # 0 V: no short yet
+        ramp = await h.send_request("ramp_voltage", {"target_v": 5, "seconds": 10})
+        r = await h.response(ramp, 3)  # trips as soon as the voltage rises
+        self.assertFalse(r["ok"])
+        self.assertIn("protection tripped", r["error"])
+        await h.call("reset_protection")
+        await h.call("set_load", {"ohms": 10})
+        ramp = await h.send_request("ramp_voltage", {"target_v": 5, "seconds": 10})
+        await asyncio.sleep(0.2)
+        self.assertTrue((await h.call("set_output", {"voltage_v": 1}))["ok"])
+        r = await h.response(ramp, 3)
+        self.assertFalse(r["ok"])
+        self.assertIn("replaced", r["error"])
+
+    async def test_short_circuit_trips_until_a_person_resets(self):
+        h = self.hub
+        await h.call("set_output", {"voltage_v": 5, "enabled": True})
+        await h.call("set_load", {"ohms": 0.1})
+        ev = await h.wait_for(lambda m: m.get("name") == "protection_tripped")
+        self.assertEqual(ev["level"], "alarm")
+        r = await h.call("set_output", {"enabled": True})
+        self.assertIn("reset_protection", r["error"])
+        self.assertEqual(self.data(await h.call("reset_protection"))["reset"], "SCP")
+
+    async def test_unknown_messages(self):
+        h = self.hub
+        await h.ws.send('{"type":"something_new"}')
+        err = await h.wait_for(lambda m: m.get("type") == "error")
+        self.assertEqual(err["code"], "unknown_type")
+        await h.ws.send("not json")
+        await h.wait_for(lambda m: m.get("type") == "error" and m.get("code") == "bad_message")
+
+    async def test_safe_state_even_if_the_reconnect_itself_takes_longer(self):
+        h = self.hub
+        await h.call("set_output", {"voltage_v": 5, "enabled": True})
+        h.handshake_delay = 6.5  # the reconnect blocks in the handshake past the 5 s deadline, then succeeds
+        h.msgs.clear()
+        await h.ws.close(1001, "going away")
+        ev = await h.wait_for(lambda m: m.get("name") == "safe_state_entered", 20)
+        self.assertGreaterEqual(ev["data"]["offline_s"], 5)
+        h.handshake_delay = 0
+        self.assertFalse(self.data(await h.call("get_status"))["outputs"][0]["enabled"])
+
+    async def test_safe_state_when_the_hub_is_unreachable(self):
+        h = self.hub
+        await h.call("set_output", {"voltage_v": 5, "enabled": True})
+        # take the hub away for longer than the 5 s of onConnectionLost
+        self.server.close()
+        await h.ws.close(1001, "going away")
+        await self.server.wait_closed()
+        await asyncio.sleep(6.5)
+        h.msgs.clear()
+        self.server = await serve(h.handler, "127.0.0.1", self.port, process_request=h.process_request)
+        await asyncio.wait_for(h.connected.wait(), 20)
+        ev = await h.wait_for(lambda m: m.get("name") == "safe_state_entered")
+        self.assertEqual(ev["level"], "warning")
+        self.assertGreaterEqual(ev["data"]["offline_s"], 5)
+        self.assertFalse(self.data(await h.call("get_status"))["outputs"][0]["enabled"])
+
+
+if __name__ == "__main__":
+    unittest.main()

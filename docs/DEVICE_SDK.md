@@ -26,7 +26,7 @@ this document describes the tools around it.
 |---|---|---|
 | Instrument on the LAN, USB or serial, without its own Android (most bench instruments) | **Bridge agent** on a PC, LXC container or Raspberry Pi: `agent/` (Python), with a window or headless | done |
 | Instrument that runs Android itself (e.g. Rigol MHO900 and other newer Rigol series) | **Android agent**: an APK installed over ADB, talks SCPI to the instrument on `127.0.0.1` (`ANDROID_AGENT.md`) | planned |
-| Self-built device: ESP32 or another microcontroller | **Firmware library**: the device connects to the hub itself, no agent (below) | planned |
+| Self-built device: ESP32 or another microcontroller | **Firmware library**: the device connects to the hub itself, no agent (below, `firmware/`) | core done, modules planned |
 
 All three speak protocol v1 and look the same to the hub.
 
@@ -52,11 +52,14 @@ your code only describes what the device can do.
 
 - Arduino core for ESP32 (3.x, based on ESP-IDF 5), usable from PlatformIO and the Arduino IDE.
   ESP32, ESP32-S3 and ESP32-C3 are the targets that CI builds for.
-- Dependencies: ArduinoJson 7, and a WebSocket client with TLS and custom headers. The candidate is
-  arduinoWebSockets (links2004); ESP-IDF's `esp_websocket_client` is the alternative. It sits
-  behind a transport interface, so it can be replaced without touching the rest.
-- TLS against the hub with a CA bundle; the hub certificate is not pinned, so a certificate
-  renewal does not break devices.
+- Dependencies: ArduinoJson 7 only. The WebSocket client (RFC 6455: handshake, text frames,
+  ping/pong, close codes) is part of the library, about 300 lines on top of a byte stream. That
+  gives the library the hub's close codes (4401, 4409, ...), frames sent in parts without a buffer
+  for chunked answers, and the same code on the ESP32 and in the PC tests. On the ESP32 the stream
+  is a `WiFiClientSecure`.
+- TLS against the hub with certificate checks: the core's CA bundle (arduino-esp32 3.3.12 and
+  later), otherwise a built-in set of common root CAs; `rootCA(pem)` for a private CA. The hub
+  certificate is not pinned, so a certificate renewal does not break devices.
 
 ### Layers
 
@@ -67,7 +70,7 @@ modules (optional)       Limits (NVS), Scpi, traits: PowerOutput, Telemetry
 device API               Benchlink: describe, action, telemetry, event, onEmergencyStop, ...
 protocol core            messages, manifest, argument checks, chunking, backoff, timers
                          portable C++, no Arduino or ESP-IDF calls: runs on a PC for tests
-transport                WebSocket + TLS (ESP32)  |  plain WebSocket over POSIX sockets (tests)
+transport                WebSocket over WiFiClientSecure (ESP32)  |  over POSIX sockets (PC, tests)
 ```
 
 The portable core is what makes the library testable without a board: CI builds the examples for
@@ -85,13 +88,13 @@ void setup() {
   bl.describe("thermometer", "ESP32 temperature probe").vendor("diy").model("thermo v1");
 
   bl.action("read_temperature", "Temperature of the probe in °C")
-    .handler([](Args& a, Reply& r) { r.json("celsius", readTemp()); });
+    .handler([](Args& a, Reply& r) { r.json()["celsius"] = readTemp(); });
 
   bl.action("set_heater", "Heater power in percent")
     .mutating()
-    .number("percent", 0, 100, "%").required()
-    .ui("Heater", "slider")
-    .handler([](Args& a, Reply& r) { setHeater(a.number("percent")); r.ok(); });
+    .ui("Heater")
+    .number("percent", 0, 100, "%", "Heater power").required().widget("slider")
+    .handler([](Args& a, Reply& r) { setHeater(a.number("percent")); });
 
   bl.telemetry("temp", "°C", "Temperature").every(1000, [] { return readTemp(); });
 
@@ -104,13 +107,17 @@ void loop() { bl.loop(); }                                 // non-blocking
 ```
 
 - **Actions** are described with small builders (`number`, `integer`, `boolean`, `string`,
-  `choice`, `required`, `access(EXPLICIT)`, `ui(...)`), which produce the JSON schema, access level
-  and UI hints of the manifest. Arguments are checked before your handler runs.
-- **Long actions** (a ramp, a measurement over seconds) keep the `Reply` and finish it later from
-  `loop()`; the library never blocks. `emergency_stop` is handled the moment it arrives, even while
-  a long action runs, and it ends that action.
-- **Events**: `bl.event("limit_refused", data, Level::Warning)`. The library also reports its own:
-  after a reconnect it sends `safe_state_entered` if the safe state was applied while offline.
+  `choice`, then `required`, `widget`, `step` for that argument; `mutating`, `access(Access::Explicit)`,
+  `confirm`, `ui(group, widget)`, `order`, `unit`, `label` for the action), which produce the JSON
+  schema, access level and UI hints of the manifest. Arguments are checked before your handler
+  runs. A handler that returns without an error answers `ok`.
+- **Long actions** (a ramp, a measurement over seconds) call `r.defer()`, keep the `Reply` and
+  finish it later from `loop()`; the library never blocks. `emergency_stop` is handled the moment
+  it arrives, even while a long action runs, and it ends that action; `onCancel` is called when
+  the hub gives up on a request.
+- **Events**: `bl.event("limit_refused", "12 V is above the limit", Level::Warning)`, or with a
+  callback that fills the data. The library also reports its own: after a reconnect it sends
+  `safe_state_entered` if the safe state was applied while offline.
 - **Telemetry**: channels are sampled on your interval, batched and sent at the hub's
   `telemetry_interval_s`, only if the hub announced the feature.
 - **Large answers** (a buffer of samples, an image) are split into chunks automatically.
@@ -138,10 +145,10 @@ for several devices.
 
 | Example | Shows | Needs hardware |
 |---|---|---|
-| `sensor` | read-only actions, telemetry | no (simulated values) |
-| `sim_power_supply` | the `sim_psu` behaviour: PowerOutput and Limits traits, access levels, protection trip with dashboard-only reset, events | no |
-| `scpi_device` | Scpi module, raw `scpi` tool | no |
-| `rd60xx_power_supply` | the Riden RD60xx over Modbus RTU as a real power supply (Modbus part outside the library) | yes, RD60xx + wiring |
+| `sensor` (done) | read-only actions, telemetry, a large answer in chunks | no (simulated values) |
+| `sim_power_supply` (done) | the `sim_psu` behaviour: power_output/limits traits, access levels, protection trip with dashboard-only reset, events, a ramp that answers later, safe state on connection loss | no |
+| `scpi_device` (planned) | Scpi module, raw `scpi` tool | no |
+| `rd60xx_power_supply` (planned) | the Riden RD60xx over Modbus RTU as a real power supply (Modbus part outside the library) | yes, RD60xx + wiring |
 
 ## Python devices (Raspberry Pi and similar)
 
@@ -153,37 +160,78 @@ to add). Everything else (connection, protocol, telemetry, events, the window) c
 
 ## Test tool for devices
 
-`python -m benchlink_agent.conform` acts as a hub on your computer. Point a device at it (hub URL
-`ws://<pc>:8799`, any key) and it runs the checks below and prints a report. It needs no
-account, no Cloudflare and no internet, so it works for anyone building a device.
+A hub on your computer that checks whether a device speaks the protocol correctly. It needs no
+account, no Cloudflare and no internet, so it works for anyone building a device:
 
-Each check reports **pass**, **note** or **fail** with the reason. Only what `PROTOCOL.md` requires
-("must") can fail; what it recommends ("should") gives a note, so a device that follows the
-protocol always passes, even when it does not implement every recommendation.
+```bash
+python -m benchlink_agent.conform              # from agent/, or:
+python benchlink-agent.pyzw conform            # the single-file agent
+```
 
-- **Connect**: `hello` within 10 s, protocol version, manifest valid (the same rules as the hub),
-  `emergency_stop` present, action names and schemas valid.
-- **Keepalive**: answers `ping`, sends pings on the interval from `welcome`.
-- **Requests**: unknown action and invalid arguments answered with `ok: false`; every declared
-  read-only action without required arguments answers; responses carry the request id.
-- **Emergency stop**: answered while another request is still running, within 2 s.
+It prints the address to point the device at (`ws://<this computer>:8799/device/connect`, any
+device key), waits for the device and runs the checks below. Each line of the report is:
+
+| Result | Meaning |
+|---|---|
+| **pass** | the device does what `PROTOCOL.md` asks |
+| **note** | a "should" is not followed, or something the hub quietly ignores (an invalid trait, a missing description, ...) |
+| **fail** | a "must" is broken: the device will not work properly with the hub |
+| **skip** | not tested: the device does not use the feature, or `--skip` |
+
+A device that follows the protocol always passes, even when it does not implement every
+recommendation. The exit code is 1 if a check failed; `--json report.json` also writes the report
+as JSON.
+
+**What the tool calls on the device:** every read-only action (`mutating: false`) that needs no
+arguments, the first read-only action with required arguments once *without* them (it must be
+refused), `*IDN?` if the device offers raw SCPI, and **`emergency_stop`** (safe state, e.g.
+outputs off). It never calls other mutating actions. `--skip emergency_stop,screenshot` leaves
+actions out.
+
+The checks:
+
+- **Connect**: `hello` within 10 s, protocol version, device id, the key (header, or in `hello`
+  with `?device_id=` in the URL), manifest valid by the hub's rules (`emergency_stop` present and
+  `mutating: true`, names, schemas, access levels, traits, telemetry channels).
+- **Keepalive**: answers the hub's `ping`; sends pings on the interval from `welcome`, byte for
+  byte `{"type":"ping"}`.
+- **Unknown message type**: answered with `error` `unknown_type`, connection stays open.
+- **Requests**: an unknown action is answered with `ok: false`; every read-only action without
+  required arguments answers (content items valid, ids echoed); unknown fields in a request are
+  ignored.
 - **Cancel**: the device keeps working after a `cancel` (the next request is answered). A late
   answer to the cancelled request is allowed (`PROTOCOL.md` 3.7) and only gives a note.
-- **Large answers**: chunks are in order, complete and under the frame limit.
-- **Telemetry and events**: no telemetry when the hub does not announce it; batches respect the
-  interval; event levels valid.
-- **Reconnect**: after the tool closes the connection the device comes back with backoff; after
-  close code `4401` it waits longer; `safe_state_entered` reported if the device uses the library.
+- **Emergency stop**: answered within 2 s, also while another request is running (the slowest
+  read-only action is started just before it); the other request is still answered.
+- **Large answers**: chunks in order, complete, of `chunk_bytes`, decodable. The Python agent
+  chunks only frames above `max_frame_bytes`; `--max-frame-bytes 65536 --chunk-bytes 16384`
+  makes screenshots and similar answers chunked.
+- **Telemetry and events**: telemetry accepted by the hub, at most one message per
+  `telemetry_interval_s`, channels declared; event names and levels valid.
+- **Messages**: only JSON text frames, within `max_frame_bytes`.
+- **Reconnect**: after the tool closes the connection (`4408`) the device comes back with
+  backoff; the tool then acts as an older hub without `features`, and the device must not send
+  telemetry. A `safe_state_entered` event is reported if the device sends one (devices built with
+  the library do; for others check the safe state on the device itself). Last, after close code
+  `4401` the device should wait 60 s before it retries; this takes up to 75 s, `--quick` leaves
+  it out.
 
-The same checks run in CI against the Python agent with its simulators, and against the ESP32
-examples built for the PC. To keep the tool and the hub from drifting apart, the manifest and
-message rules are kept as shared test cases (JSON files in `protocol/`) used by the Worker's unit
-tests and the tool alike.
+Options: `--port`, `--device-id` (test only this device; others are refused), `--key` (accept only
+this key), `--timeout` (per action, default 30 s), `--ping-interval` and `--telemetry-interval`
+(sent in `welcome`, defaults 5 s and 2 s), `--chunk-bytes`, `--max-frame-bytes`, `--wait`.
+
+The same tool runs in CI against the Python agent with its simulated scope and power supply, and
+against a deliberately broken device (`agent/tests/test_conform.py`); the ESP32 examples built for
+the PC will follow. The hub's manifest and telemetry rules are kept as shared test cases in
+`protocol/cases/`, checked by the Worker's unit tests and by the tool's rules
+(`agent/benchlink_agent/rules.py`) alike, so the two cannot drift apart.
 
 ## Status and order
 
-1. Test tool, with the shared test cases.
-2. ESP32 library: portable core and POSIX transport, CI against the test tool; then the ESP32
-   transport, examples, and a check on real boards.
+1. Test tool, with the shared test cases: **done**.
+2. ESP32 library: portable core, PC build, CI against the test tool, ESP32 transport, the
+   `sensor` and `sim_power_supply` examples, CI builds for ESP32/-S3/-C3: **done**
+   (`firmware/`). Next: a check on real boards, then the Limits and Scpi modules, trait helpers
+   and provisioning over the serial console.
 3. `rd60xx_power_supply` example, once the RD60xx is on the bench.
 4. Python entry point for own scripts.

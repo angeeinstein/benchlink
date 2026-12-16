@@ -1,0 +1,905 @@
+#include "Device.h"
+
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+
+namespace benchlink {
+
+static const char* kPing = "{\"type\":\"ping\"}";
+static const char* kPong = "{\"type\":\"pong\"}";
+static const uint32_t kWelcomeTimeoutMs = 15000;
+static const uint32_t kConnectTimeoutMs = 15000;
+static const uint32_t kStableMs = 30000;
+static const uint32_t kMaxDelayMs = 60000;
+static const size_t kInlineBlob = 6 * 1024;  // larger images/texts are sent in chunks
+static const size_t kMaxSamples = 120;
+static const size_t kMaxEvents = 16;
+
+static bool due(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }
+
+static const char* accessName(Access a) {
+  switch (a) {
+    case Access::Explicit: return "explicit";
+    case Access::Dashboard: return "dashboard";
+    case Access::None: return "none";
+    default: return "normal";
+  }
+}
+
+static const char* levelName(Level l) {
+  switch (l) {
+    case Level::Warning: return "warning";
+    case Level::Alarm: return "alarm";
+    default: return "info";
+  }
+}
+
+static bool validName(const std::string& n) {
+  if (n.empty() || n.size() > 64 || n[0] < 'a' || n[0] > 'z') return false;
+  for (char c : n)
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+  return true;
+}
+
+static bool validDeviceId(const std::string& n) {
+  if (n.empty() || n.size() > 64) return false;
+  for (size_t i = 0; i < n.size(); i++) {
+    char c = n[i];
+    bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (i > 0 && (c == '_' || c == '-'));
+    if (!ok) return false;
+  }
+  return true;
+}
+
+// -- Reply --------------------------------------------------------------------------------------
+
+Reply& Reply::text(const std::string& t) {
+  if (Slot* s = d_ ? d_->slotOf(*this) : nullptr) {
+    JsonObject item = s->content.as<JsonArray>().add<JsonObject>();
+    item["type"] = "text";
+    item["text"] = t;
+  }
+  return *this;
+}
+
+JsonVariant Reply::jsonValue() {
+  Slot* s = d_ ? d_->slotOf(*this) : nullptr;
+  if (!s) return JsonVariant();
+  JsonObject item = s->content.as<JsonArray>().add<JsonObject>();
+  item["type"] = "json";
+  return item["data"].to<JsonVariant>();
+}
+
+JsonObject Reply::json() { return jsonValue().to<JsonObject>(); }
+
+Reply& Reply::image(const uint8_t* data, size_t len, const char* mime) {
+  if (Slot* s = d_ ? d_->slotOf(*this) : nullptr) s->blob = data, s->blobLen = len, s->blobType = "image", s->blobMime = mime ? mime : "image/png";
+  return *this;
+}
+
+Reply& Reply::largeText(const char* data, size_t len) {
+  if (Slot* s = d_ ? d_->slotOf(*this) : nullptr) s->blob = (const uint8_t*)data, s->blobLen = len, s->blobType = "text", s->blobMime.clear();
+  return *this;
+}
+
+void Reply::send() {
+  if (Slot* s = d_ ? d_->slotOf(*this) : nullptr) d_->finish(*s, true, "");
+}
+
+void Reply::error(const std::string& message) {
+  if (Slot* s = d_ ? d_->slotOf(*this) : nullptr) d_->finish(*s, false, message);
+}
+
+Reply& Reply::defer() {
+  if (Slot* s = d_ ? d_->slotOf(*this) : nullptr) s->deferred = true;
+  return *this;
+}
+
+bool Reply::active() const { return d_ && d_->slotOf(*this); }
+
+std::string Reply::id() const {
+  Slot* s = d_ ? d_->slotOf(*this) : nullptr;
+  return s ? s->id : "";
+}
+
+std::string Reply::action() const {
+  Slot* s = d_ ? d_->slotOf(*this) : nullptr;
+  return s ? s->action : "";
+}
+
+// -- builders -----------------------------------------------------------------------------------
+
+ActionSpec& ActionBuilder::spec() { return d_.actions_[i_]; }
+
+ArgSpec& ActionBuilder::last() {
+  static ArgSpec none;  // modifiers before any argument change nothing
+  return spec().args.empty() ? none : spec().args.back();
+}
+
+ActionBuilder& ActionBuilder::mutating(bool m) { return spec().mutating = m, *this; }
+ActionBuilder& ActionBuilder::access(Access a) { return spec().access = a, *this; }
+ActionBuilder& ActionBuilder::confirm(bool c) { return spec().confirm = c, *this; }
+ActionBuilder& ActionBuilder::ui(const char* group, const char* widget) {
+  spec().uiGroup = group ? group : "";
+  spec().uiWidget = widget ? widget : "";
+  return *this;
+}
+ActionBuilder& ActionBuilder::unit(const char* u) { return spec().uiUnit = u ? u : "", *this; }
+ActionBuilder& ActionBuilder::label(const char* l) { return spec().uiLabel = l ? l : "", *this; }
+ActionBuilder& ActionBuilder::order(double o) { return spec().uiOrder = o, spec().hasOrder = true, *this; }
+
+static ArgSpec makeArg(const char* name, const char* type, const char* description) {
+  ArgSpec a;
+  a.name = name;
+  a.type = type;
+  if (description) a.description = description;
+  return a;
+}
+
+ActionBuilder& ActionBuilder::number(const char* name, const char* description) {
+  spec().args.push_back(makeArg(name, "number", description));
+  return *this;
+}
+
+ActionBuilder& ActionBuilder::number(const char* name, double min, double max, const char* unit, const char* description) {
+  ArgSpec a = makeArg(name, "number", description);
+  a.min = min, a.max = max, a.hasMin = a.hasMax = true;
+  if (unit) a.unit = unit;
+  spec().args.push_back(a);
+  return *this;
+}
+
+ActionBuilder& ActionBuilder::integer(const char* name, long min, long max, const char* unit, const char* description) {
+  ArgSpec a = makeArg(name, "integer", description);
+  a.min = (double)min, a.max = (double)max, a.hasMin = a.hasMax = true;
+  if (unit) a.unit = unit;
+  spec().args.push_back(a);
+  return *this;
+}
+
+ActionBuilder& ActionBuilder::boolean(const char* name, const char* description) {
+  spec().args.push_back(makeArg(name, "boolean", description));
+  return *this;
+}
+
+ActionBuilder& ActionBuilder::string(const char* name, size_t maxLength, const char* description) {
+  ArgSpec a = makeArg(name, "string", description);
+  a.maxLength = maxLength;
+  spec().args.push_back(a);
+  return *this;
+}
+
+ActionBuilder& ActionBuilder::choice(const char* name, std::initializer_list<const char*> values, const char* description) {
+  ArgSpec a = makeArg(name, "string", description);
+  for (const char* v : values) a.choices.push_back(v);
+  spec().args.push_back(a);
+  return *this;
+}
+
+ActionBuilder& ActionBuilder::required() { return last().required = true, *this; }
+ActionBuilder& ActionBuilder::widget(const char* w) { return last().widget = w ? w : "", *this; }
+ActionBuilder& ActionBuilder::step(double s) { return last().step = s, *this; }
+ActionBuilder& ActionBuilder::handler(Handler h) { return spec().handler = std::move(h), *this; }
+ActionBuilder& ActionBuilder::onCancel(CancelHandler h) { return spec().onCancel = std::move(h), *this; }
+
+TelemetryBuilder& TelemetryBuilder::every(uint32_t ms, std::function<double()> read) {
+  ChannelSpec& c = d_.channels_[i_];
+  c.periodMs = ms < 50 ? 50 : ms;
+  c.read = std::move(read);
+  return *this;
+}
+
+// -- configuration ------------------------------------------------------------------------------
+
+Device::Device(Platform& p) : p_(p), ws_(p) {}
+
+Device& Device::hub(const std::string& url) { return urlText_ = url, *this; }
+Device& Device::device(const std::string& id, const std::string& key) { return id_ = id, key_ = key, *this; }
+Device& Device::keyInHello(bool on) { return keyInHello_ = on, *this; }
+Device& Device::describe(const std::string& kind, const std::string& description) { return kind_ = kind, description_ = description, *this; }
+Device& Device::vendor(const std::string& v) { return vendor_ = v, *this; }
+Device& Device::model(const std::string& m) { return model_ = m, *this; }
+Device& Device::version(const std::string& v) { return version_ = v, *this; }
+Device& Device::trait(const std::string& t) { return traits_.push_back(t), *this; }
+Device& Device::onEmergencyStop(std::function<void()> fn) { return estop_ = std::move(fn), *this; }
+Device& Device::onConnectionLost(uint32_t ms, std::function<void()> fn) { return lostMs_ = ms, lost_ = std::move(fn), *this; }
+Device& Device::onLog(std::function<void(LogLevel, const char*)> fn) { return log_ = std::move(fn), *this; }
+
+ActionBuilder Device::action(const char* name, const char* description) {
+  ActionSpec a;
+  a.name = name;
+  a.description = description ? description : "";
+  actions_.push_back(std::move(a));
+  return ActionBuilder(*this, actions_.size() - 1);
+}
+
+TelemetryBuilder Device::telemetry(const char* name, const char* unit, const char* label) {
+  ChannelSpec c;
+  c.name = name;
+  if (unit) c.unit = unit;
+  if (label) c.label = label;
+  channels_.push_back(std::move(c));
+  return TelemetryBuilder(*this, channels_.size() - 1);
+}
+
+void Device::logf(LogLevel l, const char* fmt, ...) {
+  char buf[224];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  if (log_) log_(l, buf);
+  else p_.log(l, buf);
+}
+
+bool Device::begin() {
+  std::string err;
+  bool ok = true;
+  auto bad = [&](const char* what) {
+    logf(LogLevel::Error, "benchlink: %s", what);
+    ok = false;
+  };
+  if (!parseHubUrl(urlText_, url_, err)) bad(err.c_str());
+  if (!validDeviceId(id_)) bad("device id must be 1-64 characters a-z, 0-9, _ and - (as in the dashboard)");
+  if (key_.empty()) bad("device key is missing");
+  if (!estop_) bad("onEmergencyStop(...) is required: it brings the device into its safe state");
+  for (size_t i = 0; i < actions_.size(); i++) {
+    const ActionSpec& a = actions_[i];
+    if (a.name == "emergency_stop" && a.handler) {
+      bad("emergency_stop is built in: use onEmergencyStop(...)");
+      continue;
+    }
+    if (a.name == "emergency_stop") continue;  // added by an earlier begin()
+    if (!validName(a.name) || a.name == "scpi") logf(LogLevel::Error, "benchlink: invalid action name '%s' (a-z, 0-9, _; not scpi)", a.name.c_str()), ok = false;
+    if (!a.handler) logf(LogLevel::Error, "benchlink: action '%s' has no handler", a.name.c_str()), ok = false;
+    for (size_t j = 0; j < i; j++)
+      if (actions_[j].name == a.name) logf(LogLevel::Error, "benchlink: action '%s' is defined twice", a.name.c_str()), ok = false;
+  }
+  for (const ChannelSpec& c : channels_)
+    if (!c.read) logf(LogLevel::Error, "benchlink: telemetry channel '%s' needs every(ms, read)", c.name.c_str()), ok = false;
+  if (!ok) return false;
+  bool hasStop = false;
+  for (const ActionSpec& a : actions_) hasStop |= a.name == "emergency_stop";
+  if (!hasStop) {
+    ActionSpec stop;
+    stop.name = "emergency_stop";
+    stop.description = "Bring the device into its safe state at once (outputs off). Always allowed.";
+    stop.mutating = true;
+    actions_.push_back(std::move(stop));
+  }
+  size_t manifestBytes = manifestJson().size();
+  if (manifestBytes > 64 * 1024) {
+    logf(LogLevel::Error, "benchlink: the manifest is %u bytes; the hub accepts at most 65536 (shorten descriptions)", (unsigned)manifestBytes);
+    return false;
+  }
+  if (keyInHello_) url_.path += (url_.path.find('?') == std::string::npos ? "?device_id=" : "&device_id=") + id_;
+  uint32_t now = p_.millis();
+  state_ = State::Waiting;
+  nextTryAt_ = now;
+  offlineSince_ = now;
+  attempt_ = 0;
+  lastProblem_ = "connecting";
+  return true;
+}
+
+void Device::end() {
+  if (ws_.isOpen()) ws_.close(1000, "device stopped");
+  dropAllSlots("device stopped");
+  state_ = State::Stopped;
+}
+
+// -- manifest -----------------------------------------------------------------------------------
+
+static void buildArg(JsonObject props, const ArgSpec& a) {
+  JsonObject p = props[a.name].to<JsonObject>();
+  p["type"] = a.type;
+  if (!a.description.empty()) p["description"] = a.description;
+  if (a.hasMin) p["minimum"] = a.min;
+  if (a.hasMax) p["maximum"] = a.max;
+  if (a.maxLength) p["maxLength"] = a.maxLength;
+  if (!a.choices.empty()) {
+    JsonArray e = p["enum"].to<JsonArray>();
+    for (const std::string& c : a.choices) e.add(c);
+  }
+  if (!a.widget.empty() || !a.unit.empty() || a.step > 0) {
+    JsonObject ui = p["ui"].to<JsonObject>();
+    if (!a.widget.empty()) ui["widget"] = a.widget;
+    if (!a.unit.empty()) ui["unit"] = a.unit;
+    if (a.step > 0) ui["step"] = a.step;
+  }
+}
+
+static void buildManifest(JsonObject m, const std::string& vendor, const std::string& model, const std::string& kind, const std::string& description,
+                          const std::vector<std::string>& traits, const std::vector<ChannelSpec>& channels, const std::vector<ActionSpec>& actions) {
+  m["vendor"] = vendor;
+  m["model"] = model;
+  m["kind"] = kind;
+  m["description"] = description;
+  m["supports_scpi"] = false;
+  if (!traits.empty()) {
+    JsonArray t = m["traits"].to<JsonArray>();
+    for (const std::string& s : traits) t.add(s);
+  }
+  if (!channels.empty()) {
+    JsonArray t = m["telemetry"].to<JsonArray>();
+    for (const ChannelSpec& c : channels) {
+      JsonObject o = t.add<JsonObject>();
+      o["name"] = c.name;
+      if (!c.unit.empty()) o["unit"] = c.unit;
+      if (!c.label.empty()) o["label"] = c.label;
+    }
+  }
+  JsonArray acts = m["actions"].to<JsonArray>();
+  for (const ActionSpec& a : actions) {
+    JsonObject o = acts.add<JsonObject>();
+    o["name"] = a.name;
+    o["description"] = a.description;
+    JsonObject schema = o["input_schema"].to<JsonObject>();
+    schema["type"] = "object";
+    JsonObject props = schema["properties"].to<JsonObject>();
+    bool anyRequired = false;
+    for (const ArgSpec& arg : a.args) buildArg(props, arg), anyRequired |= arg.required;
+    if (anyRequired) {
+      JsonArray req = schema["required"].to<JsonArray>();
+      for (const ArgSpec& arg : a.args)
+        if (arg.required) req.add(arg.name);
+    }
+    schema["additionalProperties"] = false;
+    o["mutating"] = a.mutating;
+    if (a.access != Access::Normal) o["access"] = accessName(a.access);
+    if (a.confirm) o["confirm"] = true;
+    if (!a.uiGroup.empty() || !a.uiWidget.empty() || !a.uiUnit.empty() || !a.uiLabel.empty() || a.hasOrder) {
+      JsonObject ui = o["ui"].to<JsonObject>();
+      if (!a.uiGroup.empty()) ui["group"] = a.uiGroup;
+      if (!a.uiWidget.empty()) ui["widget"] = a.uiWidget;
+      if (!a.uiUnit.empty()) ui["unit"] = a.uiUnit;
+      if (!a.uiLabel.empty()) ui["label"] = a.uiLabel;
+      if (a.hasOrder) ui["order"] = a.uiOrder;
+    }
+  }
+}
+
+std::string Device::manifestJson() const {
+  JsonDocument doc;
+  buildManifest(doc.to<JsonObject>(), vendor_, model_, kind_, description_, traits_, channels_, actions_);
+  std::string out;
+  serializeJson(doc, out);
+  return out;
+}
+
+// -- connection ---------------------------------------------------------------------------------
+
+void Device::connect() {
+  state_ = State::AwaitWelcome;
+  std::string headers = "User-Agent: " + version_ + "\r\n";
+  if (!keyInHello_) headers += "Authorization: Bearer " + key_ + "\r\n";
+  logf(LogLevel::Info, "benchlink: connecting to %s:%u", url_.host.c_str(), (unsigned)url_.port);
+  if (!ws_.open(url_, headers, kConnectTimeoutMs)) {
+    int st = ws_.httpStatus();
+    scheduleRetry(st == 401 || st == 403 ? 4401 : 0, ws_.error());
+    return;
+  }
+  JsonDocument hello;
+  hello["type"] = "hello";
+  hello["protocol"] = 1;
+  hello["device_id"] = id_;
+  hello["agent_version"] = version_;
+  if (keyInHello_) hello["key"] = key_;
+  buildManifest(hello["manifest"].to<JsonObject>(), vendor_, model_, kind_, description_, traits_, channels_, actions_);
+  uint32_t now = p_.millis();
+  openedAt_ = lastRx_ = now;
+  if (!sendJson(hello)) {
+    ws_.close(1000, "");
+    scheduleRetry(0, "could not send hello");
+  }
+}
+
+void Device::scheduleRetry(uint16_t code, const std::string& why) {
+  uint32_t now = p_.millis();
+  bool wasOnline = state_ == State::Online;
+  if (wasOnline) {
+    offlineSince_ = now;
+    if (since(now, welcomedAt_) >= kStableMs) attempt_ = 0;
+  }
+  state_ = State::Waiting;  // before the cancel callbacks: an answer from them is not sent
+  if (ws_.isOpen()) ws_.close(1000, "");
+  dropAllSlots("connection lost");
+  uint32_t delay;
+  if (code == 4401 || code == 4403 || code == 4409) {
+    delay = kMaxDelayMs;
+  } else {
+    uint32_t base = attempt_ >= 6 ? kMaxDelayMs : (1000u << attempt_);
+    if (base > kMaxDelayMs) base = kMaxDelayMs;
+    delay = base / 2 + (uint32_t)((uint64_t)(base / 2) * (p_.random32() % 1001) / 1000);
+  }
+  attempt_++;
+  state_ = State::Waiting;
+  nextTryAt_ = now + delay;
+  retryDelay_ = delay;
+  lastProblem_ = why;
+  logf(LogLevel::Warning, "benchlink: offline (%s); retry in %.1f s", why.c_str(), delay / 1000.0);
+}
+
+void Device::onWsClosed(uint16_t code, const std::string& reason) {
+  char why[96];
+  if (code == 1006) snprintf(why, sizeof why, "connection lost");
+  else snprintf(why, sizeof why, "closed by the hub: %u %s", (unsigned)code, reason.c_str());
+  scheduleRetry(code, why);
+}
+
+void Device::checkSafeState() {
+  if (state_ == State::Online || !lost_ || safeApplied_ || since(p_.millis(), offlineSince_) < lostMs_) return;
+  safeApplied_ = true;
+  safeReported_ = false;
+  logf(LogLevel::Warning, "benchlink: hub unreachable for %u ms: safe state", (unsigned)lostMs_);
+  lost_();
+}
+
+void Device::loop() {
+  uint32_t now = p_.millis();
+  if (state_ == State::Stopped) return;
+  checkSafeState();
+  if (state_ == State::Waiting && due(now, nextTryAt_)) {
+    connect();  // may block for seconds (TLS): the deadline may have passed meanwhile
+    checkSafeState();
+  }
+  if (state_ == State::AwaitWelcome || state_ == State::Online) {
+    ws_.poll(*this);
+    // a failed send closes the socket without a close frame: notice it here
+    if ((state_ == State::AwaitWelcome || state_ == State::Online) && !ws_.isOpen()) scheduleRetry(1006, "connection lost while sending");
+  }
+  now = p_.millis();
+  if (state_ == State::AwaitWelcome && since(now, openedAt_) > kWelcomeTimeoutMs) {
+    ws_.close(1000, "no welcome");
+    scheduleRetry(0, "no welcome from the hub");
+  }
+  if (state_ == State::Online) {
+    if (since(now, lastRx_) > offlineAfterMs_) {
+      ws_.close(1000, "no traffic");
+      scheduleRetry(0, "no traffic from the hub");
+    } else {
+      if (since(now, lastPing_) >= pingIntervalMs_) {
+        lastPing_ = now;
+        ws_.sendText(kPing, strlen(kPing));
+      }
+      sampleTelemetry(now);
+      flushTelemetry(now, false);
+      if (!events_.empty()) flushEvents();
+    }
+  }
+  checkSafeState();
+}
+
+std::string Device::status() const {
+  switch (state_) {
+    case State::Stopped: return "stopped";
+    case State::AwaitWelcome: return "connecting";
+    case State::Online: return "online";
+    default: {
+      int32_t left = (int32_t)(nextTryAt_ - p_.millis());
+      char buf[160];
+      snprintf(buf, sizeof buf, "offline: %s; retry in %d s", lastProblem_.c_str(), left > 0 ? (int)((left + 999) / 1000) : 0);
+      return buf;
+    }
+  }
+}
+
+double Device::unixTime() const {
+  if (serverTime_ <= 0) return 0;
+  return serverTime_ + since(p_.millis(), welcomedAt_) / 1000.0;
+}
+
+// -- messages -----------------------------------------------------------------------------------
+
+bool Device::sendJson(const JsonDocument& doc) {
+  std::string out;
+  serializeJson(doc, out);
+  return ws_.sendText(out);
+}
+
+void Device::sendError(const char* code, const std::string& message) {
+  JsonDocument e;
+  e["type"] = "error";
+  e["code"] = code;
+  e["message"] = message;
+  sendJson(e);
+}
+
+void Device::onWsText(const char* data, size_t len) {
+  lastRx_ = p_.millis();
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, data, len);
+  if (err || !doc.is<JsonObject>() || !doc["type"].is<const char*>()) {
+    if (state_ == State::Online) sendError("bad_message", err ? std::string("invalid JSON: ") + err.c_str() : "message must be an object with a string 'type'");
+    return;
+  }
+  JsonObjectConst msg = doc.as<JsonObjectConst>();
+  const char* type = msg["type"];
+  if (state_ == State::AwaitWelcome) {
+    if (!strcmp(type, "welcome")) handleWelcome(msg);
+    else if (!strcmp(type, "error")) logf(LogLevel::Error, "benchlink: hub refused hello: %s: %s", msg["code"] | "", msg["message"] | "");
+    return;
+  }
+  if (!strcmp(type, "request")) handleRequest(msg);
+  else if (!strcmp(type, "cancel")) handleCancel(msg);
+  else if (!strcmp(type, "ping")) ws_.sendText(kPong, strlen(kPong));
+  else if (!strcmp(type, "pong") || !strcmp(type, "welcome")) return;
+  else if (!strcmp(type, "error")) logf(LogLevel::Warning, "benchlink: hub error %s: %s", msg["code"] | "", msg["message"] | "");
+  else sendError("unknown_type", std::string("unknown message type '") + type + "'");
+}
+
+static uint32_t secondsToMs(JsonVariantConst v, uint32_t def, uint32_t minMs) {
+  if (!v.is<double>()) return def;
+  double ms = v.as<double>() * 1000.0;
+  if (!(ms >= minMs)) return minMs;
+  return ms > 3600000.0 ? 3600000u : (uint32_t)ms;
+}
+
+void Device::handleWelcome(JsonObjectConst w) {
+  checkSafeState();  // an outage longer than the deadline gets the safe state, even if it ends now
+  uint32_t now = p_.millis();
+  pingIntervalMs_ = secondsToMs(w["ping_interval_s"], 20000, 100);
+  offlineAfterMs_ = secondsToMs(w["offline_after_s"], 60000, 1000);
+  chunkBytes_ = w["chunk_bytes"].is<uint32_t>() && w["chunk_bytes"].as<uint32_t>() >= 1024 ? w["chunk_bytes"].as<uint32_t>() : 49152;
+  maxFrameBytes_ = w["max_frame_bytes"].is<uint32_t>() && w["max_frame_bytes"].as<uint32_t>() >= 4096 ? w["max_frame_bytes"].as<uint32_t>() : 262144;
+  telemetryOn_ = false;
+  for (JsonVariantConst f : w["features"].as<JsonArrayConst>())
+    if (f.is<const char*>() && !strcmp(f.as<const char*>(), "telemetry")) telemetryOn_ = true;
+  telemetryIntervalMs_ = secondsToMs(w["telemetry_interval_s"], 5000, 500);
+  double t;
+  serverTime_ = parseIsoTime(w["server_time"] | "", t) ? t : 0;
+  welcomedAt_ = lastPing_ = lastTelemetrySend_ = now;
+  state_ = State::Online;
+  samples_.clear();
+  samples_.to<JsonArray>();
+  sampleCount_ = 0;
+  for (ChannelSpec& c : channels_) c.nextDue = now;
+  logf(LogLevel::Info, "benchlink: online as '%s'", id_.c_str());
+  if (safeApplied_ && everOnline_ && !safeReported_) {
+    uint32_t offline = since(now, offlineSince_);
+    event("safe_state_entered", Level::Warning, [offline](JsonObject d) {
+      d["message"] = "the hub was unreachable, so the device went into its safe state";
+      d["offline_s"] = offline / 1000;
+    });
+  }
+  safeApplied_ = false;
+  safeReported_ = true;
+  everOnline_ = true;
+  flushEvents();
+}
+
+static bool sameChoice(const std::string& a, const char* b) { return equalsIgnoreCase(a, b); }
+
+bool Device::validateArgs(const ActionSpec& a, JsonObjectConst args, std::string& err) const {
+  for (JsonPairConst kv : args) {
+    bool known = false;
+    for (const ArgSpec& s : a.args) known |= s.name == kv.key().c_str();
+    if (!known) return err = std::string("unknown argument '") + kv.key().c_str() + "'", false;
+  }
+  for (const ArgSpec& s : a.args) {
+    JsonVariantConst v = args[s.name];
+    if (v.isNull()) {
+      if (s.required) return err = "missing required argument '" + s.name + "'", false;
+      continue;
+    }
+    if (s.type == "number" || s.type == "integer") {
+      if (!v.is<double>() || v.is<bool>()) return err = "argument '" + s.name + "' must be " + s.type, false;
+      double x = v.as<double>();
+      if (!std::isfinite(x)) return err = "argument '" + s.name + "' must be a finite number", false;
+      if (s.type == "integer" && std::floor(x) != x) return err = "argument '" + s.name + "' must be an integer", false;
+      char buf[48];
+      if (s.hasMin && x < s.min) return snprintf(buf, sizeof buf, "%g", s.min), err = "argument '" + s.name + "' must be >= " + buf, false;
+      if (s.hasMax && x > s.max) return snprintf(buf, sizeof buf, "%g", s.max), err = "argument '" + s.name + "' must be <= " + buf, false;
+    } else if (s.type == "boolean") {
+      if (!v.is<bool>()) return err = "argument '" + s.name + "' must be boolean", false;
+    } else if (s.type == "string") {
+      if (!v.is<const char*>()) return err = "argument '" + s.name + "' must be string", false;
+      const char* str = v.as<const char*>();
+      if (s.maxLength && utf16Length(str) > s.maxLength) return err = "argument '" + s.name + "' is too long", false;
+      if (!s.choices.empty()) {
+        bool ok = false;
+        for (const std::string& c : s.choices) ok |= sameChoice(c, str);
+        if (!ok) return err = "argument '" + s.name + "' must be one of the listed values", false;
+      }
+    }
+  }
+  return true;
+}
+
+int Device::allocSlot(const std::string& id, const std::string& action) {
+  for (int i = 0; i < kSlots; i++) {
+    Slot& s = slots_[i];
+    if (s.used) continue;
+    s.used = true;
+    s.deferred = false;
+    s.sending = false;
+    s.gen = ++gen_;
+    s.id = id;
+    s.action = action;
+    s.content.clear();
+    s.content.to<JsonArray>();
+    s.blob = nullptr;
+    s.blobLen = 0;
+    return i;
+  }
+  return -1;
+}
+
+Slot* Device::slotOf(const Reply& r) {
+  if (r.d_ != this || r.slot_ < 0 || r.slot_ >= kSlots) return nullptr;
+  Slot& s = slots_[r.slot_];
+  return s.used && !s.sending && s.gen == r.gen_ ? &s : nullptr;
+}
+
+void Device::freeSlot(Slot& s) {
+  s.used = false;
+  s.sending = false;
+  s.content.clear();
+  s.blob = nullptr;
+  s.blobLen = 0;
+}
+
+static void respondError(WebSocket& ws, const std::string& id, const std::string& message) {
+  JsonDocument r;
+  r["type"] = "response";
+  r["id"] = id;
+  r["ok"] = false;
+  r["error"] = message;
+  r["content"].to<JsonArray>();
+  std::string out;
+  serializeJson(r, out);
+  ws.sendText(out);
+}
+
+void Device::handleRequest(JsonObjectConst msg) {
+  const char* id = msg["id"];
+  const char* name = msg["action"];
+  if (!id || !name || strlen(id) > 64) {
+    sendError("bad_message", "request needs a string id (max 64) and action");
+    return;
+  }
+  ActionSpec* spec = nullptr;
+  for (ActionSpec& a : actions_)
+    if (a.name == name) spec = &a;
+  if (inTransfer_ && !(spec && spec->name == "emergency_stop")) {
+    // the hub sends one request at a time; only emergency_stop comes in between
+    respondError(ws_, id, "busy sending a large answer; try again");
+    return;
+  }
+  if (!spec) {
+    respondError(ws_, id, std::string("unknown action '") + name + "'");
+    return;
+  }
+  JsonVariantConst rawArgs = msg["args"];
+  if (!rawArgs.isNull() && !rawArgs.is<JsonObjectConst>()) {
+    respondError(ws_, id, "args must be an object");
+    return;
+  }
+  JsonObjectConst args = rawArgs.as<JsonObjectConst>();
+  std::string err;
+  if (!validateArgs(*spec, args, err)) {
+    respondError(ws_, id, err);
+    return;
+  }
+  int slot = allocSlot(id, name);
+  if (slot < 0) {
+    respondError(ws_, id, "busy: too many requests are open");
+    return;
+  }
+  uint32_t gen = slots_[slot].gen;
+  Reply r(this, slot, gen);
+  Args a(args);
+  if (spec->name == "emergency_stop") runEmergencyStop(r);
+  else spec->handler(a, r);
+  Slot& s = slots_[slot];
+  if (s.used && s.gen == gen && !s.deferred) finish(s, true, "");
+}
+
+void Device::runEmergencyStop(Reply& r) {
+  estop_();
+  int ended = 0;
+  for (int i = 0; i < kSlots; i++) {
+    Slot& s = slots_[i];
+    if (!s.used || s.sending || i == r.slot_) continue;  // a reply being sent is already answered
+    Reply other(this, i, s.gen);
+    for (ActionSpec& a : actions_)
+      if (a.name == s.action && a.onCancel) a.onCancel(other);
+    if (s.used && s.gen == other.gen_) finish(s, false, "stopped by emergency_stop"), ended++;
+  }
+  logf(LogLevel::Warning, "benchlink: emergency stop");
+  r.text(ended ? "safe state applied; the running action was stopped" : "safe state applied");
+}
+
+void Device::handleCancel(JsonObjectConst msg) {
+  const char* id = msg["id"];
+  if (!id) return;
+  for (int i = 0; i < kSlots; i++) {
+    Slot& s = slots_[i];
+    if (!s.used || s.id != id) continue;
+    Reply r(this, i, s.gen);
+    for (ActionSpec& a : actions_)
+      if (a.name == s.action && a.onCancel) a.onCancel(r);
+    if (s.used && s.gen == r.gen_) freeSlot(s);  // no answer: the hub has given up on it
+    logf(LogLevel::Info, "benchlink: request %s cancelled by the hub", id);
+  }
+}
+
+void Device::dropAllSlots(const char* why) {
+  for (int i = 0; i < kSlots; i++) {
+    Slot& s = slots_[i];
+    if (!s.used) continue;
+    Reply r(this, i, s.gen);
+    for (ActionSpec& a : actions_)
+      if (a.name == s.action && a.onCancel) a.onCancel(r);
+    if (s.used && s.gen == r.gen_) freeSlot(s);
+    logf(LogLevel::Info, "benchlink: request %s dropped: %s", s.id.c_str(), why);
+  }
+}
+
+void Device::finish(Slot& s, bool ok, const std::string& error) {
+  if (state_ != State::Online) {
+    freeSlot(s);
+    return;
+  }
+  JsonDocument r;
+  r["type"] = "response";
+  r["id"] = s.id;
+  r["ok"] = ok;
+  if (!ok) r["error"] = error;
+  r["content"] = s.content;
+  JsonArray content = r["content"].as<JsonArray>();
+  if (content.isNull()) content = r["content"].to<JsonArray>();
+  size_t chunks = 0;
+  if (ok && s.blob) {
+    JsonObject item = content.add<JsonObject>();
+    item["type"] = s.blobType;
+    if (!s.blobMime.empty()) item["mime_type"] = s.blobMime;
+    if (s.blobLen <= kInlineBlob) {
+      if (s.blobType == "image") item["data"] = base64Encode(s.blob, s.blobLen);
+      else item["text"] = std::string((const char*)s.blob, s.blobLen);
+    } else {
+      item["chunked"] = true;
+      chunks = (s.blobLen + chunkBytes_ - 1) / chunkBytes_;
+      r["chunks"] = chunks;
+    }
+  }
+  std::string out;
+  serializeJson(r, out);
+  if (out.size() + 1024 > maxFrameBytes_) {
+    std::string id = s.id;
+    freeSlot(s);
+    respondError(ws_, id, "response too large: return less content");
+    return;
+  }
+  ws_.sendText(out);
+  if (!chunks) {
+    freeSlot(s);
+    return;
+  }
+  // The chunks: between them, messages that came in are handled, so an emergency_stop runs at once
+  // (PROTOCOL.md 3.4) and a cancel ends the transfer. The data must stay valid until this returns.
+  const int idx = (int)(&s - slots_);
+  const uint32_t gen = s.gen;
+  const uint8_t* blob = s.blob;
+  const size_t blobLen = s.blobLen;
+  const std::string id = s.id;
+  s.sending = true;
+  bool outer = !inTransfer_;
+  inTransfer_ = true;
+  for (size_t seq = 0; seq < chunks; seq++) {
+    Slot& cur = slots_[idx];
+    if (!ws_.isOpen() || state_ != State::Online || !cur.used || cur.gen != gen) break;  // closed or cancelled
+    size_t off = seq * chunkBytes_;
+    size_t part = blobLen - off < chunkBytes_ ? blobLen - off : chunkBytes_;
+    JsonDocument h;
+    h["type"] = "chunk";
+    h["id"] = id;
+    h["seq"] = seq;
+    h["data_b64"] = "";
+    std::string prefix;
+    serializeJson(h, prefix);
+    prefix.resize(prefix.size() - 2);  // ends with "data_b64":"
+    ws_.beginText(prefix.size() + base64Length(part) + 2);
+    ws_.writePart(prefix.data(), prefix.size());
+    char b64[1024];
+    for (size_t i = 0; i < part; i += 768) {
+      size_t n = part - i < 768 ? part - i : 768;
+      base64EncodeTo(blob + off + i, n, b64);
+      ws_.writePart(b64, base64Length(n));
+    }
+    ws_.writePart("\"}", 2);
+    if (seq + 1 < chunks) ws_.poll(*this);
+  }
+  if (outer) inTransfer_ = false;
+  Slot& done = slots_[idx];
+  if (done.used && done.gen == gen) freeSlot(done);
+}
+
+// -- telemetry and events -----------------------------------------------------------------------
+
+void Device::sampleTelemetry(uint32_t now) {
+  if (!telemetryOn_ || channels_.empty()) return;
+  JsonDocument one;
+  JsonObject values = one.to<JsonObject>();
+  bool any = false;
+  for (ChannelSpec& c : channels_) {
+    if (!due(now, c.nextDue)) continue;
+    double v = c.read();
+    if (std::isfinite(v)) values[c.name] = v;
+    else values[c.name] = nullptr;
+    any = true;
+    c.nextDue += c.periodMs;
+    if (due(now, c.nextDue)) c.nextDue = now + c.periodMs;  // fell behind: do not burst
+  }
+  if (!any) return;
+  JsonArray arr = samples_.as<JsonArray>();
+  if (sampleCount_ >= kMaxSamples) arr.remove(0), sampleCount_--;
+  JsonObject s = arr.add<JsonObject>();
+  if (serverTime_ > 0) s["t"] = unixTime();
+  s["values"] = values;
+  sampleCount_++;
+}
+
+void Device::flushTelemetry(uint32_t now, bool force) {
+  if (!sampleCount_ || (!force && since(now, lastTelemetrySend_) < telemetryIntervalMs_)) return;
+  lastTelemetrySend_ = now;
+  JsonDocument msg;
+  msg["type"] = "telemetry";
+  JsonArray arr = samples_.as<JsonArray>();
+  if (serverTime_ > 0) {
+    msg["samples"] = arr;
+    size_t dropped = fitTelemetryBatch(msg, maxFrameBytes_ - 1024);
+    if (dropped) logf(LogLevel::Warning, "benchlink: %u telemetry samples dropped to fit the frame limit (sample less often)", (unsigned)dropped);
+  } else {
+    msg["values"] = arr[sampleCount_ - 1]["values"];  // no clock: only the newest, hub time
+  }
+  sendJson(msg);
+  samples_.clear();
+  samples_.to<JsonArray>();
+  sampleCount_ = 0;
+}
+
+size_t fitTelemetryBatch(JsonDocument& msg, size_t maxBytes) {
+  JsonArray samples = msg["samples"];
+  size_t dropped = 0;
+  while (samples.size() > 1 && measureJson(msg) > maxBytes) {
+    size_t n = samples.size();
+    size_t size = measureJson(msg);
+    // drop the oldest: about as many as are over the limit, at least one
+    size_t drop = (size_t)((double)n * (double)(size - maxBytes) / (double)size) + 1;
+    if (drop >= n) drop = n - 1;
+    for (size_t i = 0; i < drop; i++) samples.remove(0);
+    dropped += drop;
+  }
+  return dropped;
+}
+
+void Device::event(const char* name, Level level, const std::function<void(JsonObject)>& fill) {
+  JsonDocument e;
+  e["type"] = "event";
+  e["name"] = name;
+  e["level"] = levelName(level);
+  JsonObject data = e["data"].to<JsonObject>();
+  if (fill) fill(data);
+  std::string out;
+  serializeJson(e, out);
+  if (events_.size() >= kMaxEvents) events_.erase(events_.begin());
+  events_.push_back(std::move(out));
+  if (state_ == State::Online) flushEvents();
+}
+
+void Device::event(const char* name, const char* message, Level level) {
+  std::string m = message ? message : "";
+  event(name, level, [&m](JsonObject d) { d["message"] = m; });
+}
+
+void Device::flushEvents() {
+  while (!events_.empty() && state_ == State::Online && ws_.isOpen()) {
+    if (!ws_.sendText(events_.front())) return;
+    events_.erase(events_.begin());
+  }
+}
+
+}  // namespace benchlink
