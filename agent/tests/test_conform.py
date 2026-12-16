@@ -11,7 +11,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from benchlink_agent import config, rules
-from benchlink_agent.conform import Conformance
+from benchlink_agent.conform import Conformance, Pending
 from benchlink_agent.drivers import create_driver
 from benchlink_agent.link import DeviceLink
 from benchlink_agent.sim.fake_rigol import FakeRigol
@@ -109,6 +109,24 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(rules.check_event({"name": "x", "level": "critical"})[0][0], "note")
 
 
+class ChunkLimitTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reassembled_size_is_limited_like_the_hub(self):
+        old = rules.MAX_REASSEMBLED_BYTES
+        rules.MAX_REASSEMBLED_BYTES = 4096
+        try:
+            p = Pending("r1", "x", 2048)
+            p.on_response(0, {"type": "response", "id": "r1", "ok": True, "chunks": 3, "content": [{"type": "text", "chunked": True}]})
+            for seq in range(3):
+                p.on_chunk(0, {"type": "chunk", "id": "r1", "seq": seq, "data_b64": base64.b64encode(b"a" * 2048).decode()})
+            self.assertTrue(p.done.is_set())
+            self.assertTrue(any(sev == "fail" and "MiB" in text for sev, text in p.findings), p.findings)
+            q = Pending("r2", "x", 2048)
+            q.on_response(0, {"type": "response", "id": "r2", "ok": True, "chunks": 5, "content": [{"type": "text", "chunked": True}]})
+            self.assertTrue(any("invalid 'chunks' count" in text for _, text in q.findings), q.findings)
+        finally:
+            rules.MAX_REASSEMBLED_BYTES = old
+
+
 def statuses(report):
     out: dict[str, set] = {}
     for c in report.checks:
@@ -195,6 +213,19 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(name, st.get("fail", set()), log)
         for name in ("unknown message type", "keepalive: ping format", "telemetry", "reconnect", "telemetry: older hub"):
             self.assertIn(name, st.get("note", set()), log)
+
+
+    async def test_device_that_drops_the_connection_gets_a_report(self):
+        tool = self.tool()
+        task = asyncio.ensure_future(tool.run())
+        await asyncio.wait_for(tool.listening.wait(), 5)
+        manifest = {"description": "d", "actions": [ES]}
+        async with connect(f"ws://127.0.0.1:{tool.port}/device/connect", additional_headers={"Authorization": f"Bearer {KEY}"}, proxy=None) as ws:
+            await ws.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "dropper", "agent_version": "x/1", "manifest": manifest}))
+            await ws.recv()  # welcome
+            await ws.recv()  # the hub's ping: hang up instead of answering
+        report = await asyncio.wait_for(task, 30)
+        self.assertIn("connection", statuses(report).get("fail", set()), "\n".join(tool.lines))
 
 
 async def broken_device(port: int) -> None:

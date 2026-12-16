@@ -120,6 +120,7 @@ class Pending:
         self.sent = time.monotonic()
         self.head: dict | None = None
         self.chunks: list[bytes] = []
+        self.received = 0  # bytes in chunks so far
         self.findings: list[rules.Finding] = []
         self.done = asyncio.Event()
         self.done_at: float | None = None
@@ -159,8 +160,8 @@ class Pending:
             return
         content = msg.get("content")
         marked = [c for c in content if isinstance(c, dict) and c.get("chunked") is True] if isinstance(content, list) else []
-        if not isinstance(n, int) or isinstance(n, bool) or n < 1:
-            self.findings.append(("fail", f"invalid 'chunks' count {json.dumps(n)}"))
+        if not isinstance(n, int) or isinstance(n, bool) or n < 1 or n > -(-rules.MAX_REASSEMBLED_BYTES // 1024):
+            self.findings.append(("fail", f"invalid 'chunks' count {json.dumps(n)} (the hub fails the request)"))
             self._finish(now)
         elif len(marked) != 1:
             self.findings.append(("fail", "a chunked response must mark exactly one content item with chunked: true"))
@@ -185,6 +186,12 @@ class Pending:
             data = None
         if data is None:
             self.findings.append(("fail", f"chunk {msg.get('seq')}: data_b64 missing or not valid base64"))
+            self._finish(now)
+            return
+        self.received += len(data)
+        if self.received > rules.MAX_REASSEMBLED_BYTES:
+            self.findings.append(("fail", f"the chunks add up to more than {rules.MAX_REASSEMBLED_BYTES // (1024 * 1024)} MiB (the hub fails the request with too_large)"))
+            self.chunks = []
             self._finish(now)
             return
         self.chunks.append(data)
@@ -433,6 +440,8 @@ class Conformance:
             self.listening.set()
             try:
                 await self._checks()
+            except ConnectionClosed as exc:  # any other place: still a report, not a traceback
+                self.report.add("fail", "connection", f"the device closed the connection during the test ({exc})")
             finally:
                 for arr in self._open:
                     if not arr.done.done():
@@ -461,11 +470,16 @@ class Conformance:
         if manifest is None:
             return
         self._tested_id = arr.device_id
-        sess = await self._welcome(arr, features=True)
-        await self._session_checks(sess, manifest)
-        if sess.closed.is_set():
+        sess = None
+        try:
+            sess = await self._welcome(arr, features=True)
+            await self._session_checks(sess, manifest)
+        except ConnectionClosed:
+            pass
+        if sess is None or sess.closed.is_set() or arr.ws.close_code is not None:
             r.add("fail", "connection", f"the device closed the connection during the test (code {arr.ws.close_code})")
-            await sess.stop()
+            if sess:
+                await sess.stop()
             await self._close(arr, 1000, "done")
             return
 
@@ -484,7 +498,12 @@ class Conformance:
             r.add("pass", "reconnect", f"came back after {delay:.1f} s")
         if await self._hello_checks(arr2, "reconnect", quiet=True) is None:
             return
-        sess2 = await self._welcome(arr2, features=False)
+        try:
+            sess2 = await self._welcome(arr2, features=False)
+        except ConnectionClosed:
+            r.add("fail", "connection", f"the device closed the connection right after reconnecting (code {arr2.ws.close_code})")
+            await self._close(arr2, 1000, "done")
+            return
         await self._old_hub_checks(sess2)
         await sess2.stop()
         if self.quick:
@@ -801,7 +820,8 @@ class Conformance:
             ok = [p for p in chunked if not any(sev == "fail" for sev, _ in p.findings)]
             r.add("pass" if len(ok) == len(chunked) else "fail", "large answers", f"{len(chunked)} chunked answer(s), {len(ok)} reassembled correctly")
         else:
-            r.add("skip", "large answers", f"no answer was large enough to need chunks (frames above max_frame_bytes, {self.max_frame_bytes}; try --max-frame-bytes 65536 --chunk-bytes 16384)")
+            hint = "; --max-frame-bytes 65536 --chunk-bytes 16384 makes smaller answers chunked" if self.max_frame_bytes >= rules.MAX_FRAME_BYTES else ""
+            r.add("skip", "large answers", f"no answer was large enough to need chunks (frames above max_frame_bytes, {self.max_frame_bytes}){hint}")
 
     async def _old_hub_checks(self, s: Session) -> None:
         """Second session: a hub without 'features' gets no telemetry."""

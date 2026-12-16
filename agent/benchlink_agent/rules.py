@@ -30,6 +30,7 @@ MAX_TELEMETRY_CHANNELS = 32
 MAX_TELEMETRY_SAMPLES = 600
 MAX_EVENT_BYTES = 8 * 1024
 MAX_FRAME_BYTES = 256 * 1024
+MAX_REASSEMBLED_BYTES = 16 * 1024 * 1024  # a chunked answer, put together (PROTOCOL.md 3.6)
 IMAGE_MIME_TYPES = ("image/png", "image/jpeg")
 
 Finding = tuple[str, str]
