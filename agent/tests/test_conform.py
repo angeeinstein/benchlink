@@ -213,6 +213,19 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(name, st.get("fail", set()), log)
         for name in ("unknown message type", "keepalive: ping format", "telemetry", "reconnect", "telemetry: older hub"):
             self.assertIn(name, st.get("note", set()), log)
+        self.assertTrue(any(c.status == "fail" and "twice" in c.name + c.detail and "second response" in c.detail for c in report.checks), log)
+
+    async def test_device_that_needs_features_fails_with_an_older_hub(self):
+        tool = self.tool()
+        task = asyncio.ensure_future(tool.run())
+        await asyncio.wait_for(tool.listening.wait(), 5)
+        dev = asyncio.ensure_future(broken_device(tool.port, close_without_features=True))
+        try:
+            report = await asyncio.wait_for(task, 60)
+        finally:
+            dev.cancel()
+            await asyncio.gather(dev, return_exceptions=True)
+        self.assertIn("telemetry: older hub", statuses(report).get("fail", set()), "\n".join(tool.lines))
 
 
     async def test_device_that_drops_the_connection_gets_a_report(self):
@@ -228,13 +241,14 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("connection", statuses(report).get("fail", set()), "\n".join(tool.lines))
 
 
-async def broken_device(port: int) -> None:
+async def broken_device(port: int, close_without_features: bool = False) -> None:
     """A device that gets many things wrong, to see the tool catch them."""
     manifest = {
         "vendor": "ACME", "model": "Broken", "kind": "generic", "description": "breaks rules",
         "actions": [
             {"name": "read", "description": "read something", "input_schema": {"type": "object"}, "mutating": False},
             {"name": "weird", "description": "answers oddly", "input_schema": {"type": "object"}, "mutating": False},
+            {"name": "twice", "description": "answers twice", "input_schema": {"type": "object"}, "mutating": False},
             dict(ES, mutating=False),  # must be true
         ],
     }
@@ -243,6 +257,9 @@ async def broken_device(port: int) -> None:
             async with connect(f"ws://127.0.0.1:{port}/device/connect", additional_headers={"Authorization": f"Bearer {KEY}"}, proxy=None) as ws:
                 await ws.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "broken", "agent_version": "broken/1", "manifest": manifest}))
                 welcome = json.loads(await ws.recv())
+                if close_without_features and "features" not in welcome:
+                    await ws.close()  # wrongly requires an optional field
+                    continue
                 await ws.send(b"\x00binary")  # only text frames are allowed
 
                 async def chatter():
@@ -263,6 +280,9 @@ async def broken_device(port: int) -> None:
                             data = base64.b64encode(b"x" * 10).decode()
                             await ws.send(json.dumps({"type": "response", "id": msg["id"], "ok": True, "chunks": 2, "content": [{"type": "text", "chunked": True}]}))
                             await ws.send(json.dumps({"type": "chunk", "id": msg["id"], "seq": 1, "data_b64": data}))  # out of order
+                        elif msg["action"] == "twice":
+                            for _ in range(2):
+                                await ws.send(json.dumps({"type": "response", "id": msg["id"], "ok": True, "content": []}))
                         elif msg["action"] == "weird":
                             await ws.send(json.dumps({"type": "response", "id": [1], "ok": True}))  # id is not a string
                             await ws.send(json.dumps({"type": "response", "id": msg["id"], "ok": True, "content": 7}))

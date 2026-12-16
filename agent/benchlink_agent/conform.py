@@ -121,6 +121,7 @@ class Pending:
         self.head: dict | None = None
         self.chunks: list[bytes] = []
         self.received = 0  # bytes in chunks so far
+        self.reported = 0  # findings already in the report
         self.findings: list[rules.Finding] = []
         self.done = asyncio.Event()
         self.done_at: float | None = None
@@ -508,6 +509,10 @@ class Conformance:
             return
         await self._old_hub_checks(sess2)
         await sess2.stop()
+        if sess2.closed.is_set():
+            r.add("skip", "reconnect after 4401", "the device had closed the connection")
+            await self._close(arr2, 1000, "done")
+            return
         if self.quick:
             r.add("skip", "reconnect after 4401", "--quick")
             await self._close(arr2, 1000, "done")
@@ -638,6 +643,10 @@ class Conformance:
         await self._telemetry_checks(s, manifest)
         self._message_checks(s)
 
+    def _report(self, check: str, p: Pending, ok: str) -> None:
+        self.report.findings(check, p.findings, ok)
+        p.reported = len(p.findings)
+
     async def _call(self, s: Session, name: str, check: str, args: Any = None) -> Pending | None:
         """Run one request; None (and a fail) if no answer came."""
         p = await s.request(name, args, int(self.action_timeout_s * 1000))
@@ -653,7 +662,7 @@ class Conformance:
         if p:
             if p.ok:
                 p.findings.append(("note", "answered ok: true for an action it does not have; answer with ok: false"))
-            r.findings("request: unknown action", p.findings, f"answered with an error: {p.error or '(no text)'}")
+            self._report("request: unknown action", p, f"answered with an error: {p.error or '(no text)'}")
 
         actions = manifest["actions"]
         read_only = [a for a in actions if not a["mutating"] and a["name"] != "emergency_stop"]
@@ -673,7 +682,7 @@ class Conformance:
                 p.findings.append(("note", f"answered with an error: {p.error or '(no text)'}"))
             kinds = ",".join(str(i.get("type")) for i in p.content if isinstance(i, dict)) or "empty"
             chunked = f", {len(p.chunks)} chunks" if p.chunks else ""
-            r.findings(check, p.findings, f"ok in {p.duration:.2f} s ({kinds}{chunked})")
+            self._report(check, p, f"ok in {p.duration:.2f} s ({kinds}{chunked})")
 
         if manifest["supports_scpi"]:
             if "scpi" in self.skip:
@@ -686,7 +695,7 @@ class Conformance:
                         p.findings.append(("note", f"*IDN? failed: {p.error}"))
                     elif not texts:
                         p.findings.append(("note", "*IDN? should return a text item with the answer (PROTOCOL.md 4)"))
-                    r.findings("request: scpi", p.findings, f"*IDN? -> {(texts or [''])[0][:80]!r}")
+                    self._report("request: scpi", p, f"*IDN? -> {(texts or [''])[0][:80]!r}")
 
         needs_args = [a for a in read_only if rules.required_args(a) and a["name"] not in self.skip]
         if not needs_args:
@@ -698,7 +707,7 @@ class Conformance:
                 missing = ", ".join(rules.required_args(a))
                 if p.ok:
                     p.findings.append(("note", f"'{a['name']}' accepted a request without its required argument(s) {missing}; the hub checks arguments, but the device should too"))
-                r.findings("request: missing argument", p.findings, f"'{a['name']}' without {missing} -> error: {p.error or '(no text)'}")
+                self._report("request: missing argument", p, f"'{a['name']}' without {missing} -> error: {p.error or '(no text)'}")
         return durations
 
     async def _cancel_check(self, s: Session, durations: dict[str, float]) -> None:
@@ -746,7 +755,7 @@ class Conformance:
                     during = f" ('{bg}' had already finished, so running both at once was not shown)"
             if p.duration > ESTOP_FAST_S:
                 p.findings.append(("note", f"answered after {p.duration:.1f} s; emergency_stop should run at once, without waiting for a running request (PROTOCOL.md 3.4)"))
-            r.findings("emergency stop", p.findings, f"answered in {p.duration:.2f} s{during}")
+            self._report("emergency stop", p, f"answered in {p.duration:.2f} s{during}")
         if busy is not None and not await s.wait(busy, self.action_timeout_s + self.reply_timeout_s):
             r.add("fail", "emergency stop", f"the request '{bg}' sent just before emergency_stop was never answered")
 
@@ -810,6 +819,9 @@ class Conformance:
     def _message_checks(self, s: Session) -> None:
         r = self.report
         findings = list(s.problems)
+        for p in s.pending.values():  # found after a request was reported, or in one never reported
+            findings.extend((sev, f"request '{p.action}' ({p.rid}): {text}") for sev, text in p.findings[p.reported:])
+            p.reported = len(p.findings)
         late = [p for p in s.pending.values() if p.cancelled_at is not None]
         stray = [x for x in s.stray]
         if stray:
@@ -828,7 +840,13 @@ class Conformance:
     async def _old_hub_checks(self, s: Session) -> None:
         """Second session: a hub without 'features' gets no telemetry."""
         r = self.report
-        await asyncio.sleep(max(3 * self.telemetry_interval_s, 6 if not self.quick else 3))
+        try:
+            await asyncio.wait_for(s.closed.wait(), max(3 * self.telemetry_interval_s, 6 if not self.quick else 3))
+        except asyncio.TimeoutError:
+            pass
+        if s.closed.is_set():
+            r.add("fail", "telemetry: older hub", f"the device closed the connection after a welcome without 'features' (code {s.ws.close_code}); it must work with hubs that do not send optional fields")
+            return
         if s.telemetry:
             r.add("note", "telemetry: older hub", "sent telemetry although welcome had no 'features'; older hubs answer it with unknown_type (PROTOCOL.md 3.2)")
         else:
