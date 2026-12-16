@@ -14,7 +14,8 @@ The Cloudflare Worker: MCP server (`/mcp`), dashboard (`/`), and the device WebS
 | `src/dashboard.ts`, `src/control.ts` | dashboard and per-device control page |
 | `migrations/` | D1 schema |
 
-Deployed by Workers Builds on every push to `main` (root directory `worker`). Setup:
+Deployed by Workers Builds on every push to `main` (root directory `worker`); this needs the
+Cloudflare Workers and Pages GitHub app to have access to the repository, even though it is public. Setup:
 [`../docs/SETUP.md`](../docs/SETUP.md). Local development and tests:
 
 ```bash

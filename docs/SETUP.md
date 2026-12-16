@@ -71,6 +71,11 @@ your machine.
 
 Dashboard → **Workers & Pages** → **Create** → **Import a repository** → `angeeinstein/benchlink`:
 
+First give the **Cloudflare Workers and Pages** GitHub app access to the repository
+(https://github.com/settings/installations → Configure → Repository access). Cloudflare can clone a
+public repository without it, so the first build works anyway, but without access it never hears
+about new pushes and later builds do not start.
+
 | Setting | Value |
 |---|---|
 | Project name | `benchlink` (must match `"name"` in `wrangler.jsonc`) |
