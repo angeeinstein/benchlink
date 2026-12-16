@@ -36,6 +36,9 @@ import {
 } from "./protocol";
 
 const ALARM_INTERVAL_MS = 15_000;
+// Measurement history: successful results of reading actions, newest kept.
+export const HISTORY_MAX_ENTRIES = 100;
+const HISTORY_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 
 interface Attachment {
   deviceId: string;
@@ -69,6 +72,8 @@ export interface CallInput {
   timeoutMs?: number;
   caller: string;
   tool: string;
+  /** Do not keep the result in the measurement history (e.g. auto-refreshed dashboard screenshots). */
+  noHistory?: boolean;
 }
 
 export interface DeviceStatus {
@@ -80,6 +85,18 @@ export interface DeviceStatus {
   manifest: Manifest | null;
   queue_length: number;
   busy: boolean;
+  last_image_id: number | null;
+}
+
+export interface HistoryEntry {
+  id: number;
+  ts: string;
+  action: string;
+  args: string;
+  caller: string;
+  kind: "image" | "waveform" | "json" | "text";
+  size: number;
+  preview: string;
 }
 
 export interface StoredEvent {
@@ -369,6 +386,7 @@ export class DeviceHub extends DurableObject<Env> {
       manifest: (stored.get("manifest") as Manifest | undefined) ?? null,
       queue_length: this.queue.length,
       busy: this.busy,
+      last_image_id: this.lastImageId(),
     };
   }
 
@@ -381,12 +399,20 @@ export class DeviceHub extends DurableObject<Env> {
   async call(input: CallInput): Promise<DeviceResult> {
     const t0 = Date.now();
     let result: Omit<DeviceResult, "duration_ms">;
+    let record = false;
     try {
-      result = await this.callInner(input);
+      ({ result, record } = await this.callInner(input));
     } catch (e) {
       result = fail(e instanceof ProtocolError ? e.message : `hub error: ${String(e)}`);
     }
     const duration_ms = Date.now() - t0;
+    if (record && !input.noHistory && result.ok && result.content.length) {
+      try {
+        this.recordHistory(input, result.content);
+      } catch (e) {
+        console.error("history write failed", e);
+      }
+    }
     try {
       await db.writeAudit(this.env.DB, {
         caller: input.caller,
@@ -404,7 +430,14 @@ export class DeviceHub extends DurableObject<Env> {
     return { ...result, duration_ms };
   }
 
-  private async callInner(input: CallInput): Promise<Omit<DeviceResult, "duration_ms">> {
+  /** Runs the request. `record`: the result belongs in the measurement history. */
+  private async callInner(input: CallInput): Promise<{ result: Omit<DeviceResult, "duration_ms">; record: boolean }> {
+    let record = false;
+    const result = await this.callChecked(input, (r) => (record = r));
+    return { result, record };
+  }
+
+  private async callChecked(input: CallInput, setRecord: (r: boolean) => void): Promise<Omit<DeviceResult, "duration_ms">> {
     const ws = this.activeSocket();
     if (!ws) return fail(`device '${input.deviceId}' is offline`);
     const manifest = await this.ctx.storage.get<Manifest>("manifest");
@@ -426,6 +459,8 @@ export class DeviceHub extends DurableObject<Env> {
       }
       args = validateArgs(input.args, spec.input_schema);
       mutating = spec.mutating;
+      // Reading actions of the manifest are kept as measurement history (not raw SCPI).
+      setRecord(!mutating && input.action !== "emergency_stop");
     }
 
     if (input.action === "emergency_stop") {
@@ -471,6 +506,81 @@ export class DeviceHub extends DurableObject<Env> {
   async reset(): Promise<void> {
     await this.disconnect(null, CLOSE.REVOKED, "device deleted");
     await this.ctx.storage.deleteAll();
+  }
+
+  // -- measurement history (SQLite in this Durable Object) -------------------------------
+
+  private ensureHistory(): void {
+    this.ctx.storage.sql.exec(
+      `CREATE TABLE IF NOT EXISTS history (
+         id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, action TEXT NOT NULL,
+         args TEXT NOT NULL, caller TEXT NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL,
+         preview TEXT NOT NULL, content TEXT NOT NULL)`,
+    );
+  }
+
+  private recordHistory(input: CallInput, content: ContentItem[]): void {
+    const json = JSON.stringify(content);
+    if (json.length > HISTORY_MAX_ENTRY_BYTES) return;
+    const image = content.find((c) => c.type === "image");
+    const jsonItem = content.find((c) => c.type === "json") as { data: unknown } | undefined;
+    const data = jsonItem?.data as Record<string, unknown> | undefined;
+    const kind = image ? "image" : data && (data.summary || data.decimated) ? "waveform" : jsonItem ? "json" : "text";
+    const firstText = content.find((c) => c.type === "text") as { text: string } | undefined;
+    const preview = image ? "" : (jsonItem ? JSON.stringify(jsonItem.data) : (firstText?.text ?? "")).slice(0, 300);
+    this.ensureHistory();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO history (ts, action, args, caller, kind, size, preview, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      new Date().toISOString(),
+      input.action,
+      summarizeArgs(input.args),
+      input.caller,
+      kind,
+      json.length,
+      preview,
+      json,
+    );
+    this.ctx.storage.sql.exec(
+      "DELETE FROM history WHERE id <= (SELECT id FROM history ORDER BY id DESC LIMIT 1 OFFSET ?)",
+      HISTORY_MAX_ENTRIES,
+    );
+  }
+
+  private lastImageId(): number | null {
+    this.ensureHistory();
+    const row = this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM history WHERE kind = 'image' ORDER BY id DESC LIMIT 1").toArray()[0];
+    return row ? row.id : null;
+  }
+
+  /** Newest first, without the stored content. */
+  async history(limit = HISTORY_MAX_ENTRIES): Promise<HistoryEntry[]> {
+    this.ensureHistory();
+    const n = Math.max(1, Math.min(HISTORY_MAX_ENTRIES, Math.floor(limit)));
+    return this.ctx.storage.sql
+      .exec<HistoryEntry & Record<string, string | number>>(
+        "SELECT id, ts, action, args, caller, kind, size, preview FROM history ORDER BY id DESC LIMIT ?",
+        n,
+      )
+      .toArray()
+      .map((r) => ({ ...r }) as HistoryEntry);
+  }
+
+  /** One entry with its full content (as returned by the device). */
+  async historyItem(id: number): Promise<(HistoryEntry & { content: ContentItem[] }) | null> {
+    this.ensureHistory();
+    const row = this.ctx.storage.sql
+      .exec<Record<string, string | number>>("SELECT id, ts, action, args, caller, kind, size, preview, content FROM history WHERE id = ?", id)
+      .toArray()[0];
+    if (!row) return null;
+    const { content, ...meta } = row;
+    return { ...(meta as unknown as HistoryEntry), content: JSON.parse(String(content)) as ContentItem[] };
+  }
+
+  /** The first image of an entry, for thumbnails and the full-size view. */
+  async historyImage(id: number): Promise<{ mime_type: string; data: string } | null> {
+    const item = await this.historyItem(id);
+    const img = item?.content.find((c) => c.type === "image") as { mime_type: string; data: string } | undefined;
+    return img ? { mime_type: img.mime_type, data: img.data } : null;
   }
 
   // -- internals ----------------------------------------------------------------------------

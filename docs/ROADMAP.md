@@ -188,11 +188,11 @@ for everything else. `can-lab` (CAN tool on the Franke FM850) can move here the 
 
 Ideas, roughly in order:
 
-1. **Device cards** on the start page instead of the table: state, model, last activity,
-   emergency stop, and live values from telemetry.
-2. **Measurement history**: recent screenshots, waveforms and measurements per device, kept for a
-   while to look at again.
-3. **Audit log filters**: device, caller, errors only.
+1. ~~**Device cards** on the start page~~ (done: state, model, last screenshot, emergency stop).
+   Still to come: live values from telemetry.
+2. ~~**Measurement history**~~ (done: last 100 results of reading actions per device, in the
+   device's Durable Object).
+3. ~~**Audit log filters**~~ (done: Activity page with device, caller, errors only).
 4. **Panels per trait** on the device page (power output, limits, sequence, telemetry charts),
    generic forms for everything else, grouped by `ui.group`.
 5. **Live updates** through a WebSocket/SSE from the Durable Object instead of page reloads.

@@ -195,7 +195,7 @@ def main() -> int:
     st, _, body = b.request("GET", HUB + "/", headers={"Cookie": f"CF_Authorization={alice}"})
     check("dashboard also accepts the CF_Authorization cookie", st == 200)
     csrf = e2e.csrf_of(page)
-    if "<b>mho934</b>" in page:
+    if 'data-device="mho934"' in page:
         b.request("POST", HUB + "/dashboard/devices/delete", {"device_id": "mho934", "csrf": csrf}, hdr)
     st, _, body = b.request("POST", HUB + "/dashboard/devices/new", {"device_id": "mho934", "csrf": csrf}, hdr)
     m = re.search(r'<div class="key">([^<]+)</div>', body.decode())

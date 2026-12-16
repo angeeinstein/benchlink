@@ -153,21 +153,28 @@ OAuth app together.
 
 ## 6. Add the device in the dashboard
 
-Open `https://<host>/` and sign in with GitHub. Under **Devices**, enter `mho934` and click
-**Add device and create key**. The key (43 characters) is shown **once**: copy it now. The hub
-stores only its SHA-256 hash.
+Open `https://<host>/` and sign in with GitHub. In the **Add a device** card, enter `mho934` and
+click **Add device and create key**. The key (43 characters) is shown **once**: copy it now. The
+hub stores only its SHA-256 hash.
 
-From the dashboard you can also:
+Click a device card (**Open**) for its device page:
 
-- create another key for a device (**New key**);
-- **Revoke** a key, which disconnects the device immediately;
-- make a device **read-only**: mutating actions and non-query SCPI commands are then refused;
-- run the **emergency stop** for one device or for all;
-- see the recent requests (audit log) and device events;
-- **control a device by hand**: click its name to open its control page, with a screenshot view
-  (refresh button, optional auto-refresh), a form for every action in the device's manifest
-  (waveforms are plotted), an SCPI console, and an emergency stop. These requests use the same queue,
-  read-only rules and audit log as Claude's (caller `dashboard:<login>`).
+- **Screen**: take a screenshot, enlarge it (click the picture or **Full screen**, Esc closes), or
+  let it refresh every 1, 2, 5 or 10 s or **live** (the next frame as soon as the previous one
+  arrived). Auto-refresh runs only while the tab is visible and its frames are not kept.
+- **Actions**: a form for every action in the device's manifest, grouped into *Read / measure* and
+  *Changes the instrument* (asks before running). Waveforms are plotted. Raw SCPI is under
+  *Advanced: SCPI console*.
+- **Measurement history**: the last 100 results of reading actions (screenshots, waveforms,
+  measurements), from the dashboard and from Claude; raw SCPI is not kept. Click to view again.
+- **Manage device**: create another key (**New key**; older keys are marked red until you
+  **Revoke** them, which disconnects a device using them), make the device **read-only** (mutating
+  actions and non-query SCPI commands are then refused), delete it.
+- **Emergency stop** for this device; the one in the header stops all devices.
+
+Requests from the dashboard use the same queue, read-only rules and audit log as Claude's (caller
+`dashboard:<login>`). **Activity** in the header shows the audit log with filters and the device
+events.
 
 ## 7. Configure and start the agent
 

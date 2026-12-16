@@ -26,12 +26,28 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
   check("browser: add device form is accepted", !body.includes("cross-origin request refused") && (await page.isVisible(".key")), body.slice(0, 120).replace(/\s+/g, " "));
 
   page.on("dialog", (d) => d.accept());
-  const row = page.locator("tr", { hasText: id });
-  await row.locator("button", { hasText: "Make read-only" }).click();
+  await page.goto(`${HUB}/`);
+  const card = page.locator(`.card[data-device="${id}"]`);
+  check("browser: home shows a card for the device", (await card.count()) === 1 && (await card.textContent()).includes("offline"));
+  await card.locator("a", { hasText: "Open" }).click();
+  await page.waitForURL(`${HUB}/devices/${id}`);
+  await page.click("text=Manage device");
+  await page.locator("button", { hasText: "Make read-only" }).click();
   await page.waitForLoadState();
-  check("browser: read-only toggle form is accepted", (await page.textContent("body")).includes(`${id} is now read-only`));
+  let text = await page.textContent("body");
+  check("browser: read-only toggle form is accepted and stays on the device page", text.includes(`${id} is now read-only`) && text.includes("Measurement history"));
 
-  await page.locator("tr", { hasText: id }).locator("button", { hasText: "Delete" }).click();
+  await page.locator("button", { hasText: "New key" }).click();
+  await page.waitForLoadState();
+  text = await page.textContent("body");
+  check("browser: new key from the device page, older key marked", (await page.isVisible(".key")) && text.includes("older key"));
+
+  await page.goto(`${HUB}/activity?device=${id}`);
+  check("browser: activity page", (await page.textContent("body")).includes("Requests (audit log)"));
+
+  await page.goto(`${HUB}/devices/${id}`);
+  await page.click("text=Manage device");
+  await page.locator("button", { hasText: "Delete device" }).click();
   await page.waitForLoadState();
   check("browser: delete form is accepted", (await page.textContent("body")).includes(`Device ${id} and its keys were deleted`));
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));

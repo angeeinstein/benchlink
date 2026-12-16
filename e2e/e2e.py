@@ -311,7 +311,7 @@ def main() -> int:
     check("dashboard login with allowed GitHub user", "Add device" in page)
     csrf = csrf_of(page)
     for leftover in ("mho934", "esp32-test"):  # from an earlier run
-        if f"<b>{leftover}</b>" in page:
+        if f'data-device="{leftover}"' in page:
             dash_post(admin, "/dashboard/devices/delete", csrf, device_id=leftover)
     check("dashboard refuses disallowed user", "not allowed" in dashboard_login(Browser(), "mallory"))
     page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="mho934", label="bench scope")
@@ -418,12 +418,40 @@ def main() -> int:
     check("read-only also stops requests already waiting in the queue", r.get("isError") and "read-only" in text_of(r), text_of(r)[:120])
     dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="0")
 
-    # control page (manual use from the dashboard)
+    # device page (manual use from the dashboard)
     st, _, body = admin.request("GET", HUB + "/devices/mho934")
-    check("control page renders with actions and SCPI console", st == 200 and b"SCPI console" in body and b'"get_waveform"' in body)
+    check("device page renders with actions and SCPI console", st == 200 and b"SCPI console" in body and b'"get_waveform"' in body)
+    check("device page shows the last screenshot from the history", b'id="shot" alt="screen of mho934" data-zoom data-caption="screen of mho934" src="/dashboard/history/mho934/' in body)
+
+    # measurement history: reading actions (MCP and dashboard), not raw SCPI, not mutating actions
+    st, _, body = admin.request("GET", HUB + "/dashboard/api/history/mho934")
+    hist = json.loads(body) if st == 200 else []
+    check("history lists the reading actions", st == 200 and {"screenshot", "get_settings", "get_waveform"} <= {h["action"] for h in hist}, str([h["action"] for h in hist])[:200])
+    check("history leaves out scpi and refused or mutating calls", not ({"scpi", "stop", "run", "emergency_stop"} & {h["action"] for h in hist}))
+    shot = next(h for h in hist if h["action"] == "screenshot")
+    st, hdrs, body = admin.request("GET", HUB + f"/dashboard/history/mho934/{shot['id']}/image")
+    check("history image endpoint returns the PNG", st == 200 and body == sim.png and hdrs.get("Content-Type") == "image/png", str(st))
+    st, _, body = Browser().request("GET", HUB + f"/dashboard/history/mho934/{shot['id']}/image")
+    check("history image requires a login", st == 401)
+    wf = next(h for h in hist if h["action"] == "get_waveform")
+    st, _, body = admin.request("GET", HUB + f"/dashboard/api/history/mho934/{wf['id']}")
+    item = json.loads(body) if st == 200 else {}
+    check("history entry has the full result", item.get("kind") == "waveform" and "summary" in item["content"][0]["data"], str(item)[:200])
+    st, _, body = admin.request("GET", HUB + "/")
+    check("home card shows the last screenshot", f"/dashboard/history/mho934/{shot['id']}/image".encode() in body)
+    st, _, body = admin.request("GET", HUB + "/dashboard/api/devices")
+    devs = json.loads(body) if st == 200 else []
+    check("device list API for the home cards", any(d["id"] == "mho934" and d["online"] and d["last_image_id"] == shot["id"] for d in devs), str(devs)[:200])
     api_h = {"Content-Type": "application/json", "X-CSRF-Token": csrf, "Origin": HUB}
     st, _, body = admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "identify", "args": {}}), api_h)
     check("control API runs an action", st == 200 and "MHO934" in body.decode(), body[:120].decode())
+    n_hist = len(json.loads(admin.request("GET", HUB + "/dashboard/api/history/mho934")[2]))
+    st, _, body = admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "screenshot", "history": False}), api_h)
+    hist = json.loads(admin.request("GET", HUB + "/dashboard/api/history/mho934")[2])
+    check("auto-refresh screenshots (history: false) are not kept", st == 200 and json.loads(body)["ok"] and len(hist) == n_hist, f"{n_hist} -> {len(hist)}")
+    st, _, body = admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "screenshot"}), api_h)
+    hist = json.loads(admin.request("GET", HUB + "/dashboard/api/history/mho934")[2])
+    check("manual screenshots are kept", hist[0]["action"] == "screenshot" and hist[0]["caller"] == "dashboard:alice", str(hist[:1])[:200])
     st, _, body = admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "identify"}), dict(api_h, **{"X-CSRF-Token": "x"}))
     check("control API requires the CSRF token", st == 403)
     st, _, body = Browser().request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "identify"}), api_h)
@@ -458,14 +486,12 @@ def main() -> int:
         c.send('{"type":"brand_new"}')
         check("unknown message type answered with error", json.loads(c.recv(timeout=5)).get("code") == "unknown_type")
 
-    keys_page = admin.follow("GET", HUB + "/")[2].decode()
-    key_ids = re.findall(r'name="key_id" value="([^"]+)"', keys_page)
-    # the first key listed for mho934: find the form within the mho934 row
-    row = keys_page[keys_page.index("<b>mho934</b>"):]
-    kid = re.search(r'name="key_id" value="([^"]+)"', row).group(1)
+    keys_page = admin.follow("GET", HUB + "/devices/mho934")[2].decode()
+    kid = re.search(r'name="key_id" value="([^"]+)"', keys_page).group(1)
     t0 = time.time()
-    page = dash_post(admin, "/dashboard/keys/revoke", csrf, key_id=kid)
-    check("6. revoking the key disconnects the device", "disconnected" in page, re.sub(r"<[^>]+>", " ", page)[:0])
+    page = dash_post(admin, "/dashboard/keys/revoke", csrf, key_id=kid, return_to="device")
+    check("6. revoking the key disconnects the device", "disconnected" in page)
+    check("6. ...and returns to the device page", "Measurement history" in page and "SCPI console" in page)
     t = wait_for(lambda: not (device(mcp) or {}).get("online"), 5)
     check("6. ...device shown offline", t is not None)
     time.sleep(2)
@@ -505,8 +531,11 @@ def main() -> int:
     actions = {a["action"] for a in audit}
     check("10. audit log has the requests", {"scpi", "screenshot", "get_settings", "get_waveform", "emergency_stop"} <= actions, str(sorted(actions)))
     check("10. audit log records the caller and refusals", any(a["caller"] == "alice" and not a["ok"] and "read-only" in (a["error"] or "") for a in audit))
-    page = admin.follow("GET", HUB + "/")[2].decode()
-    check("10. dashboard shows the audit log", "get_waveform" in page and "Recent requests" in page)
+    page = admin.follow("GET", HUB + "/activity")[2].decode()
+    check("10. activity page shows the audit log", "get_waveform" in page and "Requests (audit log)" in page)
+    page = admin.follow("GET", HUB + "/activity?device=mho934&errors=1")[2].decode()
+    rows = re.findall(r"<tr><td class=\"mono nw\">.*?</tr>", page.split("Device events")[0], re.S)
+    check("10. activity filter: errors only", rows and all('class="wrap bad"' in r for r in rows) and "read-only" in page, f"{len(rows)} rows")
     dash_post(admin, "/dashboard/devices/delete", csrf, device_id="esp32-test")
 
     failed = [r for r in results if not r[1]]
