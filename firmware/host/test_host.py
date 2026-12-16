@@ -87,6 +87,12 @@ class Hub:
         self.msgs: list[dict] = []
         self.new_msg = asyncio.Event()
         self.n = 0
+        self.handshake_delay = 0.0
+
+    async def process_request(self, connection, request):
+        if self.handshake_delay:
+            await asyncio.sleep(self.handshake_delay)  # a slow hub: the device waits in connect()
+        return None
 
     async def handler(self, ws):
         hello = json.loads(await ws.recv())
@@ -144,7 +150,7 @@ class Hub:
 class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.hub = Hub()
-        self.server = await serve(self.hub.handler, "127.0.0.1", 0)
+        self.server = await serve(self.hub.handler, "127.0.0.1", 0, process_request=self.hub.process_request)
         self.port = self.server.sockets[0].getsockname()[1]
         self.proc = start_device("sim_power_supply", self.port, "psu-host")
         await asyncio.wait_for(self.hub.connected.wait(), 10)
@@ -260,6 +266,17 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         await h.ws.send("not json")
         await h.wait_for(lambda m: m.get("type") == "error" and m.get("code") == "bad_message")
 
+    async def test_safe_state_even_if_the_reconnect_itself_takes_longer(self):
+        h = self.hub
+        await h.call("set_output", {"voltage_v": 5, "enabled": True})
+        h.handshake_delay = 6.5  # the reconnect blocks in the handshake past the 5 s deadline, then succeeds
+        h.msgs.clear()
+        await h.ws.close(1001, "going away")
+        ev = await h.wait_for(lambda m: m.get("name") == "safe_state_entered", 20)
+        self.assertGreaterEqual(ev["data"]["offline_s"], 5)
+        h.handshake_delay = 0
+        self.assertFalse(self.data(await h.call("get_status"))["outputs"][0]["enabled"])
+
     async def test_safe_state_when_the_hub_is_unreachable(self):
         h = self.hub
         await h.call("set_output", {"voltage_v": 5, "enabled": True})
@@ -269,7 +286,7 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         await self.server.wait_closed()
         await asyncio.sleep(6.5)
         h.msgs.clear()
-        self.server = await serve(h.handler, "127.0.0.1", self.port)
+        self.server = await serve(h.handler, "127.0.0.1", self.port, process_request=h.process_request)
         await asyncio.wait_for(h.connected.wait(), 20)
         ev = await h.wait_for(lambda m: m.get("name") == "safe_state_entered")
         self.assertEqual(ev["level"], "warning")

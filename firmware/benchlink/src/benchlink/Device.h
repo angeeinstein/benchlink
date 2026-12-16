@@ -165,6 +165,10 @@ struct Slot {
   std::string blobType, blobMime;
 };
 
+/** Drops the oldest samples of a {"type":"telemetry","samples":[...]} message until it fits
+ *  maxBytes (keeps at least one); returns how many were dropped. */
+size_t fitTelemetryBatch(JsonDocument& msg, size_t maxBytes);
+
 class Device : private WebSocket::Listener {
  public:
   enum class State { Stopped, Waiting, AwaitWelcome, Online };
@@ -234,6 +238,7 @@ class Device : private WebSocket::Listener {
   void dropAllSlots(const char* why);
   bool sendJson(const JsonDocument& doc);
   void sendError(const char* code, const std::string& message);
+  void checkSafeState();
   void sampleTelemetry(uint32_t now);
   void flushTelemetry(uint32_t now, bool force);
   void flushEvents();

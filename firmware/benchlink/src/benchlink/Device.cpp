@@ -429,10 +429,22 @@ void Device::onWsClosed(uint16_t code, const std::string& reason) {
   scheduleRetry(code, why);
 }
 
+void Device::checkSafeState() {
+  if (state_ == State::Online || !lost_ || safeApplied_ || since(p_.millis(), offlineSince_) < lostMs_) return;
+  safeApplied_ = true;
+  safeReported_ = false;
+  logf(LogLevel::Warning, "benchlink: hub unreachable for %u ms: safe state", (unsigned)lostMs_);
+  lost_();
+}
+
 void Device::loop() {
   uint32_t now = p_.millis();
   if (state_ == State::Stopped) return;
-  if (state_ == State::Waiting && due(now, nextTryAt_)) connect();
+  checkSafeState();
+  if (state_ == State::Waiting && due(now, nextTryAt_)) {
+    connect();  // may block for seconds (TLS): the deadline may have passed meanwhile
+    checkSafeState();
+  }
   if (state_ == State::AwaitWelcome || state_ == State::Online) {
     ws_.poll(*this);
     // a failed send closes the socket without a close frame: notice it here
@@ -457,12 +469,7 @@ void Device::loop() {
       if (!events_.empty()) flushEvents();
     }
   }
-  if (state_ != State::Online && lost_ && !safeApplied_ && since(now, offlineSince_) >= lostMs_) {
-    safeApplied_ = true;
-    safeReported_ = false;
-    logf(LogLevel::Warning, "benchlink: hub unreachable for %u ms: safe state", (unsigned)lostMs_);
-    lost_();
-  }
+  checkSafeState();
 }
 
 std::string Device::status() const {
@@ -531,6 +538,7 @@ static uint32_t secondsToMs(JsonVariantConst v, uint32_t def, uint32_t minMs) {
 }
 
 void Device::handleWelcome(JsonObjectConst w) {
+  checkSafeState();  // an outage longer than the deadline gets the safe state, even if it ends now
   uint32_t now = p_.millis();
   pingIntervalMs_ = secondsToMs(w["ping_interval_s"], 20000, 100);
   offlineAfterMs_ = secondsToMs(w["offline_after_s"], 60000, 1000);
@@ -814,12 +822,32 @@ void Device::flushTelemetry(uint32_t now, bool force) {
   JsonDocument msg;
   msg["type"] = "telemetry";
   JsonArray arr = samples_.as<JsonArray>();
-  if (serverTime_ > 0) msg["samples"] = arr;
-  else msg["values"] = arr[sampleCount_ - 1]["values"];  // no clock: only the newest, hub time
+  if (serverTime_ > 0) {
+    msg["samples"] = arr;
+    size_t dropped = fitTelemetryBatch(msg, maxFrameBytes_ - 1024);
+    if (dropped) logf(LogLevel::Warning, "benchlink: %u telemetry samples dropped to fit the frame limit (sample less often)", (unsigned)dropped);
+  } else {
+    msg["values"] = arr[sampleCount_ - 1]["values"];  // no clock: only the newest, hub time
+  }
   sendJson(msg);
   samples_.clear();
   samples_.to<JsonArray>();
   sampleCount_ = 0;
+}
+
+size_t fitTelemetryBatch(JsonDocument& msg, size_t maxBytes) {
+  JsonArray samples = msg["samples"];
+  size_t dropped = 0;
+  while (samples.size() > 1 && measureJson(msg) > maxBytes) {
+    size_t n = samples.size();
+    size_t size = measureJson(msg);
+    // drop the oldest: about as many as are over the limit, at least one
+    size_t drop = (size_t)((double)n * (double)(size - maxBytes) / (double)size) + 1;
+    if (drop >= n) drop = n - 1;
+    for (size_t i = 0; i < drop; i++) samples.remove(0);
+    dropped += drop;
+  }
+  return dropped;
 }
 
 void Device::event(const char* name, Level level, const std::function<void(JsonObject)>& fill) {

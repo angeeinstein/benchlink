@@ -133,6 +133,28 @@ int main() {
     CHECK(a.boolean("c") && !a.boolean("s") && std::string(a.string("s")) == "x" && a.has("a") && !a.has("zz"));
   }
 
+  {
+    // 120 samples of 32 channels with 64-character names do not fit one 256 KiB frame
+    JsonDocument msg;
+    msg["type"] = "telemetry";
+    JsonArray samples = msg["samples"].to<JsonArray>();
+    for (int i = 0; i < 120; i++) {
+      JsonObject smp = samples.add<JsonObject>();
+      smp["t"] = 1765862400.0 + i;
+      JsonObject v = smp["values"].to<JsonObject>();
+      for (int c = 0; c < 32; c++) v[std::string(62, 'a' + c % 26) + std::to_string(c % 10) + "x"] = 1;
+    }
+    size_t limit = 262144 - 1024;
+    CHECK(measureJson(msg) > limit);
+    size_t dropped = fitTelemetryBatch(msg, limit);
+    CHECK(dropped > 0 && measureJson(msg) <= limit);
+    CHECK(msg["samples"].size() == 120 - dropped);
+    CHECK(msg["samples"][msg["samples"].size() - 1]["t"] == 1765862400.0 + 119);  // the newest stay
+    JsonDocument small;
+    small["samples"].to<JsonArray>().add<JsonObject>()["t"] = 1;
+    CHECK(fitTelemetryBatch(small, 10) == 0 && small["samples"].size() == 1);  // never below one
+  }
+
   printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;
 }
