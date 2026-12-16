@@ -5,7 +5,8 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
 
 (async () => {
   const browser = await chromium.launch();
-  const page = await browser.newPage();
+  const ctx = await browser.newContext(); // one context: the extra pages share the login
+  const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   const results = [];
@@ -17,6 +18,27 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
   await page.goto(`${HUB}/login`);
   await page.waitForURL(`${HUB}/`);
   check("browser: login", await page.isVisible("text=Add device and create key"));
+
+  // Pages opened right after the simulated supply connected, before its first telemetry message
+  // (the agent sends the first batch telemetry_interval_s = 5 s after connecting).
+  const psu = process.env.BENCHLINK_PSU_DEVICE;
+  let early = null, home = null;
+  if (psu) {
+    let online = false;
+    for (let i = 0; i < 80 && !online; i++) {
+      const devs = await (await ctx.request.get(`${HUB}/dashboard/api/devices`)).json();
+      online = devs.some((d) => d.id === psu && d.online);
+      if (!online) await page.waitForTimeout(250);
+    }
+    check("browser: simulated power supply is online", online);
+    early = await ctx.newPage();
+    early.on("pageerror", (e) => errors.push(String(e)));
+    await early.goto(`${HUB}/devices/${psu}`);
+    check("browser: device page without telemetry yet shows the placeholder", (await early.textContent("#tele")).includes("No telemetry received yet"));
+    home = await ctx.newPage();
+    await home.goto(`${HUB}/`);
+    check("browser: home card without telemetry yet has no live values", (await home.locator(`.card[data-device="${psu}"] [data-ch]`).count()) === 0);
+  }
 
   const id = "browser-" + Date.now().toString(36);
   await page.fill("input[type=text][name=device_id]", id);
@@ -51,9 +73,13 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
   await page.waitForLoadState();
   check("browser: delete form is accepted", (await page.textContent("body")).includes(`Device ${id} and its keys were deleted`));
   // checks with a live simulated power supply (started by browser_check.py)
-  const psu = process.env.BENCHLINK_PSU_DEVICE;
-  check("browser: simulated power supply is online", !!psu);
   if (psu) {
+    const cardV = home.locator(`.card[data-device="${psu}"] [data-ch="out1.v"]`);
+    const pageV = early.locator('#tele [data-ch="out1.v"] b');
+    let ok = false;
+    for (let i = 0; i < 50 && !ok; i++) { await early.waitForTimeout(500); ok = (await cardV.count()) > 0 && (await pageV.count()) > 0; }
+    check("browser: live values appear on an open device page and home card when the first sample arrives", ok && !(await early.textContent("#tele")).includes("No telemetry received yet"));
+    await home.close(); await early.close();
     const api = async (action, args = {}) => page.evaluate(async ([id, action, args]) => {
       const csrf = document.querySelector('input[name="csrf"]').value;
       const r = await fetch("/dashboard/api/call", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ device_id: id, action, args }) });

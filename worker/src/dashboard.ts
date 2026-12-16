@@ -189,9 +189,25 @@ async function refresh() {
     card.querySelector("[data-state]").innerHTML = (d.online ? '<span class="ok">online</span>' : "<span>offline</span>") + " · seen " + ago(d.last_seen) + (d.busy ? " · busy, " + d.queue_length + " queued" : "");
     renderAlert(card.querySelector("[data-alert]"), d.last_alert);
     const tele = card.querySelector("[data-tele]");
-    if (d.telemetry_latest) for (const [k, v] of Object.entries(d.telemetry_latest.values)) {
-      const b = tele.querySelector('[data-ch="' + CSS.escape(k) + '"] b');
-      if (b && b.firstChild) b.firstChild.textContent = fmtNum(v) + (b.children.length ? " " : "");
+    if (d.telemetry_latest) {
+      const chans = Object.fromEntries((d.telemetry_channels || []).map((c) => [c.name, c]));
+      // declared channels first, as on the server
+      const names = [...(d.telemetry_channels || []).map((c) => c.name).filter((n) => n in d.telemetry_latest.values), ...Object.keys(d.telemetry_latest.values).filter((n) => !(n in chans))];
+      for (const k of names) {
+        let rd = tele.querySelector('[data-ch="' + CSS.escape(k) + '"]');
+        if (!rd) {
+          // the first sample arrived after the page was rendered: create the readout (max 4 per card)
+          if (tele.children.length >= 4) continue;
+          const c = chans[k] || {};
+          rd = document.createElement("div"); rd.className = "rd"; rd.setAttribute("data-ch", k);
+          const b = document.createElement("b"); b.append(document.createTextNode(""));
+          if (c.unit) { const sm = document.createElement("small"); sm.textContent = c.unit; b.append(sm); }
+          const sp = document.createElement("span"); sp.textContent = c.label || k;
+          rd.append(b, sp); tele.append(rd);
+        }
+        const b = rd.querySelector("b");
+        b.firstChild.textContent = fmtNum(d.telemetry_latest.values[k]) + (b.children.length ? " " : "");
+      }
     }
     if (!d.last_image_id) continue;
     let img = card.querySelector("[data-thumb]");

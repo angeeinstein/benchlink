@@ -405,7 +405,9 @@ if ($("#scpiForm")) {
 // tab left open reads just the newest rows. Long windows come bucketed and are reloaded whole.
 const tele = $("#tele");
 if (tele) {
-  const T = { win: 15, pts: {}, lastT: 0, bucketed: false, busy: false };
+  // gen: bumped when the window changes, so an answer for the old window is thrown away;
+  // again: a full reload was asked for while a request was running.
+  const T = { win: 15, pts: {}, lastT: 0, bucketed: false, busy: false, gen: 0, again: false };
   const units = Object.fromEntries((D.telemetry || []).map((c) => [c.name, c]));
   const fmtNum = (v) => { if (v == null || !isFinite(v)) return "–"; const a = Math.abs(v); return a !== 0 && (a < 1e-3 || a >= 1e6) ? v.toExponential(3) : String(Number(v.toPrecision(4))); };
   const clock = (ms, secs) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: secs ? "2-digit" : undefined });
@@ -452,20 +454,33 @@ if (tele) {
   }
   function readouts(latest) {
     if (!latest) return;
+    const box = tele.querySelector(".tele");
+    box.querySelector(".placeholder")?.remove();
     for (const [k, v] of Object.entries(latest.values)) {
-      const b = tele.querySelector('[data-ch="' + CSS.escape(k) + '"] b');
-      if (b && b.firstChild) b.firstChild.textContent = fmtNum(v) + (b.children.length ? " " : "");
+      let rd = box.querySelector('[data-ch="' + CSS.escape(k) + '"]');
+      if (!rd) {
+        // first sample after the page was rendered: create the readout
+        if (box.children.length >= 12) continue;
+        const c = units[k] || {};
+        rd = el("div", { class: "rd", "data-ch": k }, el("b", {}, "", c.unit ? el("small", {}, c.unit) : null), el("span", {}, c.label || k));
+        box.append(rd);
+      }
+      const b = rd.querySelector("b");
+      b.firstChild.textContent = fmtNum(v) + (b.children.length ? " " : "");
     }
     $("#teleAge").textContent = "newest sample " + new Date(latest.t).toLocaleTimeString();
   }
   async function load(full) {
-    if (T.busy) return; T.busy = true;
+    if (T.busy) { if (full) T.again = true; return; }
+    T.busy = true;
+    const gen = T.gen;
     try {
       const incremental = !full && !T.bucketed && T.lastT > 0;
       const q = "minutes=" + T.win + "&max_points=1500" + (incremental ? "&since_ms=" + T.lastT : "");
       const r = await fetch("/dashboard/api/telemetry/" + encodeURIComponent(D.id) + "?" + q);
       if (!r.ok) return;
       const data = await r.json();
+      if (gen !== T.gen) return; // the window changed meanwhile
       const from = Date.parse(data.from);
       if (!incremental) { T.pts = {}; T.bucketed = false; }
       for (const [name, s] of Object.entries(data.channels)) {
@@ -478,10 +493,13 @@ if (tele) {
       for (const n in T.pts) T.pts[n] = T.pts[n].filter((p) => p.t >= cut);
       readouts(data.latest);
       draw();
-    } catch {} finally { T.busy = false; }
+    } catch {} finally {
+      T.busy = false;
+      if (T.again || gen !== T.gen) { T.again = false; load(true); }
+    }
   }
   $("#teleWin").value = "15";
-  $("#teleWin").addEventListener("change", (ev) => { T.win = Number(ev.target.value); T.lastT = 0; load(true); });
+  $("#teleWin").addEventListener("change", (ev) => { T.win = Number(ev.target.value); T.gen++; T.lastT = 0; T.bucketed = false; load(true); });
   load(true);
   let n = 0;
   setInterval(() => {
@@ -593,7 +611,7 @@ ${d.last_alert ? `<div style="margin-top:8px">${alertHtml(d.last_alert)}</div>` 
 
   const telemetry = hasTelemetry
     ? `<section id="tele"><h2>Live values</h2>
-<div class="tele">${readoutsHtml(d.telemetry_latest, m?.telemetry ?? [], 12) || `<span class="mut">No telemetry received yet.</span>`}</div>
+<div class="tele">${readoutsHtml(d.telemetry_latest, m?.telemetry ?? [], 12) || `<span class="mut placeholder">No telemetry received yet.</span>`}</div>
 <div class="shotbar"><label class="mut">Window <select id="teleWin"><option value="5">5 min</option><option value="15" selected>15 min</option><option value="60">1 h</option><option value="360">6 h</option><option value="1440">24 h</option></select></label>
 <span id="teleAge" class="mut">${d.telemetry_latest ? `newest sample ${e(ago(d.telemetry_latest.t))}` : ""}</span></div>
 <div id="teleCharts" class="teleCharts"></div>

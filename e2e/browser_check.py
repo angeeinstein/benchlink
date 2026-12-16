@@ -27,9 +27,7 @@ with open(agent.cfg, "w") as f:
     f.write(cfg)
 agent.start()
 try:
-    online = e2e.wait_for(lambda: '"id":"psu-browser"' in b.request("GET", e2e.HUB + "/dashboard/api/devices")[2].decode().replace(" ", "")
-                          and any(d["id"] == "psu-browser" and d["online"] for d in json.loads(b.request("GET", e2e.HUB + "/dashboard/api/devices")[2])), 20)
-    env = dict(os.environ, BENCHLINK_PSU_DEVICE="psu-browser" if online is not None else "")
+    env = dict(os.environ, BENCHLINK_PSU_DEVICE="psu-browser")
     rc = subprocess.run(["node", os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser_check.js")], env=env).returncode
 finally:
     agent.stop()
