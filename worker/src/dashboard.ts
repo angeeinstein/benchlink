@@ -169,6 +169,17 @@ const fmtNum = (v) => { if (v == null || !isFinite(v)) return "–"; const a = M
 // Keep the cards current without reloading the page (paused while the tab is hidden).
 const ago = (iso) => { if (!iso) return "never"; const s = Math.round((Date.now() - Date.parse(iso)) / 1000);
   return s < 60 ? s + " s ago" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : iso.slice(0, 16).replace("T", " "); };
+// Same as alertHtml() on the server, built with text nodes (event data comes from the device).
+function renderAlert(box, ev) {
+  box.textContent = "";
+  if (!ev || Date.now() - Date.parse(ev.ts) > 24 * 3600 * 1000) return;
+  const msg = ev.data && typeof ev.data === "object" && "message" in ev.data ? " – " + String(ev.data.message).slice(0, 120) : "";
+  const div = document.createElement("div");
+  div.className = "alert" + (ev.level === "alarm" ? " alarm" : "");
+  div.title = JSON.stringify(ev.data ?? null).slice(0, 300);
+  div.textContent = (ev.level === "alarm" ? "⚠ alarm" : "warning") + " " + ago(ev.ts) + ": " + ev.name + msg;
+  box.append(div);
+}
 async function refresh() {
   if (document.visibilityState !== "visible") return;
   let devs; try { const r = await fetch("/dashboard/api/devices"); if (!r.ok) return; devs = await r.json(); } catch { return; }
@@ -176,6 +187,7 @@ async function refresh() {
     const card = document.querySelector('[data-device="' + CSS.escape(d.id) + '"]'); if (!card) continue;
     card.querySelector("[data-dot]").classList.toggle("on", d.online);
     card.querySelector("[data-state]").innerHTML = (d.online ? '<span class="ok">online</span>' : "<span>offline</span>") + " · seen " + ago(d.last_seen) + (d.busy ? " · busy, " + d.queue_length + " queued" : "");
+    renderAlert(card.querySelector("[data-alert]"), d.last_alert);
     const tele = card.querySelector("[data-tele]");
     if (d.telemetry_latest) for (const [k, v] of Object.entries(d.telemetry_latest.values)) {
       const b = tele.querySelector('[data-ch="' + CSS.escape(k) + '"] b');

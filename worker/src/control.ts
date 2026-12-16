@@ -265,7 +265,16 @@ function fieldFor(name, spec, required, actionUi) {
     if (!required && spec.default === undefined) input.append(el("option", { value: "" }, "—"));
     for (const v of spec.enum) input.append(el("option", { value: String(v), selected: spec.default === v }, String(v)));
   } else if (spec.type === "boolean" && widget === "toggle") {
-    input = el("input", { type: "checkbox", "data-name": name, "data-type": "check", checked: spec.default === true });
+    // Optional toggles start "unchanged" (indeterminate) and are sent only once clicked, so that
+    // e.g. changing a voltage does not also switch an output on or off.
+    input = el("input", { type: "checkbox", "data-name": name, "data-type": "check", checked: spec.default === true, title: "unchanged until you click it" });
+    if (!required && spec.default === undefined) input.indeterminate = true;
+    else input.dataset.touched = "1";
+    const state = el("span", { class: "mut" }, input.indeterminate ? "unchanged" : input.checked ? "on" : "off");
+    input.addEventListener("change", () => { input.dataset.touched = "1"; input.title = ""; state.textContent = input.checked ? "on" : "off"; });
+    label.append(el("span", { class: "slider" }, input, state));
+    label.title = spec.description || "";
+    return label;
   } else if (spec.type === "boolean") {
     input = el("select", { "data-name": name, "data-type": "boolean" }, el("option", { value: "" }, "—"), el("option", { value: "true", selected: spec.default === true }, "yes"), el("option", { value: "false", selected: spec.default === false }, "no"));
   } else if (isNum && widget === "slider" && spec.minimum != null && spec.maximum != null) {
@@ -292,7 +301,7 @@ function collect(form) {
   const args = {};
   for (const inp of form.querySelectorAll("[data-name]")) {
     const t = inp.dataset.type;
-    if (t === "check") { args[inp.dataset.name] = inp.checked; continue; }
+    if (t === "check") { if (inp.dataset.touched) args[inp.dataset.name] = inp.checked; continue; }
     const v = inp.value.trim();
     if (v === "") continue;
     args[inp.dataset.name] = t === "integer" ? parseInt(v, 10) : t === "number" ? Number(v) : t === "boolean" ? v === "true" : t === "json" ? JSON.parse(v) : v;
