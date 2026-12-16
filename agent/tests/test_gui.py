@@ -127,6 +127,78 @@ class GuiTest(unittest.TestCase):
         self.assertTrue(app.save())
         self.assertEqual(config.load_data(self.path)["device"][0]["options"]["emergency_stop_commands"], [":B OFF"])
 
+    def test_save_state_is_shown(self):
+        app = self.app
+        app.add_device()
+        app.change_driver("sim_psu")
+        app.form_vars["key_value"].set("k")
+        self.pump()
+        self.assertIn("Unsaved changes", app.change_label.cget("text"))
+        self.assertEqual(app.save_btn.cget("text"), "Save *")
+        self.assertTrue(app.save())
+        self.assertEqual(app.change_label.cget("text"), "")
+        self.assertEqual(app.save_btn.cget("text"), "Save")
+
+    def test_restart_keeps_the_agent_when_the_new_settings_are_invalid(self):
+        app = self.app
+        alerts = []
+        app.alert = lambda title, msg: alerts.append(msg)
+        app.add_device()
+        app.change_driver("sim_psu")
+        app.form_vars["key_value"].set("k")
+        app.url_var.set("ws://127.0.0.1:9")  # nothing listens: the agent just keeps retrying
+        self.assertTrue(app.start_agent())
+        try:
+            self.pump(0.3)
+            self.assertTrue(app.runner.running)
+            app.form_vars["id"].set("Not Valid")  # an invalid id is only caught by validation
+            app.restart_agent()
+            self.assertIn("keeps running", alerts[-1])
+            self.assertTrue(app.runner.running)
+            self.assertFalse(app.restart_pending)
+        finally:
+            app.runner.stop()
+            for _ in range(100):
+                self.pump(0.05)
+                if not app.runner.running:
+                    break
+
+    def test_closing_cancels_a_pending_restart(self):
+        app = self.app
+        app.add_device()
+        app.change_driver("sim_psu")
+        app.form_vars["key_value"].set("k")
+        app.url_var.set("ws://127.0.0.1:9")
+        self.assertTrue(app.start_agent())
+        self.pump(0.3)
+        app.restart_agent()  # stop requested, restart pending
+        self.assertTrue(app.restart_pending)
+        app.dirty = False
+        app.root.destroy = lambda: None  # keep the test's window; on_close would destroy it
+        app.on_close()
+        for _ in range(100):
+            self.pump(0.05)
+            if not app.runner.running and not app.stopping:
+                break
+        self.pump(0.3)
+        self.assertFalse(app.runner.running)  # no replacement agent was started
+        self.assertFalse(app.restart_pending)
+
+    def test_no_second_start_while_stopping(self):
+        app = self.app
+        app.stopping = True
+        app.restart_agent()
+        self.assertFalse(app.start_agent())
+        self.assertIsNone(app.runner.thread)
+
+    def test_opening_another_file_while_running_offers_a_restart(self):
+        app = self.app
+        app.change_gen, app.run_gen = 3, 3
+        other = Path(self.tmp.name) / "other.toml"
+        config.save_data(other, {"hub": {"url": "wss://x.test"}, "device": [{"id": "x", "driver": "sim_psu", "key": "k"}]})
+        app.load_path(other)
+        self.assertNotEqual(app.change_gen, app.run_gen)
+
     def test_open_keeps_the_settings_of_the_opened_file(self):
         other = Path(self.tmp.name) / "other.toml"
         config.save_data(other, {"hub": {"url": "wss://other.test", "key_in_hello": True}, "logging": {"level": "DEBUG"},
