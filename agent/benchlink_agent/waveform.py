@@ -179,35 +179,42 @@ def summarize(volts, pre: Preamble, start_index: int = 0) -> dict:
     }
 
 
-def decimate_minmax(volts, pre: Preamble, max_points: int = 500, start_index: int = 0) -> dict:
-    """At most `max_points` points, keeping the min and max of each bucket in time order."""
+def decimate_minmax(volts, pre: Preamble, max_points: int = 100, start_index: int = 0) -> dict:
+    """Compact waveform for the model: at most `max_points` voltage values.
+
+    The time axis is given as start time and step instead of a list. With more points than
+    `max_points`, the waveform is split into max_points/2 buckets and each bucket's minimum and
+    maximum are kept, so short peaks are not lost.
+    """
     n = len(volts)
-    t_out: list = []
-    v_out: list = []
+    t0 = _sig(time_of(0, pre, start_index))
     if n <= max_points:
-        for i in range(n):
-            t_out.append(_sig(time_of(i, pre, start_index)))
-            v_out.append(_sig(volts[i], 5))
-    else:
-        buckets = max(1, max_points // 2)
-        size = n / buckets
-        for b in range(buckets):
-            i0 = int(b * size)
-            i1 = min(n, int((b + 1) * size))
-            if i1 <= i0:
-                continue
-            seg = volts[i0:i1]
-            lo_i = min(range(len(seg)), key=seg.__getitem__)
-            hi_i = max(range(len(seg)), key=seg.__getitem__)
-            for k in sorted({lo_i, hi_i}):
-                t_out.append(_sig(time_of(i0 + k, pre, start_index)))
-                v_out.append(_sig(seg[k], 5))
+        return {
+            "points_total": n,
+            "points_returned": n,
+            "method": "all points",
+            "t0_s": t0,
+            "dt_s": _sig(pre.xincrement),
+            "v": [_sig(v, 4) for v in volts],
+        }
+    buckets = max(1, max_points // 2)
+    size = n / buckets
+    v_min, v_max = [], []
+    for b in range(buckets):
+        i0 = int(b * size)
+        i1 = max(i0 + 1, min(n, int((b + 1) * size)))
+        seg = volts[i0:i1]
+        v_min.append(_sig(min(seg), 4))
+        v_max.append(_sig(max(seg), 4))
     return {
         "points_total": n,
-        "points_returned": len(v_out),
-        "method": "min/max per bucket" if n > max_points else "all points",
-        "t_s": t_out,
-        "v": v_out,
+        "points_returned": 2 * buckets,
+        "method": "min/max per bucket",
+        "buckets": buckets,
+        "t0_s": t0,
+        "bucket_s": _sig(size * pre.xincrement),
+        "v_min": v_min,
+        "v_max": v_max,
     }
 
 

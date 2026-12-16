@@ -91,6 +91,11 @@ class QueryCheckTest(unittest.TestCase):
         for c in [":RUN", "*RST", ":WAV:SOUR CHAN1", "*IDN?;:RUN", ":RUN;*IDN?", "", "  ", ";", "*IDN?;", "*IDN?\x00", ":RUN\r*IDN?", "?"[:0]]:
             self.assertFalse(is_query(c), repr(c))
 
+    def test_newline_separated_commands_are_not_queries(self):
+        # a write hidden behind a query on a second line must never count as a query
+        for c in ["*IDN?\n:RUN", "*IDN?\r\n:RUN", "*IDN?\n:RUN\n"]:
+            self.assertFalse(is_query(c), repr(c))
+
     def test_question_mark_in_argument_is_not_query(self):
         self.assertFalse(is_query(':DISP:TEXT "what?"'))
 

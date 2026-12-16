@@ -98,15 +98,29 @@ class SummaryTest(unittest.TestCase):
         volts[54321] = 5.0
         volts[77] = -2.0
         pre = waveform.Preamble(1, 2, len(volts), 1, 1e-9, 0.0, 0, 1e-4, 0, 32768)
-        d = waveform.decimate_minmax(volts, pre, 500)
-        self.assertLessEqual(d["points_returned"], 500)
-        self.assertIn(5.0, d["v"])
-        self.assertIn(-2.0, d["v"])
-        self.assertEqual(d["t_s"], sorted(d["t_s"]))
+        d = waveform.decimate_minmax(volts, pre, 100)
+        self.assertEqual(d["method"], "min/max per bucket")
+        self.assertEqual(d["buckets"], 50)
+        self.assertEqual(len(d["v_min"]), 50)
+        self.assertEqual(d["points_returned"], 100)
+        self.assertIn(5.0, d["v_max"])
+        self.assertIn(-2.0, d["v_min"])
+        self.assertAlmostEqual(d["bucket_s"], 2000 * 1e-9)
+        self.assertNotIn("t_s", d)
+
+    def test_decimate_is_compact(self):
+        import json
+
+        pre = waveform.Preamble(1, 0, 1000, 1, 2e-6, -1e-3, 0, 1e-4, 0, 32768)
+        volts = [math.sin(i / 10) + 0.0012345678 for i in range(1000)]
+        text = json.dumps(waveform.decimate_minmax(volts, pre), separators=(",", ":"))
+        self.assertLess(len(text), 1500)  # was ~10 000 characters with 500 time/value pairs
 
     def test_decimate_small_returns_all(self):
-        pre = waveform.Preamble(1, 0, 3, 1, 1.0, 0.0, 0, 1, 0, 0)
-        self.assertEqual(waveform.decimate_minmax([1, 2, 3], pre)["v"], [1, 2, 3])
+        pre = waveform.Preamble(1, 0, 3, 1, 1.0, 0.5, 0, 1, 0, 0)
+        d = waveform.decimate_minmax([1, 2, 3], pre)
+        self.assertEqual(d["v"], [1, 2, 3])
+        self.assertEqual((d["t0_s"], d["dt_s"]), (0.5, 1.0))
 
     def test_csv_truncates(self):
         pre = waveform.Preamble(1, 0, 10000, 1, 1e-6, 0.0, 0, 1, 0, 0)

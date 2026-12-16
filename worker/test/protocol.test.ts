@@ -25,6 +25,12 @@ describe("read-only query check", () => {
       expect(isQuery(c), JSON.stringify(c)).toBe(false);
     }
   });
+  it("refuses a write hidden on a second line", () => {
+    for (const c of ["*IDN?\n:RUN", "*IDN?\r\n:RUN", "*IDN?\n:RUN\n"]) {
+      expect(isQuery(c), JSON.stringify(c)).toBe(false);
+      expect(() => validateScpiCommand(c), JSON.stringify(c)).toThrow(ProtocolError);
+    }
+  });
   it("splits outside quotes", () => {
     expect(splitScpi(':A "x;y";:B?')).toEqual([':A "x;y"', ":B?"]);
   });

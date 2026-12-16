@@ -55,9 +55,22 @@ async function call(action, args, timeout_ms) {
   return resp.json();
 }
 
+function asSeries(d) {
+  const num = (x) => typeof x === "number";
+  if (Array.isArray(d.t_s) && Array.isArray(d.v) && d.t_s.length === d.v.length) return d;
+  if (Array.isArray(d.v) && num(d.t0_s) && num(d.dt_s)) return { t_s: d.v.map((_, i) => d.t0_s + i * d.dt_s), v: d.v };
+  if (Array.isArray(d.v_min) && Array.isArray(d.v_max) && num(d.t0_s) && num(d.bucket_s)) {
+    const t_s = [], v = []; // min/max envelope: both values of each bucket
+    d.v_min.forEach((mn, i) => { const tb = d.t0_s + i * d.bucket_s; t_s.push(tb, tb + d.bucket_s / 2); v.push(mn, d.v_max[i]); });
+    return { t_s, v };
+  }
+  return null;
+}
+
 function findSeries(v, depth = 0) {
   if (!v || typeof v !== "object" || depth > 3) return null;
-  if (Array.isArray(v.t_s) && Array.isArray(v.v) && v.t_s.length === v.v.length && v.v.length > 1) return v;
+  const s = asSeries(v);
+  if (s && s.v.length > 1) return s;
   for (const x of Object.values(v)) { const r = findSeries(x, depth + 1); if (r) return r; }
   return null;
 }
