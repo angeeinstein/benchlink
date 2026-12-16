@@ -1,0 +1,518 @@
+"""End-to-end test: Worker (wrangler dev) + benchlink-agent + simulated Rigol + fake GitHub.
+
+Covers the acceptance list in BRIEF.md section 6 as far as possible without the real scope and
+without claude.ai:
+
+    cd worker && npx wrangler d1 migrations apply benchlink --local
+    cd worker && npx wrangler dev           # with .dev.vars from e2e/dev.vars.e2e
+    python e2e/e2e.py                       # from the repo root, with the agent's venv
+
+The fake GitHub runs on 127.0.0.1:8790; .dev.vars must point GITHUB_OAUTH_BASE/GITHUB_API_BASE at it
+and allow the logins 'alice' (and must not allow 'mallory').
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import html
+import http.server
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "agent"))
+
+from benchlink_agent.sim.fake_rigol import FakeRigol  # noqa: E402
+
+HUB = os.environ.get("BENCHLINK_HUB", "http://localhost:8787")
+FAKE_GH_PORT = 8790
+CLIENT_REDIRECT = "http://localhost:9999/cb"
+AGENT_PY = os.environ.get("AGENT_PYTHON", os.path.join(ROOT, "agent", ".venv", "bin", "python"))
+
+results: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, cond: bool, detail: str = "") -> bool:
+    results.append((name, bool(cond), detail))
+    print(f"[{'PASS' if cond else 'FAIL'}] {name}{(' - ' + detail) if detail else ''}", flush=True)
+    return bool(cond)
+
+
+# -- fake GitHub ---------------------------------------------------------------------------------
+class FakeGitHub(http.server.BaseHTTPRequestHandler):
+    next_login = "alice"
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        if u.path == "/login/oauth/authorize":
+            redirect = q["redirect_uri"][0]
+            code = "code-" + FakeGitHub.next_login
+            loc = redirect + ("&" if "?" in redirect else "?") + urllib.parse.urlencode({"code": code, "state": q["state"][0]})
+            self.send_response(302)
+            self.send_header("Location", loc)
+            self.end_headers()
+        elif u.path == "/api/user":
+            tok = self.headers.get("Authorization", "").split()[-1]
+            login = tok.removeprefix("tok-")
+            self._json({"login": login, "name": login.title()})
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        body = urllib.parse.parse_qs(self.rfile.read(n).decode())
+        if self.path == "/login/oauth/access_token":
+            assert body["client_id"][0] == "test-client-id"
+            assert body["client_secret"][0] == "test-client-secret"
+            self._json({"access_token": "tok-" + body["code"][0].removeprefix("code-"), "token_type": "bearer"})
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def _json(self, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+# -- tiny browser ----------------------------------------------------------------------------------
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+
+
+class Browser:
+    def __init__(self):
+        self.cookies: dict[str, dict[str, str]] = {}
+
+    def request(self, method, url, data=None, headers=None):
+        host = urllib.parse.urlparse(url).netloc
+        h = dict(headers or {})
+        jar = self.cookies.get(host, {})
+        if jar:
+            h["Cookie"] = "; ".join(f"{k}={v}" for k, v in jar.items())
+        body = None
+        if isinstance(data, dict):
+            body = urllib.parse.urlencode(data).encode()
+            h.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        elif isinstance(data, (bytes, str)):
+            body = data.encode() if isinstance(data, str) else data
+        req = urllib.request.Request(url, data=body, method=method, headers=h)
+        try:
+            resp = OPENER.open(req, timeout=60)
+        except urllib.error.HTTPError as e:
+            resp = e
+        for sc in resp.headers.get_all("Set-Cookie") or []:
+            name, _, rest = sc.partition("=")
+            value = rest.split(";", 1)[0]
+            if "Max-Age=0" in sc or value == "":
+                self.cookies.setdefault(host, {}).pop(name, None)
+            else:
+                self.cookies.setdefault(host, {})[name] = value
+        return resp.status, resp.headers, resp.read()
+
+    def follow(self, method, url, data=None, headers=None, stop_at=None, max_hops=10):
+        for _ in range(max_hops):
+            status, hdrs, body = self.request(method, url, data, headers)
+            if status in (301, 302, 303, 307) and hdrs.get("Location"):
+                url = urllib.parse.urljoin(url, hdrs["Location"])
+                if stop_at and url.startswith(stop_at):
+                    return status, url, body
+                method, data, headers = "GET", None, None
+                continue
+            return status, url, body
+        raise RuntimeError("too many redirects")
+
+
+# -- dashboard helpers -----------------------------------------------------------------------------
+def dashboard_login(b: Browser, login: str) -> str:
+    FakeGitHub.next_login = login
+    status, url, body = b.follow("GET", HUB + "/login")
+    return body.decode()
+
+
+def csrf_of(page: str) -> str:
+    m = re.search(r'name="csrf" value="([^"]+)"', page)
+    return html.unescape(m.group(1)) if m else ""
+
+
+def dash_post(b: Browser, path: str, csrf: str, **fields) -> str:
+    status, url, body = b.follow("POST", HUB + path, dict(fields, csrf=csrf), headers={"Origin": HUB})
+    return body.decode()
+
+
+# -- MCP client ------------------------------------------------------------------------------------
+class Mcp:
+    def __init__(self, token: str):
+        self.token = token
+        self.n = 0
+
+    def rpc(self, method, params=None):
+        rid = secrets.randbelow(10**9)
+        payload = {"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}
+        req = urllib.request.Request(
+            HUB + "/mcp",
+            data=json.dumps(payload).encode(),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": "2025-06-18",
+            },
+        )
+        try:
+            resp = OPENER.open(req, timeout=120)
+        except urllib.error.HTTPError as e:
+            return {"http_error": e.code, "body": e.read().decode(errors="replace")}
+        raw = resp.read().decode()
+        if "text/event-stream" in resp.headers.get("Content-Type", ""):
+            for line in raw.splitlines():
+                if line.startswith("data:"):
+                    msg = json.loads(line[5:].strip())
+                    if msg.get("id") == rid:
+                        return msg
+            raise RuntimeError(f"no response in SSE stream: {raw[:300]}")
+        return json.loads(raw)
+
+    def tool(self, name, **args):
+        r = self.rpc("tools/call", {"name": name, "arguments": args})
+        if "result" not in r:
+            raise RuntimeError(f"tools/call {name} failed: {r}")
+        return r["result"]
+
+
+def text_of(result) -> str:
+    return "\n".join(c.get("text", "") for c in result["content"] if c["type"] == "text")
+
+
+def mcp_oauth(b: Browser, login: str) -> str | None:
+    """Full OAuth 2.1 flow as an MCP client: register, PKCE authorize, consent, GitHub, token."""
+    FakeGitHub.next_login = login
+    status, hdrs, body = b.request("POST", HUB + "/register", json.dumps({
+        "client_name": "e2e test client", "redirect_uris": [CLIENT_REDIRECT],
+        "token_endpoint_auth_method": "none", "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+    }), {"Content-Type": "application/json"})
+    client = json.loads(body)
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    q = urllib.parse.urlencode({
+        "response_type": "code", "client_id": client["client_id"], "redirect_uri": CLIENT_REDIRECT,
+        "code_challenge": challenge, "code_challenge_method": "S256", "state": "xyz", "scope": "benchlink",
+        "resource": HUB + "/mcp",
+    })
+    status, url, body = b.follow("GET", HUB + "/authorize?" + q, stop_at=CLIENT_REDIRECT)
+    if not url.startswith(CLIENT_REDIRECT):
+        page = body.decode()
+        m = re.search(r'name="handle" value="([^"]+)"', page)
+        if not m:
+            print("consent page missing:", status, page[:300])
+            return None
+        status, url, body = b.follow("POST", HUB + "/authorize", {"handle": html.unescape(m.group(1)), "decision": "approve"}, stop_at=CLIENT_REDIRECT)
+    if not url.startswith(CLIENT_REDIRECT):
+        return None
+    params = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    if "code" not in params:
+        return None
+    status, hdrs, body = b.request("POST", HUB + "/token", {
+        "grant_type": "authorization_code", "code": params["code"][0], "redirect_uri": CLIENT_REDIRECT,
+        "client_id": client["client_id"], "code_verifier": verifier, "resource": HUB + "/mcp",
+    })
+    tok = json.loads(body)
+    return tok.get("access_token")
+
+
+# -- agent process -----------------------------------------------------------------------------------
+class AgentProc:
+    def __init__(self, key: str, sim_port: int, device_id="mho934", extra_device=""):
+        self.dir = tempfile.mkdtemp(prefix="benchlink-e2e-")
+        self.cfg = os.path.join(self.dir, "agent.toml")
+        ws = HUB.replace("http://", "ws://").replace("https://", "wss://")
+        with open(self.cfg, "w") as f:
+            f.write(f'[hub]\nurl = "{ws}"\n[logging]\nfile = "{self.dir}/agent.log"\nlevel = "INFO"\n'
+                    f'[[device]]\nid = "{device_id}"\ndriver = "rigol_mho"\nkey = "{key}"\nhost = "127.0.0.1"\nport = {sim_port}\n' + extra_device)
+        self.proc = None
+
+    def start(self):
+        env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, "agent"), NO_PROXY="localhost,127.0.0.1")
+        self.proc = subprocess.Popen([AGENT_PY, "-m", "benchlink_agent", "-c", self.cfg], env=env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def log(self) -> str:
+        try:
+            return open(os.path.join(self.dir, "agent.log")).read()
+        except OSError:
+            return ""
+
+    def stop(self, sig=signal.SIGTERM):
+        if self.proc and self.proc.poll() is None:
+            self.proc.send_signal(sig)
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+def wait_for(cond, timeout, interval=0.5):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            if cond():
+                return time.time() - t0
+        except Exception:
+            pass
+        time.sleep(interval)
+    return None
+
+
+def device(m: Mcp, did="mho934"):
+    devs = json.loads(text_of(m.tool("list_devices")))
+    return next((d for d in devs if d["id"] == did), None)
+
+
+# -- main --------------------------------------------------------------------------------------------
+def main() -> int:
+    gh = http.server.ThreadingHTTPServer(("127.0.0.1", FAKE_GH_PORT), FakeGitHub)
+    threading.Thread(target=gh.serve_forever, daemon=True).start()
+
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    sim = FakeRigol(fragment=True, seed=7)
+    sim_port = asyncio.run_coroutine_threadsafe(sim.start(), loop).result()
+
+    # Dashboard: login, device, key
+    admin = Browser()
+    page = dashboard_login(admin, "alice")
+    check("dashboard login with allowed GitHub user", "Add device" in page)
+    csrf = csrf_of(page)
+    for leftover in ("mho934", "esp32-test"):  # from an earlier run
+        if f"<b>{leftover}</b>" in page:
+            dash_post(admin, "/dashboard/devices/delete", csrf, device_id=leftover)
+    check("dashboard refuses disallowed user", "not allowed" in dashboard_login(Browser(), "mallory"))
+    page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="mho934", label="bench scope")
+    m = re.search(r'<div class="key">([^<]+)</div>', page)
+    if not check("add device shows the key once", bool(m)):
+        print(page[:2000])
+        return 1
+    key = html.unescape(m.group(1))
+    page = dash_post(admin, "/", csrf) if False else admin.follow("GET", HUB + "/")[2].decode()
+    check("key is not shown again", key not in page)
+    check("csrf required", "invalid form token" in dash_post(admin, "/dashboard/keys/new", "wrong", device_id="mho934"))
+
+    # MCP OAuth
+    user = Browser()
+    token = mcp_oauth(user, "alice")
+    if not check("MCP OAuth flow (register, PKCE, consent, GitHub) yields a token", bool(token)):
+        return 1
+    check("MCP OAuth refused for a disallowed GitHub user", mcp_oauth(Browser(), "mallory") is None)
+    mcp = Mcp(token)
+    init = mcp.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1"}})
+    check("MCP initialize", init.get("result", {}).get("serverInfo", {}).get("name") == "benchlink", str(init)[:200])
+    tools = {t["name"] for t in mcp.rpc("tools/list")["result"]["tools"]}
+    check("tools/list has the fixed tool set", tools == {"list_devices", "describe_device", "call", "scpi", "emergency_stop", "get_audit_log"}, str(tools))
+    check("unauthenticated MCP request gets 401", Mcp("bogus").rpc("tools/list").get("http_error") == 401)
+
+    # Agent
+    agent = AgentProc(key, sim_port)
+    agent.start()
+    t = wait_for(lambda: (device(mcp) or {}).get("online"), 20)
+    # 1
+    check("1. list_devices shows mho934 online", t is not None, f"after {t:.1f} s" if t else agent.log()[-500:])
+    desc = json.loads(text_of(mcp.tool("describe_device", device_id="mho934")))
+    names = {a["name"] for a in desc["actions"]}
+    check("1. describe_device shows the Rigol actions", {"screenshot", "get_settings", "get_waveform", "measure", "run", "stop", "single", "emergency_stop", "scpi"} <= names, str(sorted(names)))
+    # 2
+    r = mcp.tool("scpi", device_id="mho934", command="*IDN?")
+    check("2. scpi *IDN? returns the identity", "MHO934" in text_of(r), text_of(r))
+    # 3
+    r = mcp.tool("call", device_id="mho934", action="screenshot")
+    imgs = [c for c in r["content"] if c["type"] == "image"]
+    check("3. screenshot returns a PNG image (chunked transfer)", bool(imgs) and base64.b64decode(imgs[0]["data"]) == sim.png and imgs[0]["mimeType"] == "image/png")
+    # 4
+    s = json.loads(text_of(mcp.tool("call", device_id="mho934", action="get_settings")))
+    check("4. get_settings returns plausible values", s["channels"]["CHAN1"]["scale_v_div"] == 1 and s["trigger"]["status"] == "AUTO")
+    w = json.loads(text_of(mcp.tool("call", device_id="mho934", action="get_waveform", args={"channel": "CHAN1", "output": "summary"})))["summary"]
+    check("4. get_waveform summary: 3 Vpp, 1 kHz", abs(w["vpp_v"] - 3.0) < 0.1 and abs(w["frequency_hz"] - 1000) < 20, json.dumps(w))
+    w2 = json.loads(text_of(mcp.tool("call", device_id="mho934", action="get_waveform", args={"channel": "CHAN2"})))["summary"]
+    check("4. get_waveform DC level 1.25 V", abs(w2["mean_v"] - 1.25) < 0.01, str(w2["mean_v"]))
+    r = mcp.tool("call", device_id="mho934", action="get_waveform", args={"channel": "CHAN9"})
+    check("invalid args rejected by the hub", r.get("isError") and "channel" in text_of(r), text_of(r)[:150])
+
+    # 7 read-only
+    page = dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="1")
+    r = mcp.tool("scpi", device_id="mho934", command=":RUN")
+    check("7. read-only: scpi :RUN refused", r.get("isError") and "read-only" in text_of(r), text_of(r))
+    r = mcp.tool("call", device_id="mho934", action="stop")
+    check("7. read-only: mutating action refused", r.get("isError") and "read-only" in text_of(r))
+    r = mcp.tool("scpi", device_id="mho934", command="*IDN?")
+    check("7. read-only: scpi *IDN? still works", not r.get("isError") and "MHO934" in text_of(r))
+    check("7. read-only: no :RUN reached the instrument", ":RUN" not in sim.commands)
+    dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="0")
+
+    # 8 serial execution
+    sim.latency_s = 1.0
+    n_before = len(sim.commands)
+    with ThreadPoolExecutor(2) as ex:
+        t0 = time.time()
+        futs = [ex.submit(mcp.tool, "scpi", device_id="mho934", command="*IDN?") for _ in range(2)]
+        outs = [f.result() for f in futs]
+        dt = time.time() - t0
+    check("8. two parallel calls both succeed", all("MHO934" in text_of(o) for o in outs))
+    check("8. ...and run one after the other", dt >= 1.9, f"{dt:.2f} s for two 1 s requests")
+    sim.latency_s = 0
+
+    # 9 emergency stop while a long request is queued
+    sim.gen_out = {1: 1, 2: 1}
+    sim.latency_s = 3.0
+    with ThreadPoolExecutor(3) as ex:
+        long1 = ex.submit(mcp.tool, "call", device_id="mho934", action="screenshot")
+        time.sleep(0.3)
+        long2 = ex.submit(mcp.tool, "call", device_id="mho934", action="identify")  # queued behind it
+        time.sleep(0.3)
+        t0 = time.time()
+        r = mcp.tool("emergency_stop", device_id="all")
+        dt = time.time() - t0
+        estop_ok = not r.get("isError")
+        outputs_off = sim.gen_out == {1: 0, 2: 0}
+        sim.latency_s = 0
+        long1.result(), long2.result()
+    check("9. emergency_stop(all) succeeds while a long request is queued", estop_ok and outputs_off, text_of(r)[:200])
+    check("9. ...without waiting for the queue", dt < 2.5, f"{dt:.2f} s")
+
+    # read-only switched on while a mutating request waits in the queue
+    sim.latency_s = 2.0
+    with ThreadPoolExecutor(2) as ex:
+        slow = ex.submit(mcp.tool, "call", device_id="mho934", action="identify")
+        time.sleep(0.3)
+        queued = ex.submit(mcp.tool, "call", device_id="mho934", action="run")  # waits behind it
+        time.sleep(0.3)
+        dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="1")
+        sim.latency_s = 0
+        slow.result()
+        r = queued.result()
+    check("read-only also stops requests already waiting in the queue", r.get("isError") and "read-only" in text_of(r), text_of(r)[:120])
+    dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="0")
+
+    # control page (manual use from the dashboard)
+    st, _, body = admin.request("GET", HUB + "/devices/mho934")
+    check("control page renders with actions and SCPI console", st == 200 and b"SCPI console" in body and b'"get_waveform"' in body)
+    api_h = {"Content-Type": "application/json", "X-CSRF-Token": csrf, "Origin": HUB}
+    st, _, body = admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "identify", "args": {}}), api_h)
+    check("control API runs an action", st == 200 and "MHO934" in body.decode(), body[:120].decode())
+    st, _, body = admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "identify"}), dict(api_h, **{"X-CSRF-Token": "x"}))
+    check("control API requires the CSRF token", st == 403)
+    st, _, body = Browser().request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "identify"}), api_h)
+    check("control API requires a login", st == 401)
+    audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="mho934", limit=3)))
+    check("manual calls are audited as dashboard:<login>", audit[0]["caller"] == "dashboard:alice", str(audit[0]))
+
+    # 6 wrong key, key in hello, revoke
+    import websockets.sync.client as wsc
+
+    ws_url = HUB.replace("http", "ws") + "/device/connect"
+    try:
+        wsc.connect(ws_url, additional_headers={"Authorization": "Bearer " + "x" * 43}, proxy=None).close()
+        rejected = False
+    except Exception as exc:
+        rejected = "401" in str(exc)
+    check("6. wrong key is rejected (HTTP 401)", rejected)
+    page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="esp32-test")
+    key2 = html.unescape(re.search(r'<div class="key">([^<]+)</div>', page).group(1))
+    manifest = {"vendor": "x", "model": "y", "kind": "power_supply", "description": "", "supports_scpi": False,
+                "actions": [{"name": "emergency_stop", "description": "", "input_schema": {"type": "object"}, "mutating": True}]}
+    with wsc.connect(ws_url + "?device_id=esp32-test", proxy=None) as c:
+        c.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "esp32-test", "agent_version": "esp", "key": "wrong", "manifest": manifest}))
+        m1 = json.loads(c.recv(timeout=5))
+        check("6. wrong key in hello is rejected", m1.get("code") == "unauthorized", str(m1))
+    with wsc.connect(ws_url + "?device_id=esp32-test", proxy=None) as c:
+        c.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "esp32-test", "agent_version": "esp", "key": key2, "manifest": manifest}))
+        m1 = json.loads(c.recv(timeout=5))
+        check("key in hello (ESP32 style) is accepted", m1.get("type") == "welcome", str(m1))
+        c.send('{"type":"ping"}')
+        check("exact ping gets the auto-response pong", c.recv(timeout=5) == '{"type":"pong"}')
+        c.send('{"type":"brand_new"}')
+        check("unknown message type answered with error", json.loads(c.recv(timeout=5)).get("code") == "unknown_type")
+
+    keys_page = admin.follow("GET", HUB + "/")[2].decode()
+    key_ids = re.findall(r'name="key_id" value="([^"]+)"', keys_page)
+    # the first key listed for mho934: find the form within the mho934 row
+    row = keys_page[keys_page.index("<b>mho934</b>"):]
+    kid = re.search(r'name="key_id" value="([^"]+)"', row).group(1)
+    t0 = time.time()
+    page = dash_post(admin, "/dashboard/keys/revoke", csrf, key_id=kid)
+    check("6. revoking the key disconnects the device", "disconnected" in page, re.sub(r"<[^>]+>", " ", page)[:0])
+    t = wait_for(lambda: not (device(mcp) or {}).get("online"), 5)
+    check("6. ...device shown offline", t is not None)
+    time.sleep(2)
+    check("6. agent saw close code 4403", "4403" in agent.log())
+    agent.stop()
+
+    # 5 offline detection and reconnect, with a new key
+    page = dash_post(admin, "/dashboard/keys/new", csrf, device_id="mho934")
+    key3 = html.unescape(re.search(r'<div class="key">([^<]+)</div>', page).group(1))
+    agent = AgentProc(key3, sim_port)
+    agent.start()
+    check("5. agent with new key connects", wait_for(lambda: (device(mcp) or {}).get("online"), 20) is not None)
+    agent.stop(signal.SIGKILL)
+    t = wait_for(lambda: not (device(mcp) or {}).get("online"), 75)
+    check("5. killed agent -> offline within ~60 s", t is not None, f"{t:.1f} s" if t else "")
+    agent.start()
+    t = wait_for(lambda: (device(mcp) or {}).get("online"), 20)
+    check("5. restarted agent reconnects by itself", t is not None)
+    time.sleep(1)
+    if os.environ.get("E2E_SLOW"):
+        agent.proc.send_signal(signal.SIGSTOP)  # hangs: socket stays open, no pings
+        t = wait_for(lambda: not (device(mcp) or {}).get("online"), 100, 2)
+        check("5. hung agent (no pings) -> offline after ~60 s", t is not None and t > 30, f"{t:.1f} s" if t is not None else "")
+        agent.proc.send_signal(signal.SIGCONT)
+        t = wait_for(lambda: (device(mcp) or {}).get("online"), 90, 2)
+        check("5. resumed agent reconnects", t is not None, f"{t:.1f} s" if t else agent.log()[-1500:])
+
+    # clean shutdown sends no commands
+    n = len(sim.commands)
+    agent.stop(signal.SIGTERM)
+    time.sleep(1)
+    check("clean shutdown sends no commands to the instrument", len(sim.commands) == n)
+    check("agent logged a clean stop", "stopped" in agent.log())
+
+    # 10 audit log
+    audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="mho934", limit=100)))
+    actions = {a["action"] for a in audit}
+    check("10. audit log has the requests", {"scpi", "screenshot", "get_settings", "get_waveform", "emergency_stop"} <= actions, str(sorted(actions)))
+    check("10. audit log records the caller and refusals", any(a["caller"] == "alice" and not a["ok"] and "read-only" in (a["error"] or "") for a in audit))
+    page = admin.follow("GET", HUB + "/")[2].decode()
+    check("10. dashboard shows the audit log", "get_waveform" in page and "Recent requests" in page)
+    dash_post(admin, "/dashboard/devices/delete", csrf, device_id="esp32-test")
+
+    failed = [r for r in results if not r[1]]
+    print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

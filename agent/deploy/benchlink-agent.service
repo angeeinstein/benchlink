@@ -1,0 +1,33 @@
+# systemd unit for benchlink-agent (e.g. in a Debian/Ubuntu LXC).
+# Install:
+#   sudo useradd --system --home /opt/benchlink-agent --shell /usr/sbin/nologin benchlink
+#   sudo cp -r agent /opt/benchlink-agent && cd /opt/benchlink-agent
+#   sudo python3 -m venv .venv && sudo .venv/bin/pip install -r requirements.txt
+#   sudo cp agent.example.toml agent.toml && sudo nano agent.toml
+#   sudo install -m 600 -o benchlink /dev/null /etc/benchlink-agent.env   # BENCHLINK_KEY_MHO934=...
+#   sudo cp deploy/benchlink-agent.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now benchlink-agent
+#   journalctl -u benchlink-agent -f
+[Unit]
+Description=benchlink agent (lab instruments -> benchlink hub)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=benchlink
+WorkingDirectory=/opt/benchlink-agent
+EnvironmentFile=-/etc/benchlink-agent.env
+ExecStart=/opt/benchlink-agent/.venv/bin/python -m benchlink_agent -c /opt/benchlink-agent/agent.toml
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/benchlink-agent
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

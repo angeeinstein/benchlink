@@ -1,0 +1,308 @@
+# benchlink setup
+
+Step by step, from nothing to "Claude can see my oscilloscope". Steps 1–4 need your GitHub and
+Cloudflare accounts; nothing in this repository does them for you.
+
+Placeholders used below:
+
+| Placeholder | Example |
+|---|---|
+| `<host>` | `benchlink.angeeinstein.stream` (already configured in `worker/wrangler.jsonc`) |
+| `<login>` | your GitHub login |
+
+Requirements: Node.js 20 or newer (for wrangler), Python 3.10 or newer (for the agent), a Cloudflare
+account (the free plan is enough) and a GitHub account.
+
+**Login mode.** benchlink supports two ways to log in. Both protect the MCP endpoint *and* the
+dashboard; devices always use their own keys.
+
+| `AUTH_MODE` | Who does the login | What you set up |
+|---|---|---|
+| `github` (default) | benchlink is the OAuth server; you sign in with GitHub | a GitHub OAuth app (step 1) and its secrets |
+| `access` | Cloudflare Access in front of the hostname (your existing Zero Trust setup) | two Access applications, see [Alternative: Cloudflare Access](#alternative-cloudflare-access) |
+
+The steps below are for `github` mode. For `access` mode, skip step 1, follow step 2 (D1 and KV),
+then the Access section at the end.
+
+---
+
+## 1. Create the GitHub OAuth app
+
+GitHub → Settings → Developer settings → **OAuth Apps** → **New OAuth App**:
+
+| Field | Value |
+|---|---|
+| Application name | `benchlink` |
+| Homepage URL | `https://<host>` |
+| Authorization callback URLs (redirect URIs) | `https://<host>/callback` **and** `https://<host>/callback/dashboard` |
+| Wildcard / sub-path matching | **off** |
+
+The form takes a list of redirect URIs. Register both URLs explicitly: `/callback` is used when
+claude.ai or Claude Code log in, `/callback/dashboard` when you log in to the dashboard. GitHub
+matches sub-paths only when wildcard matching is enabled, and benchlink does not need that, so
+leave it off and list both.
+
+Click **Register application**, then **Generate a new client secret**. Keep the client ID and secret
+for step 3.
+
+For local development with `wrangler dev`, create a second OAuth app with homepage
+`http://localhost:8787` and the redirect URIs `http://localhost:8787/callback` and
+`http://localhost:8787/callback/dashboard` (wildcard off).
+
+## 2. Create the Cloudflare resources
+
+The D1 database `benchlink` and the KV namespace `OAUTH_KV` already exist; their ids are in
+`worker/wrangler.jsonc` (`d1_databases[0].database_id`, `kv_namespaces[0].id`). These ids are not
+secrets. To create them again (e.g. in another account): dashboard → **Storage & Databases** →
+**D1** → Create (`benchlink`, automatic location) and **KV** → Create (`OAUTH_KV`), then put the new
+ids into `wrangler.jsonc`.
+
+`vars.MCP_RESOURCE` is already set to `https://<host>/mcp`. Every OAuth token is bound to this URL,
+so it must be exactly the URL you enter in claude.ai.
+
+The database tables are created by the deploy command (step 3). The Durable Object (`DeviceHub`)
+needs no manual step: its migration (`v1`, SQLite-backed) is in `wrangler.jsonc` and runs on the
+first deploy.
+
+## 3. Deploy from GitHub (Workers Builds)
+
+Cloudflare builds and deploys the Worker from this repository on every push; nothing has to run on
+your machine.
+
+Dashboard → **Workers & Pages** → **Create** → **Import a repository** → `angeeinstein/benchlink`:
+
+| Setting | Value |
+|---|---|
+| Project name | `benchlink` (must match `"name"` in `wrangler.jsonc`) |
+| Production branch | `main` (or the branch you deploy from) |
+| Root directory | `worker` |
+| Build command | *(empty: wrangler bundles the TypeScript; dependencies are installed automatically)* |
+| Deploy command | `npx wrangler d1 migrations apply benchlink --remote && npx wrangler deploy` |
+
+The deploy command first applies new database migrations (on the first build: creates the
+tables), then deploys. The API token that Workers Builds creates has no D1 permission: in
+**My Profile** → **API Tokens**, edit the build token and add **Account → D1 → Edit**, otherwise
+the migration step fails. The custom domain (step 5) is also created by the deploy; if the build
+log shows a permission error there, add **Zone → DNS → Edit** for the zone to the same token.
+
+The first build creates the Worker. Until step 4 is done, every page answers "benchlink is not
+configured" and names the missing secrets.
+
+## 4. Set the secrets
+
+Worker `benchlink` → **Settings** → **Variables and Secrets** → **Add**, type **Secret**:
+
+| Name | Value |
+|---|---|
+| `GITHUB_CLIENT_ID` | from step 1 |
+| `GITHUB_CLIENT_SECRET` | from step 1 |
+| `COOKIE_ENCRYPTION_KEY` | 64 random hex characters, e.g. `openssl rand -hex 32` or a password generator |
+| `ALLOWED_GITHUB_LOGINS` | your GitHub login (comma-separated for more people) |
+
+Saving deploys a new version; later builds keep the secrets.
+
+Only the GitHub logins in `ALLOWED_GITHUB_LOGINS` get an MCP token or a dashboard session. The check
+also runs on every MCP request, so removing a login takes effect immediately.
+
+Check the deployment:
+
+```bash
+curl https://<host>/healthz                                   # ok
+curl https://<host>/.well-known/oauth-protected-resource/mcp  # shows "resource": "https://<host>/mcp"
+```
+
+If the resource URL is wrong, fix `MCP_RESOURCE` in `wrangler.jsonc` and push.
+
+**Deploying from your machine instead** (equivalent, from the `worker` folder):
+
+```bash
+npm install && npx wrangler login
+npx wrangler d1 migrations apply benchlink --remote
+npx wrangler secret put GITHUB_CLIENT_ID   # likewise GITHUB_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY, ALLOWED_GITHUB_LOGINS
+npx wrangler deploy
+```
+
+## 5. The custom domain
+
+The hostname is already configured in `worker/wrangler.jsonc`:
+
+```jsonc
+"routes": [{ "pattern": "benchlink.angeeinstein.stream", "custom_domain": true }]
+```
+
+The `angeeinstein.stream` zone must be in the same Cloudflare account you logged in to with
+`wrangler login`. On the first `npx wrangler deploy`, Cloudflare creates the DNS record and the
+certificate for `benchlink.angeeinstein.stream`. If a DNS record with that name already exists,
+the deploy fails: delete the record and deploy again.
+
+The Worker is also reachable at its workers.dev URL, but OAuth tokens are bound to
+`MCP_RESOURCE`, so use `https://<host>` everywhere. To switch the workers.dev URL off, add
+`"workers_dev": false` to `wrangler.jsonc`.
+
+To use another hostname, change the route, `MCP_RESOURCE` and the two redirect URIs of the GitHub
+OAuth app together.
+
+## 6. Add the device in the dashboard
+
+Open `https://<host>/` and sign in with GitHub. Under **Devices**, enter `mho934` and click
+**Add device and create key**. The key (43 characters) is shown **once**: copy it now. The hub
+stores only its SHA-256 hash.
+
+From the dashboard you can also:
+
+- create another key for a device (**New key**);
+- **Revoke** a key, which disconnects the device immediately;
+- make a device **read-only**: mutating actions and non-query SCPI commands are then refused;
+- run the **emergency stop** for one device or for all;
+- see the recent requests (audit log) and device events;
+- **control a device by hand**: click its name to open its control page, with a screenshot view
+  (refresh button, optional auto-refresh), a form for every action in the device's manifest
+  (waveforms are plotted), an SCPI console, and an emergency stop. These requests use the same queue,
+  read-only rules and audit log as Claude's (caller `dashboard:<login>`).
+
+## 7. Configure and start the agent
+
+The agent runs on a machine that can reach the scope on the LAN (your PC or an LXC container).
+
+```bash
+cd agent
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt        # Windows: .venv\Scripts\pip install -r requirements.txt
+cp agent.example.toml agent.toml
+```
+
+Edit `agent.toml`:
+
+- `[hub] url = "wss://<host>"`
+- `[[device]] id = "mho934"`, `driver = "rigol_mho"`, `host = "<scope IP>"`, `port = 5555`
+- the key: preferably `key_env = "BENCHLINK_KEY_MHO934"` and set that environment variable, or
+  `key_file = "mho934.key"` (both `agent.toml` and `*.key` are git-ignored).
+
+Test the configuration and the scope connection without the hub (read-only):
+
+```bash
+.venv/bin/python -m benchlink_agent -c agent.toml check
+.venv/bin/python -m benchlink_agent -c agent.toml local mho934 identify
+```
+
+Then run it:
+
+- **Windows:** double-click `start_agent.cmd`, or run it in a terminal. To set the key for the
+  current user: `setx BENCHLINK_KEY_MHO934 "<key>"` (open a new terminal afterwards).
+- **Linux / LXC with systemd:** follow the comments in `deploy/benchlink-agent.service`. Put
+  `BENCHLINK_KEY_MHO934=<key>` into `/etc/benchlink-agent.env` (mode 600).
+- **Termux on the scope (phase 2):** `pkg install python`, copy the `agent` folder,
+  `pip install websockets`, set `host = "127.0.0.1"` and use `deploy/termux-boot-benchlink.sh`
+  with the Termux:Boot app.
+
+The dashboard should now show `mho934` as online. The agent logs to the console and to
+`benchlink-agent.log`.
+
+## 8. Connect claude.ai and Claude Code
+
+**claude.ai:** Settings → **Connectors** → **Add custom connector**. Name `benchlink`, URL
+`https://<host>/mcp`. Leave client ID and secret empty: claude.ai registers itself (dynamic client
+registration). Click **Connect**, approve on the benchlink consent page, then sign in with GitHub.
+In a chat, enable the connector under the tools menu.
+
+**Claude Code:**
+
+```bash
+claude mcp add --transport http benchlink https://<host>/mcp
+```
+
+Then run `/mcp` in Claude Code and choose **Authenticate**.
+
+**MCP Inspector (debugging):** `npx @modelcontextprotocol/inspector`, transport "Streamable HTTP",
+URL `https://<host>/mcp`.
+
+Try: "List my benchlink devices", "Take a screenshot of the scope", "What is the frequency on
+channel 1?".
+
+## 9. First session with the real scope
+
+Follow [HARDWARE_CHECKS.md](HARDWARE_CHECKS.md). It lists the read-only checks, and marks the few
+steps that change the scope's state.
+
+---
+
+## Alternative: Cloudflare Access
+
+Use your existing Cloudflare Zero Trust login instead of GitHub. Access does the login for the
+dashboard (normal browser login) and for MCP clients ("Managed OAuth": Access acts as the OAuth
+server for claude.ai and Claude Code). No GitHub OAuth app is needed.
+
+The Worker does not rely on Access being in front of it: it verifies the signed Access token
+(`Cf-Access-Jwt-Assertion`) on every request itself. A request that reaches the Worker another
+way (e.g. the workers.dev URL) has no valid token and is refused.
+
+1. **Hostname.** Give the Worker a hostname on your zone (step 5, e.g. `bench.<your-domain>`).
+2. **Access application for benchlink.** Zero Trust → **Access controls** → **Applications** →
+   **Add an application** → **Self-hosted**:
+   - Domain: `bench.<your-domain>` (no path).
+   - Policy: **Allow**, include your email (or a group you already use). Login methods: your usual ones.
+   - **Advanced settings** → turn on **Managed OAuth**:
+     - **Allowed redirect URIs**: `https://claude.ai/api/mcp/auth_callback`
+     - **Allow localhost clients**: on (Claude Code and MCP Inspector use a localhost callback)
+     - Suggested: access token lifetime 15 minutes, grant session duration 2 weeks.
+   - Save, then copy the **Application Audience (AUD) Tag** from the application's overview.
+3. **Access application for devices.** Add a second **Self-hosted** application for
+   `bench.<your-domain>` with path `device/connect` and a policy with action **Bypass**, include
+   **Everyone**. Devices authenticate with their benchlink keys and cannot do an Access login; the
+   more specific path wins over the application from step 2.
+4. **Worker settings** in `worker/wrangler.jsonc`:
+   ```jsonc
+   "AUTH_MODE": "access",
+   "ACCESS_TEAM_DOMAIN": "https://<your-team>.cloudflareaccess.com",
+   "ACCESS_AUD": "<AUD tag from step 2>"
+   ```
+   Secrets: only `COOKIE_ENCRYPTION_KEY` (`openssl rand -hex 32`) is required. Optional:
+   `ALLOWED_EMAILS` (comma-separated) as a second allowlist on top of the Access policy; if it is
+   not set, everyone the Access policy lets through is allowed. The GitHub secrets and
+   `MCP_RESOURCE` are not used in this mode. The KV namespace from step 2 must still exist.
+5. `npx wrangler deploy`, then continue with steps 6–8 using `https://bench.<your-domain>`. When you
+   open the dashboard or connect claude.ai, you see your normal Access login.
+
+Not yet tested with the real claude.ai: whether claude.ai completes Access's Managed OAuth flow
+(it must send the RFC 8707 `resource` parameter, which the current MCP specification requires). If
+connecting fails, check the Access logs (Zero Trust → Logs → Access). You can switch back to
+`AUTH_MODE = "github"` at any time without other changes.
+
+## Local development
+
+```bash
+cd worker
+cp .dev.vars.example .dev.vars        # use the credentials of your localhost GitHub OAuth app
+npx wrangler d1 migrations apply benchlink --local
+npx wrangler dev                      # http://localhost:8787
+```
+
+`.dev.vars` sets `MCP_RESOURCE=http://localhost:8787/mcp` (overriding the deployed URL in
+`wrangler.jsonc`), so use `http://localhost:8787`, not `127.0.0.1`.
+Point an agent at `ws://localhost:8787`.
+
+Tests:
+
+```bash
+cd worker && npm test                                      # Worker unit tests (vitest)
+cd agent && .venv/bin/python -m unittest discover -s tests # agent unit tests (or: pytest)
+```
+
+For the end-to-end tests with a simulated scope, a fake GitHub and a fake Cloudflare Access, see
+[../e2e/README.md](../e2e/README.md).
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| claude.ai: "couldn't connect" | `MCP_RESOURCE` must be exactly the URL you entered; check `/.well-known/oauth-protected-resource/mcp` |
+| "GitHub user … is not allowed" | `ALLOWED_GITHUB_LOGINS` (logins, comma-separated, case does not matter) |
+| GitHub says "redirect_uri is not associated with this application" | the OAuth app must list both `https://<host>/callback` and `https://<host>/callback/dashboard` as redirect URIs (step 1) |
+| Agent: "hub refused the WebSocket upgrade: HTTP 401" | wrong or revoked key, or the key belongs to another device id |
+| Agent connects, then gets close code 4409 | a second agent with the same key is running; the newer connection wins |
+| Device shows offline although the agent runs | the agent log; the hub marks a device offline after 60 s without traffic |
+| Build fails: database or KV namespace not found | the ids in `wrangler.jsonc` must belong to the Cloudflare account you deploy to (step 2) |
+| Build fails at `d1 migrations apply` with an authentication or permission error | add **D1 → Edit** to the Workers Builds API token (step 3) |
+| Every page says "benchlink is not configured" | the message lists the missing secrets or vars for the current `AUTH_MODE` |
+| Access mode: "Cloudflare Access token rejected: token is for another Access application" | `ACCESS_AUD` must be the AUD tag of the application in step 2 of the Access section |
+| Access mode: device gets an Access login page or HTTP 302/403 | the Bypass application for `device/connect` is missing |

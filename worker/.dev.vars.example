@@ -1,0 +1,7 @@
+# Local development secrets for `wrangler dev` (copy to .dev.vars, which is git-ignored).
+GITHUB_CLIENT_ID=<client id of your *development* GitHub OAuth app>
+GITHUB_CLIENT_SECRET=<its client secret>
+COOKIE_ENCRYPTION_KEY=<output of: openssl rand -hex 32>
+ALLOWED_GITHUB_LOGINS=<your-github-login>
+# wrangler.jsonc points MCP_RESOURCE at the deployed host; local runs use localhost.
+MCP_RESOURCE=http://localhost:8787/mcp
