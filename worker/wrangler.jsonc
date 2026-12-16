@@ -24,11 +24,11 @@
     {
       "binding": "DB",
       "database_name": "benchlink",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "29ada4f2-b926-4aa5-9f70-d3eedcb152ef",
       "migrations_dir": "migrations"
     }
   ],
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "6119dc024ff248df94dde2ed2ffc25bd" }],
   "observability": { "enabled": true },
   // "host" keeps local requests on localhost; otherwise wrangler dev rewrites them to the route below.
   "dev": { "port": 8787, "host": "localhost:8787" },

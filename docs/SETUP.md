@@ -51,57 +51,76 @@ For local development with `wrangler dev`, create a second OAuth app with homepa
 
 ## 2. Create the Cloudflare resources
 
-```bash
-cd worker
-npm install
-npx wrangler login                                # opens the browser
-npx wrangler d1 create benchlink                  # prints a database_id
-npx wrangler kv namespace create OAUTH_KV         # prints an id
-```
-
-Put both ids into `worker/wrangler.jsonc` in place of the placeholder zeros (`d1_databases[0].database_id`
-and `kv_namespaces[0].id`). These ids are not secrets.
+The D1 database `benchlink` and the KV namespace `OAUTH_KV` already exist; their ids are in
+`worker/wrangler.jsonc` (`d1_databases[0].database_id`, `kv_namespaces[0].id`). These ids are not
+secrets. To create them again (e.g. in another account): dashboard → **Storage & Databases** →
+**D1** → Create (`benchlink`, automatic location) and **KV** → Create (`OAUTH_KV`), then put the new
+ids into `wrangler.jsonc`.
 
 `vars.MCP_RESOURCE` is already set to `https://<host>/mcp`. Every OAuth token is bound to this URL,
 so it must be exactly the URL you enter in claude.ai.
 
-Create the database tables:
+The database tables are created by the deploy command (step 3). The Durable Object (`DeviceHub`)
+needs no manual step: its migration (`v1`, SQLite-backed) is in `wrangler.jsonc` and runs on the
+first deploy.
 
-```bash
-npx wrangler d1 migrations apply benchlink --remote
-```
+## 3. Deploy from GitHub (Workers Builds)
 
-The Durable Object (`DeviceHub`) needs no manual step: its migration (`v1`, SQLite-backed) is in
-`wrangler.jsonc` and runs on the first deploy.
+Cloudflare builds and deploys the Worker from this repository on every push; nothing has to run on
+your machine.
 
-## 3. Set the secrets
+Dashboard → **Workers & Pages** → **Create** → **Import a repository** → `angeeinstein/benchlink`:
 
-```bash
-npx wrangler secret put GITHUB_CLIENT_ID          # from step 1
-npx wrangler secret put GITHUB_CLIENT_SECRET      # from step 1
-npx wrangler secret put COOKIE_ENCRYPTION_KEY     # paste the output of: openssl rand -hex 32
-npx wrangler secret put ALLOWED_GITHUB_LOGINS     # <login>  (comma-separated for more people)
-```
+| Setting | Value |
+|---|---|
+| Project name | `benchlink` (must match `"name"` in `wrangler.jsonc`) |
+| Production branch | `main` (or the branch you deploy from) |
+| Root directory | `worker` |
+| Build command | *(empty: wrangler bundles the TypeScript; dependencies are installed automatically)* |
+| Deploy command | `npx wrangler d1 migrations apply benchlink --remote && npx wrangler deploy` |
 
-On the first `secret put`, wrangler may ask whether to create the Worker: answer yes.
+The deploy command first applies new database migrations (on the first build: creates the
+tables), then deploys. The API token that Workers Builds creates has no D1 permission: in
+**My Profile** → **API Tokens**, edit the build token and add **Account → D1 → Edit**, otherwise
+the migration step fails. The custom domain (step 5) is also created by the deploy; if the build
+log shows a permission error there, add **Zone → DNS → Edit** for the zone to the same token.
+
+The first build creates the Worker. Until step 4 is done, every page answers "benchlink is not
+configured" and names the missing secrets.
+
+## 4. Set the secrets
+
+Worker `benchlink` → **Settings** → **Variables and Secrets** → **Add**, type **Secret**:
+
+| Name | Value |
+|---|---|
+| `GITHUB_CLIENT_ID` | from step 1 |
+| `GITHUB_CLIENT_SECRET` | from step 1 |
+| `COOKIE_ENCRYPTION_KEY` | 64 random hex characters, e.g. `openssl rand -hex 32` or a password generator |
+| `ALLOWED_GITHUB_LOGINS` | your GitHub login (comma-separated for more people) |
+
+Saving deploys a new version; later builds keep the secrets.
 
 Only the GitHub logins in `ALLOWED_GITHUB_LOGINS` get an MCP token or a dashboard session. The check
 also runs on every MCP request, so removing a login takes effect immediately.
 
-## 4. Deploy
-
-```bash
-npx wrangler deploy
-```
-
-Wrangler prints the URLs, including `https://<host>` (step 5). Check it:
+Check the deployment:
 
 ```bash
 curl https://<host>/healthz                                   # ok
 curl https://<host>/.well-known/oauth-protected-resource/mcp  # shows "resource": "https://<host>/mcp"
 ```
 
-If the resource URL is wrong, fix `MCP_RESOURCE` and deploy again.
+If the resource URL is wrong, fix `MCP_RESOURCE` in `wrangler.jsonc` and push.
+
+**Deploying from your machine instead** (equivalent, from the `worker` folder):
+
+```bash
+npm install && npx wrangler login
+npx wrangler d1 migrations apply benchlink --remote
+npx wrangler secret put GITHUB_CLIENT_ID   # likewise GITHUB_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY, ALLOWED_GITHUB_LOGINS
+npx wrangler deploy
+```
 
 ## 5. The custom domain
 
@@ -282,7 +301,8 @@ For the end-to-end tests with a simulated scope, a fake GitHub and a fake Cloudf
 | Agent: "hub refused the WebSocket upgrade: HTTP 401" | wrong or revoked key, or the key belongs to another device id |
 | Agent connects, then gets close code 4409 | a second agent with the same key is running; the newer connection wins |
 | Device shows offline although the agent runs | the agent log; the hub marks a device offline after 60 s without traffic |
-| `wrangler deploy` complains about the database id | replace the placeholder ids in `wrangler.jsonc` (step 2) |
+| Build fails: database or KV namespace not found | the ids in `wrangler.jsonc` must belong to the Cloudflare account you deploy to (step 2) |
+| Build fails at `d1 migrations apply` with an authentication or permission error | add **D1 → Edit** to the Workers Builds API token (step 3) |
 | Every page says "benchlink is not configured" | the message lists the missing secrets or vars for the current `AUTH_MODE` |
 | Access mode: "Cloudflare Access token rejected: token is for another Access application" | `ACCESS_AUD` must be the AUD tag of the application in step 2 of the Access section |
 | Access mode: device gets an Access login page or HTTP 302/403 | the Bypass application for `device/connect` is missing |
