@@ -157,6 +157,11 @@ Open `https://<host>/` and sign in with GitHub. In the **Add a device** card, en
 click **Add device and create key**. The key (43 characters) is shown **once**: copy it now. The
 hub stores only its SHA-256 hash.
 
+Next to the key, **Download agent config** gives a small file with the hub URL, the device, the
+driver for the chosen device type and the key. In the agent window, **Import device file…** adds
+it in one step (or open it as `agent.toml`). The file is built in your browser; delete it after
+importing, since it holds the key.
+
 Click a device card (**Open**) for its device page:
 
 - **Screen**: take a screenshot, enlarge it (click the picture or **Full screen**, Esc closes), or

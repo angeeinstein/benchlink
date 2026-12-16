@@ -1,6 +1,7 @@
 // Real-browser checks of the dashboard forms (Chromium via Playwright).
 // Needs the local Worker (wrangler dev) and the fake GitHub from e2e.py (started by browser_check.py).
 const { chromium } = require("playwright");
+const fs = require("fs");
 const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
 
 (async () => {
@@ -46,6 +47,18 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
   await page.waitForLoadState();
   const body = await page.textContent("body");
   check("browser: add device form is accepted", !body.includes("cross-origin request refused") && (await page.isVisible(".key")), body.slice(0, 120).replace(/\s+/g, " "));
+
+  // agent config download next to the new key (built in the page, for "Import device file…")
+  const cfgBox = page.locator(".agentcfg");
+  await cfgBox.locator("select").selectOption("sim_psu");
+  const [dl] = await Promise.all([page.waitForEvent("download"), cfgBox.locator("a", { hasText: "Download agent config" }).click()]);
+  const dlPath = process.env.BENCHLINK_DOWNLOAD_PATH || "/tmp/benchlink-download.toml";
+  await dl.saveAs(dlPath);
+  const cfgText = fs.readFileSync(dlPath, "utf8");
+  const keyText = (await page.textContent(".key")).trim();
+  check("browser: agent config download has hub, device, driver and key",
+    dl.suggestedFilename() === `benchlink-${id}.toml` && cfgText.includes("[hub]") && cfgText.includes(`id = "${id}"`) &&
+    cfgText.includes('driver = "sim_psu"') && cfgText.includes(`key = "${keyText}"`) && cfgText.includes("v_limit = 25"), cfgText.slice(0, 200));
 
   page.on("dialog", (d) => d.accept());
   await page.goto(`${HUB}/`);
