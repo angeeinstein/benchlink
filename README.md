@@ -27,6 +27,8 @@ can-lab.
 | [`docs/HARDWARE_CHECKS.md`](docs/HARDWARE_CHECKS.md) | checks for the first session with the real scope |
 | [`docs/RIGOL_MHO900.md`](docs/RIGOL_MHO900.md) | SCPI notes for the MHO900 series, results verified on the MHO934 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | design direction: traits, access levels, telemetry, sequences, ESP32 power supply, dashboard |
+| [`docs/DEVICE_SDK.md`](docs/DEVICE_SDK.md) | building your own devices: the three ways to connect, ESP32 library, device test tool (design) |
+| [`docs/ANDROID_AGENT.md`](docs/ANDROID_AGENT.md) | the agent as an Android app for instruments that run Android, installed over ADB (design) |
 | [`e2e/`](e2e) | end-to-end test: Worker + agent + simulated scope + fake GitHub |
 
 ## Dashboard

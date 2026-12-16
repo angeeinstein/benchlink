@@ -20,6 +20,12 @@ better. `PROTOCOL.md` stays the contract for what is implemented.
 5. **Additive protocol changes.** New fields are optional and ignored by those who do not know them
    (`PROTOCOL.md`, versioning rules). New message types are only sent once the other side has
    announced it supports them. Old agents and firmware keep working.
+6. **Generic and reusable, for everyone.** benchlink is meant to be open-sourced and used with
+   other people's instruments and devices: other brands, other kinds of devices, self-built
+   hardware. No part is written for one specific instrument when a generic part plus a driver,
+   profile or configuration can do the same without losing function. Only the instruments on the
+   owner's bench can be tested, so everything else is designed to be tested without hardware
+   (simulators, the device test tool) and documented so others can add their own.
 
 ## Where we are (phase 1, done)
 
@@ -190,6 +196,22 @@ limits.
 - A simulator for it should come first, so the hub and dashboard side can be built and tested
   before the hardware exists: done, the agent driver `sim_psu` (hard limits, short-circuit
   protection, telemetry, access levels). The firmware can copy its manifest.
+
+## 6a. Ways to connect devices: SDK and Android agent
+
+Three ways, all speaking protocol v1 (details in `DEVICE_SDK.md` and `ANDROID_AGENT.md`):
+
+- **Bridge agent** (done): the Python agent on a PC, container or Raspberry Pi, for instruments on
+  the LAN, USB or serial.
+- **Android agent** (planned): an APK installed over ADB on instruments that run Android, such as
+  the Rigol MHO900. Instrument knowledge in profiles and modules; nothing else on the instrument is
+  changed, and uninstalling removes it completely.
+- **Firmware library** (planned): an ESP32 library with a portable, PC-testable core, for
+  self-built devices. The RD60xx power supply becomes an example built on it, not the library's
+  purpose.
+
+A **device test tool** checks any device against the protocol without a hub account, and runs in
+CI against all three.
 
 ## 7. More devices
 
