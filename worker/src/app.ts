@@ -41,7 +41,9 @@ function html(body: string, status = 200, headers?: Headers): Response {
   // No form-action: browsers apply it to the whole redirect chain after the consent form
   // (benchlink -> GitHub -> benchlink -> the MCP client, e.g. claude.ai), which would break login.
   h.set("X-Frame-Options", "DENY");
-  h.set("Referrer-Policy", "no-referrer");
+  // Not "no-referrer": with it, browsers send "Origin: null" on form posts, which the
+  // same-origin check below refuses. "same-origin" still sends nothing to other sites.
+  h.set("Referrer-Policy", "same-origin");
   return new Response(body, { status, headers: h });
 }
 
