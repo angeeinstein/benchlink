@@ -24,6 +24,7 @@ from pathlib import Path
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 
 from . import AGENT_VERSION, config
 from . import main as agent_main
@@ -67,7 +68,7 @@ def save_gui_settings(s: dict) -> None:
 # -- what the device form shows per driver -------------------------------------------------------
 # (key, label, type, default). Top-level fields of [[device]] and fields of [device.options].
 
-SIMULATE = ("simulate", "Built-in simulated scope (nothing real connected)", "bool", False)
+SIMULATE = ("simulate", "Use the built-in simulated scope", "bool", False)
 HOST = ("host", "Instrument IP address", "str", "")
 PORT = ("port", "SCPI port", "int", 5555)
 TIMEOUT = ("timeout_s", "Timeout (s)", "float", 5.0)
@@ -185,6 +186,9 @@ class AgentApp:
         self.config_path = config_path
         self.settings = load_gui_settings()
         self.dirty = False
+        self.change_gen = 0  # bumped by every edit; compared with run_gen to offer a restart
+        self.run_gen = 0
+        self.restart_pending = False
         self.loading = False  # while a file is loaded, variable changes are not edits
         # form fields whose text is not a valid value: (field name -> message); the stored value
         # is the last valid one, so Save and Start refuse while any are left
@@ -203,7 +207,11 @@ class AgentApp:
         self.errors: list[str] = []
 
         root.title(f"benchlink agent – {AGENT_VERSION}")
-        root.minsize(900, 600)
+        # sizes in pixels follow the display scaling (Windows 125 %, 150 %, ...)
+        self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.minsize(min(self.px(940), sw - 40), min(self.px(620), sh - 80))
+        root.geometry(f"{min(self.px(1180), sw - 40)}x{min(self.px(800), sh - 80)}")
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.report_callback_exception = self.on_tk_error
         self.data = self.load_or_default(config_path)
@@ -212,6 +220,9 @@ class AgentApp:
         if self.data["device"]:
             self.select(0)
         self._poll_id = self.root.after(200, self.poll)
+
+    def px(self, n: float) -> int:
+        return int(round(n * self.scale))
 
     def dispose(self) -> None:
         """Stop the timer and detach from logging (before the window is destroyed)."""
@@ -243,22 +254,41 @@ class AgentApp:
 
     def mark_dirty(self, *_):
         self.dirty = True
+        self.change_gen += 1
         self.update_title()
 
     def update_title(self):
-        self.path_label.config(text=str(self.config_path) + ("  (unsaved changes)" if self.dirty else ""))
-        if self.runner.running and self.dirty:
-            self.state_label.config(text="Agent running – save and restart to apply your changes")
+        """Config file line, Save button and the hint next to it: is anything unsaved, does the
+        running agent still use older settings?"""
+        self.path_label.config(text=str(self.config_path))
+        self.save_btn.config(text="Save *" if self.dirty else "Save")
+        running = self.runner.running
+        if self.dirty:
+            text = "Unsaved changes – click Save" + (", then Restart to apply them" if running else " (Start also saves)")
+        elif running and self.change_gen != self.run_gen:
+            text = "Saved – click Restart to apply the changes"
+        else:
+            text = ""
+        self.change_label.config(text=text)
+        if running and (self.dirty or self.change_gen != self.run_gen):
+            self.restart_btn.pack(side="left", padx=(0, 4), after=self.save_btn)
+        else:
+            self.restart_btn.pack_forget()
 
     # -- layout -------------------------------------------------------------------------------
     def build(self):
         pad = {"padx": 6, "pady": 3}
-        top = ttk.LabelFrame(self.root, text="Hub")
-        top.pack(fill="x", padx=8, pady=(8, 4))
+        root = self.root
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(1, weight=4)  # devices and settings get most of the height
+        root.rowconfigure(4, weight=1)
+
+        top = ttk.LabelFrame(root, text="Hub")
+        top.grid(row=0, column=0, sticky="we", padx=8, pady=(8, 4))
         ttk.Label(top, text="URL").grid(row=0, column=0, sticky="w", **pad)
         self.url_var = tk.StringVar(value=self.data["hub"].get("url", ""))
         self.url_var.trace_add("write", self.on_hub_change)
-        ttk.Entry(top, textvariable=self.url_var, width=60).grid(row=0, column=1, sticky="we", **pad)
+        ttk.Entry(top, textvariable=self.url_var).grid(row=0, column=1, sticky="we", **pad)
         ttk.Button(top, text="Open dashboard", command=self.open_dashboard).grid(row=0, column=2, **pad)
         ttk.Label(top, text="Log level").grid(row=0, column=3, sticky="e", **pad)
         self.level_var = tk.StringVar(value=str(self.data["logging"].get("level", "INFO")).upper())
@@ -266,59 +296,122 @@ class AgentApp:
         ttk.Combobox(top, textvariable=self.level_var, values=["DEBUG", "INFO", "WARNING", "ERROR"], width=9, state="readonly").grid(row=0, column=4, **pad)
         self.hello_var = tk.BooleanVar(value=bool(self.data["hub"].get("key_in_hello", False)))
         self.hello_var.trace_add("write", self.on_hub_change)
-        ttk.Checkbutton(top, text="Send the key in hello (only for clients that cannot set headers)", variable=self.hello_var).grid(row=1, column=1, columnspan=3, sticky="w", **pad)
+        ttk.Checkbutton(top, text="Send the key in hello (only for clients that cannot set headers)", variable=self.hello_var).grid(
+            row=1, column=1, columnspan=4, sticky="w", **pad)
         top.columnconfigure(1, weight=1)
 
-        mid = ttk.PanedWindow(self.root, orient="horizontal")
-        mid.pack(fill="both", expand=True, padx=8, pady=4)
+        # devices (takes the spare width) | settings (never narrower than form_w)
+        mid = ttk.Frame(root)
+        mid.grid(row=1, column=0, sticky="nsew", padx=8, pady=4)
+        mid.rowconfigure(0, weight=1)
+        self.form_w = self.px(470)
+        mid.columnconfigure(0, weight=3)
+        mid.columnconfigure(1, weight=2, minsize=self.form_w)
 
         left = ttk.LabelFrame(mid, text="Devices")
-        self.tree = ttk.Treeview(left, columns=("id", "driver", "target", "status"), show="headings", selectmode="browse", height=8)
-        for col, title, w in (("id", "Device", 120), ("driver", "Driver", 80), ("target", "Instrument", 140), ("status", "Status", 260)):
-            self.tree.heading(col, text=title)
-            self.tree.column(col, width=w, stretch=col == "status")
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        left.rowconfigure(0, weight=1)
+        left.columnconfigure(0, weight=1)
+        # row height from the font, not a fixed pixel value (it would overlap at 125 % / 150 %)
+        line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
+        ttk.Style(root).configure("Treeview", rowheight=int(line * 1.4))
+        self.tree = ttk.Treeview(left, columns=("id", "driver", "target", "status"), show="headings", selectmode="browse", height=6)
+        # all columns share the width (status gets the most), so a narrow window hides none
+        for col, title, w in (("id", "Device", 100), ("driver", "Driver", 70), ("target", "Instrument", 120), ("status", "Status", 170)):
+            self.tree.heading(col, text=title, anchor="w")
+            self.tree.column(col, width=self.px(w), minwidth=self.px(40), stretch=True, anchor="w")
         self.tree.tag_configure("connected", foreground="#1f7a3a")
         self.tree.tag_configure("offline", foreground="#b42318")
         self.tree.tag_configure("disabled", foreground="#8a8a85")
         self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
-        self.tree.pack(fill="both", expand=True, padx=6, pady=6)
+        self.tree.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
         bar = ttk.Frame(left)
-        bar.pack(fill="x", padx=6, pady=(0, 6))
+        bar.grid(row=1, column=0, sticky="we", padx=6, pady=(0, 6))
         ttk.Button(bar, text="Add device", command=self.add_device).pack(side="left")
         ttk.Button(bar, text="Remove", command=self.remove_device).pack(side="left", padx=4)
         ttk.Button(bar, text="Test instrument", command=self.test_instrument).pack(side="right")
-        mid.add(left, weight=1)
 
-        self.form = ttk.LabelFrame(mid, text="Device settings")
-        mid.add(self.form, weight=1)
+        # settings: scrollable, so a low window never cuts fields off
+        right = ttk.LabelFrame(mid, text="Device settings")
+        right.grid(row=0, column=1, sticky="nsew")
+        right.rowconfigure(0, weight=1)
+        right.columnconfigure(0, weight=1)
+        bg = ttk.Style(root).lookup("TFrame", "background") or None
+        self.form_canvas = tk.Canvas(right, highlightthickness=0, borderwidth=0, width=self.form_w - self.px(30), background=bg)
+        fsb = self.form_scrollbar = ttk.Scrollbar(right, orient="vertical", command=self.form_canvas.yview)
+        self.form_canvas.configure(yscrollcommand=fsb.set)
+        self.form_canvas.grid(row=0, column=0, sticky="nsew", padx=(4, 0), pady=4)
+        fsb.grid(row=0, column=1, sticky="ns", pady=4)
+        self.form = ttk.Frame(self.form_canvas)
+        self.form_window = self.form_canvas.create_window(0, 0, window=self.form, anchor="nw")
+        self.form.bind("<Configure>", lambda e: self.update_form_scroll())
+        self.form_canvas.bind("<Configure>", self.on_form_resize)
+        for w in (self.form_canvas, self.form):
+            w.bind("<Enter>", lambda e: self.root.bind_all("<MouseWheel>", self.on_wheel))
+            w.bind("<Leave>", lambda e: self.root.unbind_all("<MouseWheel>"))
+        self.wrap_labels: list[ttk.Label] = []
 
-        bottom = ttk.Frame(self.root)
-        bottom.pack(fill="x", padx=8, pady=4)
+        bottom = ttk.Frame(root)
+        bottom.grid(row=2, column=0, sticky="we", padx=8, pady=4)
         self.start_btn = ttk.Button(bottom, text="▶ Start agent", command=self.toggle_agent)
-        self.start_btn.pack(side="left")
-        ttk.Button(bottom, text="Save", command=self.save).pack(side="left", padx=4)
+        self.start_btn.pack(side="left", padx=(0, 4))
+        self.save_btn = ttk.Button(bottom, text="Save", command=self.save)
+        self.save_btn.pack(side="left", padx=(0, 4))
+        self.restart_btn = ttk.Button(bottom, text="↻ Restart", command=self.restart_agent)
         self.state_label = ttk.Label(bottom, text="Agent stopped")
-        self.state_label.pack(side="left", padx=10)
+        self.state_label.pack(side="left", padx=(8, 0))
+        self.change_label = ttk.Label(bottom, text="", foreground="#b35c00")
+        self.change_label.pack(side="left", padx=(12, 0))
         self.autostart_var = tk.BooleanVar(value=bool(self.settings.get("autostart", False)))
         self.autostart_var.trace_add("write", lambda *_: self.store_setting("autostart", self.autostart_var.get()))
         ttk.Checkbutton(bottom, text="Start the agent when this window opens", variable=self.autostart_var).pack(side="right")
 
-        files = ttk.Frame(self.root)
-        files.pack(fill="x", padx=8)
-        ttk.Label(files, text="Config file:").pack(side="left")
+        files = ttk.Frame(root)
+        files.grid(row=3, column=0, sticky="we", padx=8)
+        files.columnconfigure(1, weight=1)
+        ttk.Label(files, text="Config file:").grid(row=0, column=0, sticky="w")
         self.path_label = ttk.Label(files, text="", foreground="#6b6b66")
-        self.path_label.pack(side="left", padx=4)
-        ttk.Button(files, text="Save as…", command=self.save_as).pack(side="right")
-        ttk.Button(files, text="Open…", command=self.open_file).pack(side="right", padx=4)
+        self.path_label.grid(row=0, column=1, sticky="w", padx=4)
+        ttk.Button(files, text="Open…", command=self.open_file).grid(row=0, column=2, padx=4)
+        ttk.Button(files, text="Save as…", command=self.save_as).grid(row=0, column=3)
 
-        logf = ttk.LabelFrame(self.root, text="Log")
-        logf.pack(fill="both", expand=True, padx=8, pady=(4, 8))
-        self.log_text = tk.Text(logf, height=10, wrap="none", state="disabled", font=("Consolas", 9) if sys.platform == "win32" else ("monospace", 9))
+        logf = ttk.LabelFrame(root, text="Log")
+        logf.grid(row=4, column=0, sticky="nsew", padx=8, pady=(4, 8))
+        logf.rowconfigure(0, weight=1)
+        logf.columnconfigure(0, weight=1)
+        self.log_text = tk.Text(logf, height=4, wrap="none", state="disabled", font=("Consolas", 9) if sys.platform == "win32" else ("monospace", 9))
         sb = ttk.Scrollbar(logf, command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.log_text.pack(fill="both", expand=True, padx=(6, 0), pady=6)
+        self.log_text.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
+        sb.grid(row=0, column=1, sticky="ns", pady=6)
         self.update_title()
+
+    def on_form_resize(self, event):
+        # the form is as wide as its scroll area; long hints wrap to that width
+        self.form_canvas.itemconfigure(self.form_window, width=event.width)
+        self.update_wraps(event.width)
+        self.update_form_scroll()
+
+    def update_form_scroll(self):
+        self.form_canvas.configure(scrollregion=self.form_canvas.bbox("all"))
+        # the scrollbar only when the settings are taller than the space for them
+        if self.form.winfo_reqheight() > self.form_canvas.winfo_height() + 2:
+            self.form_scrollbar.grid()
+        else:
+            self.form_scrollbar.grid_remove()
+            self.form_canvas.yview_moveto(0)
+
+    def update_wraps(self, width: int | None = None):
+        width = width or self.form_canvas.winfo_width()
+        label_w = self.form.grid_bbox(0, 0)[2] if self.form.winfo_children() else 0
+        wrap = max(self.px(120), width - label_w - self.px(24))
+        for lbl in self.wrap_labels:
+            if lbl.winfo_exists():
+                lbl.configure(wraplength=wrap)
+
+    def on_wheel(self, event):
+        if self.form.winfo_height() > self.form_canvas.winfo_height():
+            self.form_canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
 
     # -- device list --------------------------------------------------------------------------
     def refresh_tree(self):
@@ -386,79 +479,99 @@ class AgentApp:
             w.destroy()
         self.form_vars = {}
         self.hints = {}
+        self.wrap_labels = []
         self.invalid = {}  # the rebuilt form shows the stored (valid) values again
+
+    # The form has two columns: labels, and the inputs (which take all the width). Hints and
+    # descriptions go below their input, never next to it, so they cannot widen the inputs.
+    def _label(self, text, row):
+        ttk.Label(self.form, text=text).grid(row=row, column=0, sticky="nw", padx=(2, 8), pady=4)
+
+    def _note(self, text, row, color="#6b6b66") -> ttk.Label:
+        lbl = ttk.Label(self.form, text=text, foreground=color, justify="left")
+        lbl.grid(row=row, column=1, sticky="w", pady=(0, 4))
+        self.wrap_labels.append(lbl)
+        return lbl
 
     def show_form(self, i: int):
         self.current = i
         self.clear_form()
         d = self.data["device"][i]
         f = self.form
-        pad = {"padx": 6, "pady": 3}
+        f.columnconfigure(1, weight=1)
         row = 0
-
-        def label(text, r, **kw):
-            ttk.Label(f, text=text).grid(row=r, column=0, sticky="w", **pad, **kw)
 
         def bind(var, setter):
             var.trace_add("write", lambda *_: (setter(), self.mark_dirty(), self.refresh_row()))
             return var
 
-        label("Device id", row)
+        self._label("Device id", row)
         idv = bind(tk.StringVar(value=d.get("id", "")), lambda: self.set_field("id", self.form_vars["id"].get().strip()))
         self.form_vars["id"] = idv
-        ttk.Entry(f, textvariable=idv, width=28).grid(row=row, column=1, sticky="we", **pad)
-        self.id_hint = ttk.Label(f, text="", foreground="#b42318")
-        self.id_hint.grid(row=row, column=2, sticky="w")
+        ttk.Entry(f, textvariable=idv).grid(row=row, column=1, sticky="we", pady=4)
+        row += 1
+        self.id_hint = self._note("", row, "#b42318")
+        self.id_hint.grid_remove()  # shown by check_id() only when there is a problem
         row += 1
 
         en = bind(tk.BooleanVar(value=d.get("enabled", True) is not False), lambda: (
             self.set_field("enabled", None if self.form_vars["enabled"].get() else False), self.root.after_idle(self.refresh_tree)))
         self.form_vars["enabled"] = en
-        ttk.Checkbutton(f, text="Enabled (connect this device)", variable=en).grid(row=row, column=1, sticky="w", **pad)
+        ttk.Checkbutton(f, text="Enabled (connect this device)", variable=en).grid(row=row, column=1, sticky="w", pady=(0, 4))
         row += 1
 
-        label("Driver", row)
+        self._label("Driver", row)
         drv = tk.StringVar(value=d.get("driver", "rigol_mho"))
         self.form_vars["driver"] = drv
-        cb = ttk.Combobox(f, textvariable=drv, values=sorted(DRIVERS), state="readonly", width=26)
-        cb.grid(row=row, column=1, sticky="we", **pad)
+        cb = ttk.Combobox(f, textvariable=drv, values=sorted(DRIVERS), state="readonly")
+        cb.grid(row=row, column=1, sticky="we", pady=4)
         cb.bind("<<ComboboxSelected>>", lambda _: self.change_driver(drv.get()))
-        ttk.Label(f, text=DRIVER_FORMS.get(drv.get(), {}).get("title", ""), foreground="#6b6b66").grid(row=row, column=2, sticky="w")
+        row += 1
+        self._note(DRIVER_FORMS.get(drv.get(), {}).get("title", ""), row)
         row += 1
 
         # key: exactly one of key / key_env / key_file
         src = next((k for k, _ in KEY_SOURCES if d.get(k)), "key")
-        label("Key from", row)
+        self._label("Key from", row)
         srcv = tk.StringVar(value=src)
         self.form_vars["key_source"] = srcv
-        kf = ttk.Frame(f)
-        kf.grid(row=row, column=1, columnspan=2, sticky="w", **pad)
-        for k, text in KEY_SOURCES:
-            ttk.Radiobutton(kf, text=text, value=k, variable=srcv, command=self.change_key_source).pack(side="left", padx=(0, 8))
+        names = dict(KEY_SOURCES)
+        srcname = tk.StringVar(value=names[src])
+        kcb = ttk.Combobox(f, textvariable=srcname, values=[n for _, n in KEY_SOURCES], state="readonly")
+        kcb.grid(row=row, column=1, sticky="we", pady=4)
+        kcb.bind("<<ComboboxSelected>>", lambda _: (srcv.set(next(k for k, n in KEY_SOURCES if n == srcname.get())), self.change_key_source()))
         row += 1
-        label("Key" if src == "key" else "Variable name" if src == "key_env" else "File", row)
+        self._label("Key" if src == "key" else "Variable name" if src == "key_env" else "Key file", row)
         kv = bind(tk.StringVar(value=str(d.get(src, ""))), self.store_key)
         self.form_vars["key_value"] = kv
-        self.key_entry = ttk.Entry(f, textvariable=kv, width=28, show="•" if src == "key" else "")
-        self.key_entry.grid(row=row, column=1, sticky="we", **pad)
+        kf = ttk.Frame(f)
+        kf.grid(row=row, column=1, sticky="we", pady=4)
+        kf.columnconfigure(0, weight=1)
+        self.key_entry = ttk.Entry(kf, textvariable=kv, show="•" if src == "key" else "")
+        self.key_entry.grid(row=0, column=0, sticky="we")
         if src == "key":
             showv = tk.BooleanVar(value=False)
-            ttk.Checkbutton(f, text="show", variable=showv, command=lambda: self.key_entry.config(show="" if showv.get() else "•")).grid(row=row, column=2, sticky="w")
+            ttk.Checkbutton(kf, text="show", variable=showv, command=lambda: self.key_entry.config(show="" if showv.get() else "•")).grid(row=0, column=1, padx=(6, 0))
         elif src == "key_file":
-            ttk.Button(f, text="Choose…", command=self.choose_key_file).grid(row=row, column=2, sticky="w")
+            ttk.Button(kf, text="Choose…", command=self.choose_key_file).grid(row=0, column=1, padx=(6, 0))
         row += 1
-        ttk.Label(f, text="The key comes from the dashboard (Add device / New key). It is stored in the config file.", foreground="#6b6b66", wraplength=380).grid(
-            row=row, column=1, columnspan=2, sticky="w", padx=6)
+        self._note({
+            "key": "Paste the key from the dashboard (Add device, or New key on the device page). Click Save to store it in the config file.",
+            "key_env": "Name of an environment variable that holds the key. A double-clicked program only sees variables set in Windows, not in a PowerShell window.",
+            "key_file": "A text file that contains only the key (path relative to the config file).",
+        }[src], row)
         row += 1
 
-        label("Description", row)
+        self._label("Description", row)
         dv = bind(tk.StringVar(value=d.get("description", "")), lambda: self.set_field("description", self.form_vars["description"].get() or None))
         self.form_vars["description"] = dv
-        ttk.Entry(f, textvariable=dv, width=28).grid(row=row, column=1, columnspan=2, sticky="we", **pad)
+        ttk.Entry(f, textvariable=dv).grid(row=row, column=1, sticky="we", pady=4)
+        row += 1
+        self._note("Optional, shown to Claude.", row)
         row += 1
 
         spec = DRIVER_FORMS.get(d.get("driver", ""), {"fields": [], "options": []})
-        ttk.Separator(f).grid(row=row, column=0, columnspan=3, sticky="we", pady=6)
+        ttk.Separator(f).grid(row=row, column=0, columnspan=2, sticky="we", pady=6)
         row += 1
         for key, text, typ, default in spec["fields"]:
             if d.get("simulate") and key in ("host", "port", "timeout_s"):
@@ -471,33 +584,39 @@ class AgentApp:
         # options the form does not know, as TOML (e.g. emergency_stop_commands)
         known = {k for k, *_ in spec["options"]}
         extra = {k: v for k, v in opts.items() if k not in known}
-        label("More options", row, )
-        ttk.Label(f, text="TOML, e.g.  emergency_stop_commands = [\":SOUR1:OUTP OFF\"]", foreground="#6b6b66").grid(row=row, column=1, columnspan=2, sticky="w", padx=6)
+        self._label("More options", row)
+        self._note('Other driver options as TOML, e.g.\nemergency_stop_commands = [":SOUR1:OUTP OFF"]', row)
         row += 1
-        self.extra_text = tk.Text(f, height=3, width=48, font=("Consolas", 9) if sys.platform == "win32" else ("monospace", 9))
+        self.extra_text = tk.Text(f, height=3, width=20, font=("Consolas", 9) if sys.platform == "win32" else ("monospace", 9))
         self.extra_initial = config.dumps({"x": extra}).split("[x]\n", 1)[1].strip() if extra else ""
         self.extra_text.insert("1.0", self.extra_initial)
         self.extra_text.edit_modified(False)
-        self.extra_text.grid(row=row, column=0, columnspan=3, sticky="we", **pad)
+        self.extra_text.grid(row=row, column=0, columnspan=2, sticky="we", pady=4)
         self.extra_text.bind("<<Modified>>", self.on_extra_modified)
-        self.extra_hint = ttk.Label(f, text="", foreground="#b42318")
-        self.extra_hint.grid(row=row + 1, column=0, columnspan=3, sticky="w", padx=6)
-        f.columnconfigure(1, weight=1)
+        row += 1
+        self.extra_hint = self._note("", row, "#b42318")
         self.check_id()
+        self.form_canvas.yview_moveto(0)
+        self.root.after_idle(self.update_wraps)
 
     def field_row(self, f, row, key, text, typ, default, target: dict, section: str | None) -> int:
-        pad = {"padx": 6, "pady": 3}
         name = f"{section or ''}.{key}"
         if typ == "bool":
             v = tk.BooleanVar(value=bool(target.get(key, default)))
-            ttk.Checkbutton(f, text=text, variable=v).grid(row=row, column=1, columnspan=2, sticky="w", **pad)
+            ttk.Checkbutton(f, text=text, variable=v).grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
+            if key == "simulate":
+                row += 1
+                self._note("Starts a simulated Rigol MHO934 inside this agent: no instrument and no address needed.", row)
         else:
-            ttk.Label(f, text=text).grid(row=row, column=0, sticky="w", **pad)
+            self._label(text, row)
             v = tk.StringVar(value="" if target.get(key) is None else str(target.get(key)))
-            e = ttk.Entry(f, textvariable=v, width=28)
-            e.grid(row=row, column=1, sticky="we", **pad)
-            hint = ttk.Label(f, text=f"default {default}" if default not in ("", None) else "", foreground="#6b6b66")
-            hint.grid(row=row, column=2, sticky="w")
+            fr = ttk.Frame(f)
+            fr.grid(row=row, column=1, sticky="we", pady=4)
+            fr.columnconfigure(0, weight=1)
+            ttk.Entry(fr, textvariable=v).grid(row=0, column=0, sticky="we")
+            # fixed width, so every input in the form has the same width
+            hint = ttk.Label(fr, text=f"default {default}" if default not in ("", None) else "", foreground="#6b6b66", width=14)
+            hint.grid(row=0, column=1, sticky="w", padx=(6, 0))
             hint.default_text = hint.cget("text")
             self.hints[name] = hint
         self.form_vars[name] = v
@@ -522,8 +641,12 @@ class AgentApp:
     def check_id(self):
         did = self.device().get("id", "")
         dup = sum(1 for d in self.data["device"] if d.get("id") == did) > 1
-        msg = "" if DEVICE_ID_RE.match(did) and not dup else "already used" if dup else "lowercase letters, digits, - and _"
+        msg = "" if DEVICE_ID_RE.match(did) and not dup else "This id is already used by another device." if dup else "Use lowercase letters, digits, - and _ (as in the dashboard)."
         self.id_hint.config(text=msg)
+        if msg:
+            self.id_hint.grid()
+        else:
+            self.id_hint.grid_remove()
 
     def store_typed(self, key, typ, var, section, name=""):
         d = self.device()
@@ -552,7 +675,7 @@ class AgentApp:
         if expected:
             self.invalid[name] = expected
             if hint:
-                hint.config(text=f"must be {expected}", foreground="#b42318")
+                hint.config(text="not a number" if "number" in expected else f"must be {expected}", foreground="#b42318")
         else:
             self.invalid.pop(name, None)
             if hint:
@@ -751,10 +874,27 @@ class AgentApp:
             except OSError as exc:
                 log.warning("no log file: %s", exc)
         self.runner.start(cfg)
+        self.run_gen = self.change_gen  # the agent runs with exactly what is saved now
         self.start_btn.config(text="■ Stop agent")
         self.state_label.config(text=f"Agent running with {len(cfg.devices)} device(s)")
+        self.update_title()
         self.refresh_tree()
         return True
+
+    def restart_agent(self):
+        """Stop, then start again with the saved settings (agent_exited does the start)."""
+        if self.form_problem():
+            self.alert("Cannot restart", self.form_problem())
+            return
+        if self.dirty and not self.save():
+            return
+        if self.runner.running:
+            self.restart_pending = True
+            self.runner.stop()
+            self.state_label.config(text="Restarting…")
+            self.start_btn.config(state="disabled")
+        else:
+            self.start_agent()
 
     def agent_exited(self):
         self.start_btn.config(text="▶ Start agent", state="normal")
@@ -762,6 +902,10 @@ class AgentApp:
         if self.runner.error:
             self.errors.append(self.runner.error)
         self.refresh_tree()
+        self.update_title()
+        if self.restart_pending:
+            self.restart_pending = False
+            self.start_agent()
 
     def test_instrument(self):
         if self.current is None:

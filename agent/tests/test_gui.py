@@ -127,6 +127,18 @@ class GuiTest(unittest.TestCase):
         self.assertTrue(app.save())
         self.assertEqual(config.load_data(self.path)["device"][0]["options"]["emergency_stop_commands"], [":B OFF"])
 
+    def test_save_state_is_shown(self):
+        app = self.app
+        app.add_device()
+        app.change_driver("sim_psu")
+        app.form_vars["key_value"].set("k")
+        self.pump()
+        self.assertIn("Unsaved changes", app.change_label.cget("text"))
+        self.assertEqual(app.save_btn.cget("text"), "Save *")
+        self.assertTrue(app.save())
+        self.assertEqual(app.change_label.cget("text"), "")
+        self.assertEqual(app.save_btn.cget("text"), "Save")
+
     def test_open_keeps_the_settings_of_the_opened_file(self):
         other = Path(self.tmp.name) / "other.toml"
         config.save_data(other, {"hub": {"url": "wss://other.test", "key_in_hello": True}, "logging": {"level": "DEBUG"},
