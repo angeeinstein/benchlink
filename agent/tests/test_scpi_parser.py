@@ -107,5 +107,31 @@ class QueryCheckTest(unittest.TestCase):
         self.assertFalse(expects_answer(":RUN"))
 
 
+class ErrorMessageTest(unittest.IsolatedAsyncioTestCase):
+    async def test_connect_timeout_has_a_reason(self):
+        import asyncio
+        from unittest import mock
+
+        from benchlink_agent.scpi import ScpiClient
+
+        async def never_connects(*a, **k):
+            await asyncio.sleep(10)
+
+        client = ScpiClient("192.0.2.1", 5555, connect_timeout_s=0.05)
+        with mock.patch("asyncio.open_connection", never_connects):
+            with self.assertRaises(ScpiError) as cm:
+                await client.query_text("*IDN?")
+        self.assertTrue(str(cm.exception).endswith("timed out"), str(cm.exception))
+
+    async def test_connect_refused_keeps_os_reason(self):
+        from benchlink_agent.scpi import ScpiClient
+
+        client = ScpiClient("127.0.0.1", 1, connect_timeout_s=1)
+        with self.assertRaises(ScpiError) as cm:
+            await client.query_text("*IDN?")
+        msg = str(cm.exception)
+        self.assertNotRegex(msg, r":\s*$", "reason missing")
+
+
 if __name__ == "__main__":
     unittest.main()

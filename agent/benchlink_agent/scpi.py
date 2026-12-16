@@ -26,6 +26,16 @@ class ScpiTimeout(ScpiError):
     pass
 
 
+def _reason(exc: BaseException) -> str:
+    """Readable reason for an exception; timeouts have no message of their own."""
+    text = str(exc).strip()
+    if text:
+        return text
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return "timed out"
+    return type(exc).__name__
+
+
 @dataclass
 class Block:
     """An IEEE 488.2 block answer."""
@@ -203,7 +213,7 @@ class ScpiClient:
             )
         except (OSError, asyncio.TimeoutError) as exc:
             self._reader = self._writer = None
-            raise ScpiError(f"cannot connect to {self.host}:{self.port}: {exc or 'timeout'}") from None
+            raise ScpiError(f"cannot connect to {self.host}:{self.port}: {_reason(exc)}") from None
         self._parser.reset()
         log.debug("connected to %s:%s", self.host, self.port)
 
@@ -250,7 +260,7 @@ class ScpiClient:
             await asyncio.wait_for(self._writer.drain(), self.timeout_s)
         except (OSError, asyncio.TimeoutError) as exc:
             await self.close()
-            raise ScpiError(f"write failed: {exc or 'timeout'}") from None
+            raise ScpiError(f"write failed: {_reason(exc)}") from None
 
     async def _read_unlocked(self, timeout_s: float) -> "str | Block":
         assert self._reader is not None
@@ -267,7 +277,7 @@ class ScpiClient:
                 continue
             except OSError as exc:
                 await self.close()
-                raise ScpiError(f"read failed: {exc}") from None
+                raise ScpiError(f"read failed: {_reason(exc)}") from None
             if not data:
                 await self.close()
                 raise ScpiError("instrument closed the connection")
