@@ -23,6 +23,7 @@ import asyncio
 import base64
 import binascii
 import json
+import math
 import re
 import socket
 import sys
@@ -173,7 +174,10 @@ class Pending:
             return
         content = msg.get("content")
         marked = [c for c in content if isinstance(c, dict) and c.get("chunked") is True] if isinstance(content, list) else []
-        if not isinstance(n, int) or isinstance(n, bool) or n < 1 or n > -(-rules.MAX_REASSEMBLED_BYTES // 1024):
+        integral = isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n) and float(n).is_integer()
+        if integral:
+            n = msg["chunks"] = int(n)  # 2.0 is fine, as Number.isInteger() in the hub
+        if not integral or n < 1 or n > -(-rules.MAX_REASSEMBLED_BYTES // 1024):
             self.findings.append(("fail", f"invalid 'chunks' count {json.dumps(n)} (the hub fails the request)"))
             self._finish(now)
         elif len(marked) != 1:
@@ -835,19 +839,22 @@ class Conformance:
             names = sorted({str(e.get("name")) for e in s.events})
             r.findings("events", findings, f"{len(s.events)} events: {', '.join(names)[:100]}")
 
-    def _message_checks(self, s: Session) -> None:
-        r = self.report
+    @staticmethod
+    def _message_findings(s: Session) -> list[rules.Finding]:
         findings = list(s.problems)
         for p in s.pending.values():  # found after a request was reported, or in one never reported
             findings.extend((sev, f"request '{p.action}' ({p.rid}): {text}") for sev, text in p.findings[p.reported:])
             p.reported = len(p.findings)
-        late = [p for p in s.pending.values() if p.cancelled_at is not None]
-        stray = [x for x in s.stray]
-        if stray:
-            findings.append(("note", f"answers for ids the hub never sent: {stray[:3]}"))
+        if s.stray:
+            findings.append(("note", f"answers for ids the hub never sent: {s.stray[:3]}"))
         if s.unknown_types:
             findings.append(("note", f"message types the hub does not know (it answers unknown_type): {sorted(set(s.unknown_types))}"))
-        r.findings("messages", findings, f"{s.frames} frames, all JSON text within max_frame_bytes")
+        return findings
+
+    def _message_checks(self, s: Session) -> None:
+        r = self.report
+        late = [p for p in s.pending.values() if p.cancelled_at is not None]
+        r.findings("messages", self._message_findings(s), f"{s.frames} frames, all JSON text within max_frame_bytes")
         chunked = [p for p in s.pending.values() if p.head and p.head.get("chunks") is not None and p not in late]
         if chunked:
             ok = [p for p in chunked if not any(sev == "fail" for sev, _ in p.findings)]
@@ -863,6 +870,8 @@ class Conformance:
             await asyncio.wait_for(s.closed.wait(), max(3 * self.telemetry_interval_s, 6 if not self.quick else 3))
         except asyncio.TimeoutError:
             pass
+        findings = self._message_findings(s) + [f for e in s.events for f in rules.check_event(e)]
+        r.findings("messages: after reconnecting", findings, f"{s.frames} frames, all JSON text within max_frame_bytes")
         if s.closed.is_set():
             r.add("fail", "telemetry: older hub", f"the device closed the connection after a welcome without 'features' (code {s.ws.close_code}); it must work with hubs that do not send optional fields")
             return

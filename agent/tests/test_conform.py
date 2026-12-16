@@ -236,6 +236,14 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         p.on_response(0, {"type": "response", "id": "r1", "ok": True, "chunks": None, "content": []})
         self.assertTrue(any(sev == "fail" and "chunks" in text for sev, text in p.findings), p.findings)
 
+    def test_integral_float_chunk_count_is_fine(self):
+        p = Pending("r1", "x", 4)
+        p.on_response(0, {"type": "response", "id": "r1", "ok": True, "chunks": 2.0, "content": [{"type": "text", "chunked": True}]})
+        p.on_chunk(0, {"type": "chunk", "id": "r1", "seq": 0, "data_b64": base64.b64encode(b"abcd").decode()})
+        p.on_chunk(0, {"type": "chunk", "id": "r1", "seq": 1.0, "data_b64": base64.b64encode(b"ef").decode()})
+        self.assertEqual(p.findings, [])
+        self.assertEqual(p.content[0]["text"], "abcdef")
+
     def test_chunk_seq_true_is_not_1(self):
         p = Pending("r1", "x", 4)
         p.on_response(0, {"type": "response", "id": "r1", "ok": True, "chunks": 2, "content": [{"type": "text", "chunked": True}]})
@@ -273,6 +281,7 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         for name in ("unknown message type", "keepalive: ping format", "telemetry", "reconnect", "telemetry: older hub", "reconnect after 4401"):
             self.assertIn(name, st.get("note", set()), log)
         self.assertTrue(any(c.status == "fail" and "twice" in c.name + c.detail and "second response" in c.detail for c in report.checks), log)
+        self.assertIn("messages: after reconnecting", st.get("fail", set()), log)  # its binary frame, again
 
     async def test_device_that_needs_features_fails_with_an_older_hub(self):
         tool = self.tool()
