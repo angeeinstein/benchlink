@@ -579,19 +579,34 @@ class Conformance:
             await self._close(arr, 4401, "wrong device_id")
             return None
         # the key: header preferred, else in hello with ?device_id= in the URL (PROTOCOL.md 2)
-        m = re.fullmatch(r"Bearer\s+(\S+)", arr.auth or "", re.IGNORECASE)  # as the hub parses it
-        bearer = m.group(1) if m else None
-        key = bearer or (h.get("key") if isinstance(h.get("key"), str) else None)
-        if not key:
-            r.add("fail", f"{name}: key", "no key: send 'Authorization: Bearer <key>' or the key in hello")
-            await self._close(arr, 4401, "no key")
+        # the key, checked as the hub's /device/connect does (worker/src/app.ts)
+        qid = arr.query.get("device_id")
+        if qid is not None and not rules.DEVICE_ID_RE.fullmatch(qid):
+            r.add("fail", f"{name}: key", f"the URL's device_id {qid!r} is not valid (the hub answers HTTP 400)")
+            await self._close(arr, 4400, "invalid device_id in URL")
             return None
-        if not bearer and arr.query.get("device_id") != did:
-            r.add("fail", f"{name}: key", "the key is in hello, so the URL must name the device: /device/connect?device_id=<id>")
-            await self._close(arr, 4401, "device_id missing in URL")
-            return None
-        if bearer and "device_id" in arr.query and arr.query["device_id"] != did:
-            problems.append(("note", f"the URL names device '{arr.query['device_id']}' but hello says '{did}'"))
+        if arr.auth:  # a header is used as it is: no fallback to a key in hello
+            m = re.fullmatch(r"Bearer\s+(\S+)", arr.auth, re.IGNORECASE)
+            if not m:
+                r.add("fail", f"{name}: key", "the Authorization header is not 'Bearer <key>' (the hub answers HTTP 401)")
+                await self._close(arr, 4401, "bad Authorization header")
+                return None
+            bearer, key = m.group(1), m.group(1)
+            if qid is not None and qid != did:
+                r.add("fail", f"{name}: key", f"the URL names device '{qid}' but the key and hello are for '{did}' (the hub answers HTTP 401)")
+                await self._close(arr, 4401, "device_id mismatch")
+                return None
+        else:
+            bearer = None
+            key = h.get("key") if isinstance(h.get("key"), str) and h.get("key") else None
+            if not key:
+                r.add("fail", f"{name}: key", "no key: send 'Authorization: Bearer <key>' or the key in hello")
+                await self._close(arr, 4401, "no key")
+                return None
+            if qid != did:
+                r.add("fail", f"{name}: key", "the key is in hello, so the URL must name the device: /device/connect?device_id=<id>")
+                await self._close(arr, 4401, "device_id missing in URL")
+                return None
         if self.key and key != self.key:
             r.add("fail", f"{name}: key", "the device sent a different key than --key")
             await self._close(arr, 4401, "wrong key")

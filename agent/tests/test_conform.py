@@ -220,6 +220,27 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         tool, _ = await self.hello_run({"type": "hello", "protocol": True, "device_id": "boolproto", "manifest": manifest}, {"Authorization": f"Bearer {KEY}"})
         self.assertTrue(any(c.name == "connect: hello" and c.status == "fail" and "protocol" in c.detail for c in tool.report.checks), "\n".join(tool.lines))
 
+    async def test_key_rules_like_the_hub(self):
+        manifest = {"description": "d", "actions": [ES]}
+        hello = {"type": "hello", "protocol": 1, "device_id": "dev1", "agent_version": "t/1", "manifest": manifest}
+        cases = [
+            ({"Authorization": "Basic abc"}, dict(hello, key=KEY), "", "not 'Bearer <key>'"),       # no fallback to hello
+            ({"Authorization": f"Bearer {KEY}"}, hello, "?device_id=other", "names device 'other'"),
+            ({}, dict(hello, key=KEY), "?device_id=Bad!", "not valid"),
+            ({}, dict(hello, key=KEY), "", "must name the device"),
+        ]
+        for headers, h, query, part in cases:
+            tool = self.tool()
+            task = asyncio.ensure_future(tool.run())
+            await asyncio.wait_for(tool.listening.wait(), 5)
+            async with connect(f"ws://127.0.0.1:{tool.port}/device/connect{query}", additional_headers=headers, proxy=None) as ws:
+                await ws.send(json.dumps(h))
+                with self.assertRaises(ConnectionClosed):
+                    await asyncio.wait_for(ws.recv(), 5)
+            report = await asyncio.wait_for(task, 10)
+            fails = [c.detail for c in report.checks if c.status == "fail"]
+            self.assertTrue(any(part in d for d in fails), (part, fails))
+
     def test_strict_json_and_null_chunks(self):
         from benchlink_agent.conform import loads
         from benchlink_agent import protocol
