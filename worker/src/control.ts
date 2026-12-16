@@ -3,7 +3,7 @@
 // Every request goes through the same path as the MCP tools (queue, read-only rules, audit log).
 
 import { escapeHtml as e } from "./auth";
-import { ago, alertHtml, flashHtml, layout, readoutsHtml, type Flash } from "./dashboard";
+import { ALERT_JS, ago, alertHtml, flashHtml, layout, readoutsHtml, type Flash } from "./dashboard";
 import type { AuditRow, KeyRow } from "./db";
 import type { HistoryEntry, StoredEvent } from "./hub";
 import type { Manifest } from "./protocol";
@@ -510,6 +510,19 @@ if (tele) {
   }, 5000);
 }
 
+// -- device state and newest warning/alarm, refreshed while the tab is visible ---------------------
+setInterval(async () => {
+  if (document.visibilityState !== "visible") return;
+  try {
+    const r = await fetch("/dashboard/api/devices?id=" + encodeURIComponent(D.id));
+    if (!r.ok) return;
+    const d = (await r.json())[0];
+    if (!d) return;
+    renderAlert($("#devAlert"), d.last_alert);
+    $(".devhead .dot").classList.toggle("on", d.online);
+  } catch {}
+}, 5000);
+
 // -- measurement history ----------------------------------------------------------------------
 const KIND = { image: "screenshot", waveform: "waveform", json: "data", text: "text" };
 function renderHistory(list) {
@@ -592,7 +605,7 @@ ${(m?.traits ?? []).map((t) => `<span class="badge" title="trait: a shared conve
 · ${e(m ? `${m.vendor} ${m.model}` : "never connected")}${m?.kind ? ` · ${e(m.kind)}` : ""}${dev.agent_version ? ` · agent ${e(dev.agent_version)}` : ""}</div>
 ${m?.description ? `<div class="mut" style="margin-top:4px">${e(m.description)}</div>` : ""}
 ${dev.online ? "" : `<p class="bad" style="margin:8px 0 0">The device is offline; actions fail until its agent reconnects.</p>`}
-${d.last_alert ? `<div style="margin-top:8px">${alertHtml(d.last_alert)}</div>` : ""}
+<div id="devAlert" style="margin-top:8px">${alertHtml(d.last_alert)}</div>
 </div>
 <form id="estop" method="post" action="/dashboard/estop">${csrf}${idField}<input type="hidden" name="return_to" value="device"><button class="stop big">EMERGENCY STOP</button></form>
 </section>`;
@@ -680,6 +693,7 @@ ${history}${manage}
 <div id="lightbox" class="lb" hidden><img alt="full size"><div class="cap"></div></div>
 <p class="mut">Every request here is queued with Claude's requests and appears in the audit log as <code>dashboard:${e(d.login)}</code>.</p>
 <script type="application/json" id="data">${jsonForScript(data)}</script>
-<script>${SCRIPT}</script>`;
+<script>${ALERT_JS}
+${SCRIPT}</script>`;
   return layout(`benchlink – ${dev.id}`, body, d.login, d.csrf, "devices");
 }

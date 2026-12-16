@@ -98,6 +98,27 @@ def telemetry(samples: list[tuple[float, dict]]) -> dict:
     return {"type": "telemetry", "samples": [{"t": round(t, 3), "values": v} for t, v in samples]}
 
 
+def telemetry_frames(samples: list[tuple[float, dict]], max_bytes: int) -> list[str]:
+    """Serialized telemetry messages, each at most max_bytes (UTF-8): the samples are split by
+    size, not count, so many or long channel names cannot exceed the hub's frame limit."""
+    overhead = len(dumps({"type": "telemetry", "samples": []}).encode())
+    frames: list[str] = []
+    chunk: list[tuple[float, dict]] = []
+    size = overhead
+    for t, values in samples:
+        n = len(dumps({"t": round(t, 3), "values": values}).encode()) + 1  # + separating comma
+        if n + overhead > max_bytes:
+            raise ValueError(f"one telemetry sample is larger than {max_bytes} bytes")
+        if chunk and size + n > max_bytes:
+            frames.append(dumps(telemetry(chunk)))
+            chunk, size = [], overhead
+        chunk.append((t, values))
+        size += n
+    if chunk:
+        frames.append(dumps(telemetry(chunk)))
+    return frames
+
+
 def error(code: str, message: str, id: str | None = None) -> dict:
     msg = {"type": "error", "code": code, "message": message}
     if id is not None:

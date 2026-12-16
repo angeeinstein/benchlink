@@ -44,8 +44,9 @@ export interface DeviceSummary {
   last_alert: DeviceStatus["last_alert"];
 }
 
-export async function listDeviceSummaries(env: Env): Promise<DeviceSummary[]> {
-  const rows = await db.listDevices(env.DB);
+/** All devices, or only `onlyId` (an empty list if it does not exist). */
+export async function listDeviceSummaries(env: Env, onlyId?: string): Promise<DeviceSummary[]> {
+  const rows = (await db.listDevices(env.DB)).filter((r) => !onlyId || r.id === onlyId);
   const statuses = await Promise.all(
     rows.map((r) =>
       hub(env, r.id)

@@ -341,7 +341,9 @@ async function knownDevice(env: Env, id: string): Promise<boolean> {
 
 app.get("/dashboard/api/devices", async (c) => {
   if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
-  return noStoreJson(await listDeviceSummaries(c.env));
+  // ?id=<device>: only that device (the device page refreshes its state and alert with it)
+  const id = c.req.query("id");
+  return noStoreJson(await listDeviceSummaries(c.env, id && DEVICE_ID_RE.test(id) ? id : undefined));
 });
 
 app.get("/dashboard/api/history/:device", async (c) => {

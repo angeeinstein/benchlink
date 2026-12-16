@@ -215,7 +215,13 @@ class DeviceLink:
                 if values:
                     batch.append((self.driver.now(), values))
                 if batch and (time.monotonic() - last_send >= self.telemetry_interval_s or len(batch) >= MAX_TELEMETRY_BATCH):
-                    await ws.send(protocol.dumps(protocol.telemetry(batch)))
+                    try:
+                        frames = protocol.telemetry_frames(batch, self.max_frame_bytes * 3 // 4)
+                    except ValueError as exc:
+                        self.log.warning("telemetry dropped: %s", exc)
+                        frames = []
+                    for frame in frames:
+                        await ws.send(frame)
                     batch = []
                     last_send = time.monotonic()
                 await asyncio.sleep(max(0.0, period - (time.monotonic() - t0)))

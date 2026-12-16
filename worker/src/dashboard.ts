@@ -164,9 +164,8 @@ ${thumb}
 </div>`;
 }
 
-const HOME_SCRIPT = String.raw`
-const fmtNum = (v) => { if (v == null || !isFinite(v)) return "–"; const a = Math.abs(v); return a !== 0 && (a < 1e-3 || a >= 1e6) ? v.toExponential(3) : String(Number(v.toPrecision(4))); };
-// Keep the cards current without reloading the page (paused while the tab is hidden).
+/** Client-side helpers shared by the home and device pages: ago() and renderAlert(box, event). */
+export const ALERT_JS = String.raw`
 const ago = (iso) => { if (!iso) return "never"; const s = Math.round((Date.now() - Date.parse(iso)) / 1000);
   return s < 60 ? s + " s ago" : s < 3600 ? Math.round(s / 60) + " min ago" : s < 86400 ? Math.round(s / 3600) + " h ago" : iso.slice(0, 16).replace("T", " "); };
 // Same as alertHtml() on the server, built with text nodes (event data comes from the device).
@@ -180,6 +179,12 @@ function renderAlert(box, ev) {
   div.textContent = (ev.level === "alarm" ? "⚠ alarm" : "warning") + " " + ago(ev.ts) + ": " + ev.name + msg;
   box.append(div);
 }
+`;
+
+const HOME_SCRIPT = String.raw`
+const fmtNum = (v) => { if (v == null || !isFinite(v)) return "–"; const a = Math.abs(v); return a !== 0 && (a < 1e-3 || a >= 1e6) ? v.toExponential(3) : String(Number(v.toPrecision(4))); };
+// Keep the cards current without reloading the page (paused while the tab is hidden).
+${ALERT_JS}
 async function refresh() {
   if (document.visibilityState !== "visible") return;
   let devs; try { const r = await fetch("/dashboard/api/devices"); if (!r.ok) return; devs = await r.json(); } catch { return; }

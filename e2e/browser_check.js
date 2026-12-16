@@ -100,13 +100,18 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.waitForTimeout(800);
     check("browser: clicking the toggle switches the output", (await api("get_status")).content[0].data.outputs[0].enabled === false);
 
+    const devPage = await ctx.newPage();
+    devPage.on("pageerror", (e) => errors.push(String(e)));
+    await devPage.goto(`${HUB}/devices/${psu}`);
     await page.goto(`${HUB}/`);
     await api("set_output", { enabled: true });
     await api("set_load", { ohms: 0.1 }); // short circuit -> alarm
     const alert = page.locator(`.card[data-device="${psu}"] [data-alert] .alert.alarm`);
+    const devAlert = devPage.locator("#devAlert .alert.alarm");
     let seen = false;
-    for (let i = 0; i < 24 && !seen; i++) { await page.waitForTimeout(500); seen = (await alert.count()) > 0; }
-    check("browser: a new alarm appears on the open home page without reload", seen);
+    for (let i = 0; i < 24 && !seen; i++) { await page.waitForTimeout(500); seen = (await alert.count()) > 0 && (await devAlert.count()) > 0; }
+    check("browser: a new alarm appears on the open home page and device page without reload", seen);
+    await devPage.close();
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 

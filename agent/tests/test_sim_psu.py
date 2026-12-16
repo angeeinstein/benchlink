@@ -140,6 +140,21 @@ class TelemetryLinkTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ProtocolHelpersTest(unittest.TestCase):
+    def test_telemetry_frames_respect_the_frame_limit(self):
+        # 200 samples, 32 channels with 64-character names: far above 64 KiB in one message
+        values = {f"{'c' * 60}{i:04d}": 12345.678 for i in range(32)}
+        samples = [(1765862400.0 + i, values) for i in range(200)]
+        frames = protocol.telemetry_frames(samples, 65536)
+        self.assertGreater(len(frames), 1)
+        self.assertTrue(all(len(f.encode()) <= 65536 for f in frames))
+        import json
+        back = [s for f in frames for s in json.loads(f)["samples"]]
+        self.assertEqual(len(back), 200)
+        self.assertEqual(back[-1]["t"], 1765862599.0)
+        self.assertEqual(len(protocol.telemetry_frames(samples[:1], 65536)), 1)
+        with self.assertRaises(ValueError):
+            protocol.telemetry_frames(samples[:1], 100)
+
     def test_telemetry_message_forms(self):
         self.assertEqual(protocol.telemetry([(1.23456, {"a": 1})]), {"type": "telemetry", "t": 1.235, "values": {"a": 1}})
         m = protocol.telemetry([(1, {"a": 1}), (2, {"a": 2})])
