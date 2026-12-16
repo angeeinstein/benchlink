@@ -79,14 +79,25 @@ const el = (tag, attrs = {}, ...kids) => {
 const human = (name) => name.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 const imgUrl = (hid) => "/dashboard/history/" + encodeURIComponent(D.id) + "/" + hid + "/image";
 
+// Never throws: network errors and non-JSON answers (e.g. from a proxy) come back as a failed result,
+// so callers such as the screen refresh loop keep running and back off instead of stopping.
 async function call(action, args, opts = {}) {
-  const resp = await fetch("/dashboard/api/call", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": D.csrf },
-    body: JSON.stringify({ device_id: D.id, action, args, timeout_ms: opts.timeout_ms, history: opts.history !== false }),
-  });
+  let resp;
+  try {
+    resp = await fetch("/dashboard/api/call", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": D.csrf },
+      body: JSON.stringify({ device_id: D.id, action, args, timeout_ms: opts.timeout_ms, history: opts.history !== false }),
+    });
+  } catch (err) {
+    return { ok: false, error: "network error: " + err, content: [], duration_ms: 0 };
+  }
   if (resp.status === 401 || resp.status === 403) return { ok: false, auth: true, error: "not logged in or session expired: reload the page", content: [], duration_ms: 0 };
-  return resp.json();
+  try {
+    return await resp.json();
+  } catch {
+    return { ok: false, error: "unexpected answer from the server (HTTP " + resp.status + ")", content: [], duration_ms: 0 };
+  }
 }
 
 // -- full-screen view ----------------------------------------------------------------------
@@ -216,7 +227,8 @@ if (shot) {
       const t0 = Date.now(), mode = sel.value;
       let wait = 1000;
       if (document.visibilityState === "visible") {
-        const res = await refreshShot(false);
+        let res;
+        try { res = await refreshShot(false); } catch (err) { res = { ok: false, error: String(err) }; state.textContent = "Error: " + err; }
         if (my !== token) break;
         if (res && res.auth) { sel.value = "0"; break; }
         const period = mode === "live" ? 0 : Number(mode) * 1000;
@@ -351,9 +363,12 @@ async function loadHistory() {
 async function showHistory(hid) {
   const box = $("#histView");
   box.textContent = "loading…";
-  const r = await fetch("/dashboard/api/history/" + encodeURIComponent(D.id) + "/" + hid);
-  if (!r.ok) { box.textContent = "Could not load entry " + hid; return; }
-  const h = await r.json();
+  let h;
+  try {
+    const r = await fetch("/dashboard/api/history/" + encodeURIComponent(D.id) + "/" + hid);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    h = await r.json();
+  } catch (err) { box.textContent = "Could not load entry " + hid + ": " + err.message; return; }
   box.textContent = "";
   box.append(el("div", { class: "top" }, el("b", {}, human(h.action)), " ", el("span", { class: "mut" }, new Date(h.ts).toLocaleString() + " · " + h.caller + " · " + h.args), " ",
     el("button", { type: "button", onclick: () => { box.textContent = ""; } }, "Close")), renderContent({ ok: true, content: h.content }, h.action + " · " + new Date(h.ts).toLocaleString()));

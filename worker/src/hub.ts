@@ -37,7 +37,7 @@ import {
 
 const ALARM_INTERVAL_MS = 15_000;
 // Measurement history: successful results of reading actions, newest kept.
-const HISTORY_MAX_ENTRIES = 100;
+export const HISTORY_MAX_ENTRIES = 100;
 const HISTORY_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 
 interface Attachment {
@@ -553,7 +553,7 @@ export class DeviceHub extends DurableObject<Env> {
   }
 
   /** Newest first, without the stored content. */
-  async history(limit = 50): Promise<HistoryEntry[]> {
+  async history(limit = HISTORY_MAX_ENTRIES): Promise<HistoryEntry[]> {
     this.ensureHistory();
     const n = Math.max(1, Math.min(HISTORY_MAX_ENTRIES, Math.floor(limit)));
     return this.ctx.storage.sql

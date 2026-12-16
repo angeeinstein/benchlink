@@ -22,6 +22,7 @@ import { activityPage, consentPage, homePage, loginPage, messagePage, type Flash
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries } from "./devices";
 import type { Env } from "./env";
+import { HISTORY_MAX_ENTRIES } from "./hub";
 import { CLOSE, DEVICE_ID_RE } from "./protocol";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -168,7 +169,7 @@ async function renderDevice(env: Env, s: Session, id: string, flash?: Flash, sta
   const [st, keys, history, events, audit] = await Promise.all([
     h.status(id),
     db.listDeviceKeys(env.DB, id),
-    h.history(50).catch(() => []),
+    h.history(HISTORY_MAX_ENTRIES).catch(() => []),
     h.events(20).catch(() => []),
     db.readAudit(env.DB, id, 10),
   ]);
@@ -345,7 +346,7 @@ app.get("/dashboard/api/history/:device", async (c) => {
   if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
   const id = c.req.param("device");
   if (!(await knownDevice(c.env, id))) return noStoreJson({ error: "unknown device" }, 404);
-  return noStoreJson(await hub(c.env, id).history(50));
+  return noStoreJson(await hub(c.env, id).history(HISTORY_MAX_ENTRIES));
 });
 
 app.get("/dashboard/api/history/:device/:hid{[0-9]+}", async (c) => {
