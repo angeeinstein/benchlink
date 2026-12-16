@@ -60,9 +60,10 @@ function asSeries(d) {
   if (Array.isArray(d.t_s) && Array.isArray(d.v) && d.t_s.length === d.v.length) return d;
   if (Array.isArray(d.v) && num(d.t0_s) && num(d.dt_s)) return { t_s: d.v.map((_, i) => d.t0_s + i * d.dt_s), v: d.v };
   if (Array.isArray(d.v_min) && Array.isArray(d.v_max) && num(d.t0_s) && num(d.bucket_s)) {
-    const t_s = [], v = []; // min/max envelope: both values of each bucket
-    d.v_min.forEach((mn, i) => { const tb = d.t0_s + i * d.bucket_s; t_s.push(tb, tb + d.bucket_s / 2); v.push(mn, d.v_max[i]); });
-    return { t_s, v };
+    // Min/max per bucket: the order of min and max inside a bucket is unknown, so it is drawn
+    // as an envelope (band between the minima and maxima at the bucket centres), not as samples.
+    const t_s = d.v_min.map((_, i) => d.t0_s + (i + 0.5) * d.bucket_s);
+    return { t_s, v: d.v_max, v_lo: d.v_min };
   }
   return null;
 }
@@ -78,8 +79,10 @@ function findSeries(v, depth = 0) {
 function plot(series) {
   const W = 800, H = 220, P = 30;
   const ts = series.t_s, vs = series.v.map((x) => (x == null ? NaN : x));
+  const lo = series.v_lo ? series.v_lo.map((x) => (x == null ? NaN : x)) : null;
   const tmin = Math.min(...ts), tmax = Math.max(...ts);
-  let vmin = Math.min(...vs.filter(isFinite)), vmax = Math.max(...vs.filter(isFinite));
+  const all = (lo ? vs.concat(lo) : vs).filter(isFinite);
+  let vmin = Math.min(...all), vmax = Math.max(...all);
   if (vmin === vmax) { vmin -= 1; vmax += 1; }
   const x = (t) => P + ((t - tmin) / (tmax - tmin || 1)) * (W - 2 * P);
   const y = (v) => H - P - ((v - vmin) / (vmax - vmin)) * (H - 2 * P);
@@ -90,7 +93,13 @@ function plot(series) {
   const add = (tag, a, text) => { const n = document.createElementNS(ns, tag); for (const k in a) n.setAttribute(k, a[k]); if (text) n.textContent = text; svg.append(n); };
   add("line", { x1: P, y1: H - P, x2: W - P, y2: H - P, stroke: "currentColor", "stroke-opacity": 0.3 });
   add("line", { x1: P, y1: P, x2: P, y2: H - P, stroke: "currentColor", "stroke-opacity": 0.3 });
-  add("polyline", { points: pts, fill: "none", stroke: "#2f6fd6", "stroke-width": 1.2 });
+  if (lo) {
+    // envelope: band from the maxima (left to right) back along the minima (right to left)
+    const loPts = ts.map((t, i) => (isFinite(lo[i]) ? x(t).toFixed(1) + "," + y(lo[i]).toFixed(1) : null)).filter(Boolean);
+    add("polygon", { points: pts + " " + loPts.reverse().join(" "), fill: "#2f6fd6", "fill-opacity": 0.25, stroke: "none" });
+    add("polyline", { points: loPts.reverse().join(" "), fill: "none", stroke: "#2f6fd6", "stroke-width": 1 });
+  }
+  add("polyline", { points: pts, fill: "none", stroke: "#2f6fd6", "stroke-width": lo ? 1 : 1.2 });
   const fmt = (n) => Number(n.toPrecision(3));
   add("text", { x: 2, y: P + 4, "font-size": 11, fill: "currentColor" }, fmt(vmax) + " V");
   add("text", { x: 2, y: H - P, "font-size": 11, fill: "currentColor" }, fmt(vmin) + " V");
