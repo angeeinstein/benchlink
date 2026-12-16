@@ -103,6 +103,13 @@ class RigolSimTest(unittest.IsolatedAsyncioTestCase):
         starts = [c for c in self.sim.commands if c.startswith(":WAVeform:STARt")]
         self.assertEqual(len(starts), 4)  # 10000 points in windows of 3000
 
+    async def test_run_stop_report_the_new_status_despite_lag(self):
+        self.sim.status_lag_s = 0.3  # the real scope updates :TRIG:STAT? late
+        d = (await self.call("stop"))[0]["data"]
+        self.assertEqual(d["trigger_status"], "STOP")
+        d = (await self.call("run"))[0]["data"]
+        self.assertEqual(d["trigger_status"], "AUTO")
+
     async def test_measure(self):
         d = (await self.call("measure", {"item": "VPP", "source": "CHAN1"}))[0]["data"]
         self.assertAlmostEqual(d["value"], 3.0)

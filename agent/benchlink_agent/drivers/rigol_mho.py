@@ -6,6 +6,7 @@ Only the SCPI port is used; nothing else on the instrument is touched.
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 from .. import protocol, waveform
@@ -78,9 +79,18 @@ class RigolMhoDriver(ScpiRawDriver):
         return await self._simple(":SINGle")
 
     async def _simple(self, cmd: str):
+        # The MHO934 reports the new trigger status a few hundred ms after the command, so poll
+        # briefly until it matches (STOP after :STOP, not STOP after :RUN, changed after :SINGle).
         try:
+            before = (await self.scpi_client.query_text(":TRIGger:STATus?")).upper()
             await self.scpi_client.write(cmd)
-            status = await self.scpi_client.query_text(":TRIGger:STATus?")
+            deadline = time.monotonic() + 2.0
+            while True:
+                status = (await self.scpi_client.query_text(":TRIGger:STATus?")).upper()
+                settled = {":RUN": status != "STOP", ":STOP": status == "STOP"}.get(cmd, status != before)
+                if settled or time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.1)
         except ScpiError as exc:
             raise ActionError(f"SCPI error: {exc}") from None
         return protocol.json_content({"sent": cmd, "trigger_status": status})

@@ -1,5 +1,11 @@
 # First session with the real MHO934
 
+> **Status (2026-12-16):** sections A–D were run on the MHO934 (firmware 00.01.00) using the
+> built-in generator on CH1 instead of the probe compensation output. Everything passed; results
+> and two instrument quirks are in [RIGOL_MHO900.md](RIGOL_MHO900.md#verified-on-the-mho934-firmware-000100-2026-12-16).
+> Still open: RAW reads with large memory depths (step 11). Use this list again for a new
+> firmware or another MHO900 model.
+
 benchlink was built and tested against a simulated scope. These checks confirm the details that only
 the real instrument can confirm. Run them with the agent's `local` command (no hub needed) from a
 machine on the scope's network:

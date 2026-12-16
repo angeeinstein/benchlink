@@ -22,6 +22,7 @@ import math
 import random
 import re
 import struct
+import time
 import zlib
 
 INVALID = "9.9E37"
@@ -65,9 +66,13 @@ def _canon(header: str) -> str:
 
 
 class FakeRigol:
-    def __init__(self, fragment: bool = False, latency_s: float = 0.0, seed: int = 0):
+    def __init__(self, fragment: bool = False, latency_s: float = 0.0, seed: int = 0, status_lag_s: float = 0.0):
         self.fragment = fragment
         self.latency_s = latency_s
+        # The real MHO934 reports the new trigger status a few hundred ms after :RUN/:STOP.
+        self.status_lag_s = status_lag_s
+        self._prev_running = True
+        self._status_changed_at = 0.0
         self.rng = random.Random(seed)
         self.commands: list[str] = []
         self.errors: list[str] = []
@@ -181,12 +186,17 @@ class FakeRigol:
                 return block(b"BM" + b"\0" * 64)
             return block(self.png)
         if h in (":RUN", ":STOP", ":SING"):
+            self._prev_running = self.running
+            self._status_changed_at = time.monotonic()
             self.running = h != ":STOP"
             if h == ":SING":
                 self.running = False  # single trigger fires immediately in the simulation
             return ok()
         if h == ":TRIG:STAT?":
-            return b"AUTO\n" if self.running else b"STOP\n"
+            running = self.running
+            if time.monotonic() - self._status_changed_at < self.status_lag_s:
+                running = self._prev_running  # not updated yet, like the real instrument
+            return b"AUTO\n" if running else b"STOP\n"
         if h == ":TRIG:SWE?":
             return (self.sweep + "\n").encode()
         if h == ":TRIG:MODE?":
