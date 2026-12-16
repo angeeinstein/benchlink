@@ -13,6 +13,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 from . import AGENT_VERSION, protocol
 from .config import Config, DeviceConfig
 from .drivers import ActionError, Driver
+from .scpi import _reason
 
 STABLE_AFTER_S = 30.0
 WELCOME_TIMEOUT_S = 15.0
@@ -49,7 +50,7 @@ class DeviceLink:
                 if status in (401, 403):
                     close_code = protocol.CLOSE_UNAUTHORIZED
             except (OSError, InvalidHandshake, asyncio.TimeoutError, ConnectionClosed) as exc:
-                self.log.warning("connection failed: %s", exc or type(exc).__name__)
+                self.log.warning("connection failed: %s", _reason(exc))
                 welcomed = False
             self.connected.clear()
             self.last_close_code = close_code
