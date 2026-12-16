@@ -155,10 +155,12 @@ async function refreshShot() {
 }
 if ($("#shotBtn")) {
   $("#shotBtn").addEventListener("click", refreshShot);
+  $("#shotAuto").value = "0"; // browsers may restore the previous choice on reload; always start off
   $("#shotAuto").addEventListener("change", (ev) => {
     clearInterval(shotTimer); shotTimer = null;
     const s = Number(ev.target.value);
-    if (s > 0) shotTimer = setInterval(refreshShot, s * 1000);
+    // Only while the tab is visible: a forgotten background tab must not keep polling the device.
+    if (s > 0) shotTimer = setInterval(() => { if (document.visibilityState === "visible") refreshShot(); }, s * 1000);
   });
 }
 
@@ -271,7 +273,7 @@ ${
     ? `<section><h2>Screen</h2><div id="shotEmpty" class="shot mut" style="display:flex;align-items:center;justify-content:center;aspect-ratio:16/10">No screenshot yet: press Refresh.</div>
 <img id="shot" class="shot" alt="screenshot of the device" style="display:none">
 <p><button id="shotBtn" ${d.device.online ? "" : "disabled"}>Refresh</button>
-<label class="mut">auto <select id="shotAuto"><option value="0">off</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option></select></label>
+<label class="mut" title="Refreshes only while this tab is visible">auto <select id="shotAuto"><option value="0">off</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option></select></label>
 <span id="shotState" class="mut"></span></p></section>`
     : ""
 }
