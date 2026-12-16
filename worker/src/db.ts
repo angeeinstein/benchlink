@@ -152,3 +152,36 @@ export async function readAudit(db: D1Database, deviceId: string | undefined, li
     : db.prepare("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?").bind(n);
   return (await stmt.all<AuditRow>()).results;
 }
+
+export interface AuditQuery {
+  deviceId?: string;
+  /** Substring of the caller (case-insensitive). */
+  caller?: string;
+  errorsOnly?: boolean;
+  limit: number;
+}
+
+export async function queryAudit(db: D1Database, q: AuditQuery): Promise<AuditRow[]> {
+  const where: string[] = [];
+  const binds: (string | number)[] = [];
+  if (q.deviceId) {
+    where.push("device_id = ?");
+    binds.push(q.deviceId);
+  }
+  if (q.caller) {
+    where.push("instr(lower(caller), lower(?)) > 0");
+    binds.push(q.caller);
+  }
+  if (q.errorsOnly) where.push("ok = 0");
+  binds.push(Math.max(1, Math.min(500, Math.floor(q.limit) || 50)));
+  const sql = `SELECT * FROM audit_log${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`;
+  return (await db.prepare(sql).bind(...binds).all<AuditRow>()).results;
+}
+
+export async function listDeviceKeys(db: D1Database, deviceId: string): Promise<KeyRow[]> {
+  const r = await db
+    .prepare("SELECT id, device_id, key_prefix, created_at, created_by, revoked_at, last_used_at FROM device_keys WHERE device_id = ? ORDER BY created_at DESC")
+    .bind(deviceId)
+    .all<KeyRow>();
+  return r.results;
+}

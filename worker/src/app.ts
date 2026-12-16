@@ -17,8 +17,8 @@ import {
   sign,
   verify,
 } from "./auth";
-import { controlPage } from "./control";
-import { consentPage, dashboardPage, loginPage, messagePage, type DashboardData } from "./dashboard";
+import { devicePage } from "./control";
+import { activityPage, consentPage, homePage, loginPage, messagePage, type Flash } from "./dashboard";
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries } from "./devices";
 import type { Env } from "./env";
@@ -37,7 +37,7 @@ function redirect(location: string, headers?: Headers): Response {
 function html(body: string, status = 200, headers?: Headers): Response {
   const h = new Headers(headers);
   h.set("Content-Type", "text/html; charset=utf-8");
-  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'");
+  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: 'self'; connect-src 'self'; frame-ancestors 'none'");
   // No form-action: browsers apply it to the whole redirect chain after the consent form
   // (benchlink -> GitHub -> benchlink -> the MCP client, e.g. claude.ai), which would break login.
   h.set("X-Frame-Options", "DENY");
@@ -154,18 +154,52 @@ app.post("/logout", async (c) => {
 
 // -- dashboard ----------------------------------------------------------------------------------
 
-async function renderDashboard(env: Env, s: Session, flash?: DashboardData["flash"], status = 200): Promise<Response> {
-  const [devices, keys, audit] = await Promise.all([listDeviceSummaries(env), db.listKeys(env.DB), db.readAudit(env.DB, undefined, 30)]);
-  const events: DashboardData["events"] = {};
-  await Promise.all(
-    devices.map(async (d) => {
-      const ev = await hub(env, d.id)
-        .events(10)
-        .catch(() => []);
-      if (ev.length) events[d.id] = ev;
+async function renderHome(env: Env, s: Session, flash?: Flash, status = 200): Promise<Response> {
+  const [devices, keys] = await Promise.all([listDeviceSummaries(env), db.listKeys(env.DB)]);
+  const active = new Map<string, number>();
+  for (const k of keys) if (!k.revoked_at) active.set(k.device_id, (active.get(k.device_id) ?? 0) + 1);
+  return html(homePage({ login: s.login, csrf: s.csrf, devices: devices.map((d) => ({ ...d, active_keys: active.get(d.id) ?? 0 })), flash }), status);
+}
+
+async function renderDevice(env: Env, s: Session, id: string, flash?: Flash, status = 200): Promise<Response> {
+  const row = await db.getDevice(env.DB, id);
+  if (!row) return renderHome(env, s, flash ?? { kind: "error", text: `Unknown device '${id}'.` }, flash ? status : 404);
+  const h = hub(env, id);
+  const [st, keys, history, events, audit] = await Promise.all([
+    h.status(id),
+    db.listDeviceKeys(env.DB, id),
+    h.history(50).catch(() => []),
+    h.events(20).catch(() => []),
+    db.readAudit(env.DB, id, 10),
+  ]);
+  return html(
+    devicePage({
+      login: s.login,
+      csrf: s.csrf,
+      device: {
+        id,
+        label: row.label,
+        online: st.online,
+        last_seen: st.last_seen,
+        connected_since: st.connected_since,
+        read_only: !!row.read_only,
+        agent_version: st.agent_version,
+      },
+      manifest: st.manifest,
+      keys,
+      history,
+      events,
+      audit,
+      flash,
     }),
+    status,
   );
-  return html(dashboardPage({ login: s.login, csrf: s.csrf, devices, keys, audit, events, flash }), status);
+}
+
+/** After a form post: back to the device page if the form came from there, else home. */
+function back(env: Env, s: Session, form: FormData, deviceId: string | null, flash: Flash, status = 200): Promise<Response> {
+  if (form.get("return_to") === "device" && deviceId && DEVICE_ID_RE.test(deviceId)) return renderDevice(env, s, deviceId, flash, status);
+  return renderHome(env, s, flash, status);
 }
 
 app.get("/", async (c) => {
@@ -174,7 +208,7 @@ app.get("/", async (c) => {
     return html(messagePage("benchlink", "Access denied: no valid Cloudflare Access login for this request (check the Access application and ALLOWED_EMAILS)."), 403);
   }
   if (!s) return html(loginPage());
-  return renderDashboard(c.env, s);
+  return renderHome(c.env, s);
 });
 
 /** Session + CSRF + same-origin check for dashboard form posts. */
@@ -193,20 +227,20 @@ app.post("/dashboard/devices/new", async (c) => {
   if (r instanceof Response) return r;
   const id = String(r.form.get("device_id") ?? "").trim();
   const label = String(r.form.get("label") ?? "").trim().slice(0, 100);
-  if (!DEVICE_ID_RE.test(id)) return renderDashboard(c.env, r.s, { kind: "error", text: "Invalid device id: use lowercase letters, digits, '-' and '_'." }, 400);
-  if (await db.getDevice(c.env.DB, id)) return renderDashboard(c.env, r.s, { kind: "error", text: `Device '${id}' already exists. Use "New key" to create another key.` }, 409);
+  if (!DEVICE_ID_RE.test(id)) return renderHome(c.env, r.s, { kind: "error", text: "Invalid device id: use lowercase letters, digits, '-' and '_'." }, 400);
+  if (await db.getDevice(c.env.DB, id)) return renderHome(c.env, r.s, { kind: "error", text: `Device '${id}' already exists. Use "New key" to create another key.` }, 409);
   await db.createDevice(c.env.DB, id, label, r.s.login);
   const k = await db.createKey(c.env.DB, id, r.s.login);
-  return renderDashboard(c.env, r.s, { kind: "key", device_id: id, key: k.key });
+  return renderHome(c.env, r.s, { kind: "key", device_id: id, key: k.key });
 });
 
 app.post("/dashboard/keys/new", async (c) => {
   const r = await dashboardPost(c);
   if (r instanceof Response) return r;
   const id = String(r.form.get("device_id") ?? "");
-  if (!(await db.getDevice(c.env.DB, id))) return renderDashboard(c.env, r.s, { kind: "error", text: `Unknown device '${id}'.` }, 404);
+  if (!(await db.getDevice(c.env.DB, id))) return renderHome(c.env, r.s, { kind: "error", text: `Unknown device '${id}'.` }, 404);
   const k = await db.createKey(c.env.DB, id, r.s.login);
-  return renderDashboard(c.env, r.s, { kind: "key", device_id: id, key: k.key });
+  return back(c.env, r.s, r.form, id, { kind: "key", device_id: id, key: k.key });
 });
 
 app.post("/dashboard/keys/revoke", async (c) => {
@@ -214,9 +248,9 @@ app.post("/dashboard/keys/revoke", async (c) => {
   if (r instanceof Response) return r;
   const keyId = String(r.form.get("key_id") ?? "");
   const row = await db.revokeKey(c.env.DB, keyId);
-  if (!row) return renderDashboard(c.env, r.s, { kind: "error", text: "Key not found or already revoked." }, 404);
+  if (!row) return renderHome(c.env, r.s, { kind: "error", text: "Key not found or already revoked." }, 404);
   const n = await hub(c.env, row.device_id).disconnect(keyId, CLOSE.REVOKED, "key revoked");
-  return renderDashboard(c.env, r.s, { kind: "info", text: `Key revoked for ${row.device_id}${n ? "; the device was disconnected" : ""}.` });
+  return back(c.env, r.s, r.form, row.device_id, { kind: "info", text: `Key revoked for ${row.device_id}${n ? "; the device was disconnected" : ""}.` });
 });
 
 app.post("/dashboard/devices/readonly", async (c) => {
@@ -225,17 +259,17 @@ app.post("/dashboard/devices/readonly", async (c) => {
   const id = String(r.form.get("device_id") ?? "");
   const ro = r.form.get("read_only") === "1";
   await db.setReadOnly(c.env.DB, id, ro);
-  return renderDashboard(c.env, r.s, { kind: "info", text: `${id} is now ${ro ? "read-only" : "read/write"}.` });
+  return back(c.env, r.s, r.form, id, { kind: "info", text: `${id} is now ${ro ? "read-only" : "read/write"}.` });
 });
 
 app.post("/dashboard/devices/delete", async (c) => {
   const r = await dashboardPost(c);
   if (r instanceof Response) return r;
   const id = String(r.form.get("device_id") ?? "");
-  if (!(await db.getDevice(c.env.DB, id))) return renderDashboard(c.env, r.s, { kind: "error", text: `Unknown device '${id}'.` }, 404);
+  if (!(await db.getDevice(c.env.DB, id))) return renderHome(c.env, r.s, { kind: "error", text: `Unknown device '${id}'.` }, 404);
   await hub(c.env, id).reset();
   await db.deleteDevice(c.env.DB, id);
-  return renderDashboard(c.env, r.s, { kind: "info", text: `Device ${id} and its keys were deleted.` });
+  return renderHome(c.env, r.s, { kind: "info", text: `Device ${id} and its keys were deleted.` });
 });
 
 app.post("/dashboard/estop", async (c) => {
@@ -243,12 +277,12 @@ app.post("/dashboard/estop", async (c) => {
   if (r instanceof Response) return r;
   const target = String(r.form.get("device_id") ?? "");
   if (target !== "all" && !(await db.getDevice(c.env.DB, target))) {
-    return renderDashboard(c.env, r.s, { kind: "error", text: `Unknown device '${target}'.` }, 404);
+    return renderHome(c.env, r.s, { kind: "error", text: `Unknown device '${target}'.` }, 404);
   }
   const results = await emergencyStop(c.env, target, `dashboard:${r.s.login}`, "dashboard");
   const lines = Object.entries(results).map(([id, res]) => `${id}: ${res.ok ? "stopped" : `FAILED (${res.error})`}`);
   const allOk = Object.values(results).every((x) => x.ok);
-  return renderDashboard(c.env, r.s, { kind: allOk ? "info" : "error", text: `Emergency stop: ${lines.join("; ") || "no devices"}` }, allOk ? 200 : 502);
+  return back(c.env, r.s, r.form, target, { kind: allOk ? "info" : "error", text: `Emergency stop: ${lines.join("; ") || "no devices"}` }, allOk ? 200 : 502);
 });
 
 // -- manual control -----------------------------------------------------------------------------
@@ -257,17 +291,89 @@ app.get("/devices/:id", async (c) => {
   const s = await readSession(c.env, c.req.raw);
   if (!s) return redirect("/");
   const id = c.req.param("id");
-  const row = DEVICE_ID_RE.test(id) ? await db.getDevice(c.env.DB, id) : null;
-  if (!row) return html(messagePage("benchlink", `Unknown device '${id}'.`), 404);
-  const st = await hub(c.env, id).status(id);
-  return html(
-    controlPage({
-      login: s.login,
-      csrf: s.csrf,
-      device: { id, label: row.label, online: st.online, last_seen: st.last_seen, read_only: !!row.read_only, agent_version: st.agent_version },
-      manifest: st.manifest,
-    }),
-  );
+  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return html(messagePage("benchlink", `Unknown device '${id}'.`), 404);
+  return renderDevice(c.env, s, id);
+});
+
+app.get("/activity", async (c) => {
+  const s = await readSession(c.env, c.req.raw);
+  if (!s) return redirect("/");
+  const device = c.req.query("device") ?? "";
+  const filters = {
+    device: DEVICE_ID_RE.test(device) ? device : "",
+    caller: (c.req.query("caller") ?? "").slice(0, 100),
+    errors: c.req.query("errors") === "1",
+    limit: [50, 100, 200, 500].includes(Number(c.req.query("limit"))) ? Number(c.req.query("limit")) : 100,
+  };
+  const devices = await db.listDevices(c.env.DB);
+  const audit = await db.queryAudit(c.env.DB, { deviceId: filters.device || undefined, caller: filters.caller || undefined, errorsOnly: filters.errors, limit: filters.limit });
+  const ids = filters.device ? [filters.device] : devices.map((d) => d.id);
+  const events = (
+    await Promise.all(
+      ids.map(async (id) =>
+        (
+          await hub(c.env, id)
+            .events(50)
+            .catch(() => [])
+        ).map((ev) => ({ device_id: id, ...ev })),
+      ),
+    )
+  )
+    .flat()
+    .sort((a, b) => b.ts.localeCompare(a.ts))
+    .slice(0, 50);
+  return html(activityPage({ login: s.login, csrf: s.csrf, deviceIds: devices.map((d) => d.id), audit, events, filters }));
+});
+
+// -- JSON and image endpoints for the dashboard pages (session required) ------------------------
+
+function noStoreJson(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+}
+
+/** Device id from the URL if it names an existing device. */
+async function knownDevice(env: Env, id: string): Promise<boolean> {
+  return DEVICE_ID_RE.test(id) && !!(await db.getDevice(env.DB, id));
+}
+
+app.get("/dashboard/api/devices", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
+  return noStoreJson(await listDeviceSummaries(c.env));
+});
+
+app.get("/dashboard/api/history/:device", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
+  const id = c.req.param("device");
+  if (!(await knownDevice(c.env, id))) return noStoreJson({ error: "unknown device" }, 404);
+  return noStoreJson(await hub(c.env, id).history(50));
+});
+
+app.get("/dashboard/api/history/:device/:hid{[0-9]+}", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
+  const id = c.req.param("device");
+  if (!(await knownDevice(c.env, id))) return noStoreJson({ error: "unknown device" }, 404);
+  const item = await hub(c.env, id).historyItem(Number(c.req.param("hid")));
+  return item ? noStoreJson(item) : noStoreJson({ error: "not found" }, 404);
+});
+
+// Only raster formats: an SVG from a device could carry script.
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"]);
+
+app.get("/dashboard/history/:device/:hid{[0-9]+}/image", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return c.text("not logged in", 401);
+  const id = c.req.param("device");
+  if (!(await knownDevice(c.env, id))) return c.text("unknown device", 404);
+  const img = await hub(c.env, id).historyImage(Number(c.req.param("hid")));
+  if (!img) return c.text("not found", 404);
+  const bin = Uint8Array.from(atob(img.data), (ch) => ch.charCodeAt(0));
+  return new Response(bin, {
+    headers: {
+      "Content-Type": IMAGE_TYPES.has(img.mime_type) ? img.mime_type : "application/octet-stream",
+      "Cache-Control": "private, max-age=300",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+    },
+  });
 });
 
 /** JSON API for the control page: same queue, read-only rules and audit log as the MCP tools. */
@@ -277,7 +383,7 @@ app.post("/dashboard/api/call", async (c) => {
   const origin = c.req.header("Origin");
   if (origin && origin !== new URL(c.req.url).origin) return c.json({ ok: false, error: "cross-origin request refused", content: [], duration_ms: 0 }, 403);
   if (c.req.header("X-CSRF-Token") !== s.csrf) return c.json({ ok: false, error: "invalid CSRF token, reload the page", content: [], duration_ms: 0 }, 403);
-  let body: { device_id?: unknown; action?: unknown; args?: unknown; timeout_ms?: unknown };
+  let body: { device_id?: unknown; action?: unknown; args?: unknown; timeout_ms?: unknown; history?: unknown };
   try {
     body = await c.req.json();
   } catch {
@@ -291,7 +397,9 @@ app.post("/dashboard/api/call", async (c) => {
   if (action === "emergency_stop") return c.json((await emergencyStop(c.env, id, caller, "dashboard"))[id]);
   const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {};
   const timeoutMs = typeof body.timeout_ms === "number" ? body.timeout_ms : undefined;
-  return c.json(await hub(c.env, id).call({ deviceId: id, action, args, timeoutMs, caller, tool: "dashboard" }));
+    // history: false for auto-refreshed screenshots, which should not fill the measurement history
+  const noHistory = body.history === false;
+  return c.json(await hub(c.env, id).call({ deviceId: id, action, args, timeoutMs, caller, tool: "dashboard", noHistory }));
 });
 
 // -- devices ------------------------------------------------------------------------------------

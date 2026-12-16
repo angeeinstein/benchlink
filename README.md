@@ -30,10 +30,14 @@ can-lab.
 
 ## Dashboard
 
-At `/`, behind the same login as the MCP endpoint (GitHub or Cloudflare Access): devices and their
-online state, keys, read-only switch, emergency stop, audit log, and a **control page per device**
-(screenshot, all manifest actions as forms, waveform plot, SCPI console) for using the instruments
-by hand.
+At `/`, behind the same login as the MCP endpoint (GitHub or Cloudflare Access):
+
+- **Devices**: a card per device with its state, last screenshot and an emergency stop.
+- **Device page**: the screen (full-screen view, refresh every 1–10 s or live), the manifest's
+  actions grouped into "read / measure" and "changes the instrument" (waveforms are plotted), an SCPI
+  console, the **measurement history** (last 100 results of reading actions, from the dashboard and
+  from Claude), and device management (keys, read-only switch, delete).
+- **Activity**: the audit log with filters (device, caller, errors only) and device events.
 
 ## MCP tools
 

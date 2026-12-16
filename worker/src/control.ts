@@ -1,31 +1,63 @@
-// Manual control page for one device: screenshot, actions generated from the manifest, SCPI console.
+// Device page: screen (large, full-screen view, fast refresh), actions grouped by effect, SCPI
+// console, measurement history and device management (keys, read-only, delete).
 // Every request goes through the same path as the MCP tools (queue, read-only rules, audit log).
 
 import { escapeHtml as e } from "./auth";
-import { layout } from "./dashboard";
+import { ago, flashHtml, layout, type Flash } from "./dashboard";
+import type { AuditRow, KeyRow } from "./db";
+import type { HistoryEntry, StoredEvent } from "./hub";
 import type { Manifest } from "./protocol";
 
-export interface ControlData {
+export interface DevicePageData {
   login: string;
   csrf: string;
-  device: { id: string; label: string; online: boolean; last_seen: string | null; read_only: boolean; agent_version: string | null };
+  device: {
+    id: string;
+    label: string;
+    online: boolean;
+    last_seen: string | null;
+    connected_since: string | null;
+    read_only: boolean;
+    agent_version: string | null;
+  };
   manifest: Manifest | null;
+  keys: KeyRow[]; // this device's keys, newest first
+  history: HistoryEntry[];
+  audit: AuditRow[];
+  events: StoredEvent[];
+  flash?: Flash;
 }
 
-const CONTROL_CSS = `
-.grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:20px}@media (max-width:900px){.grid{grid-template-columns:1fr}}
-.shot{width:100%;border:1px solid var(--line);border-radius:6px;background:#000;min-height:120px;display:block}
-.act{border-top:1px solid var(--line);padding:10px 0}.act:first-of-type{border-top:0}
-.act h3{font-size:14px;margin:0 0 2px}.act p{margin:0 0 6px;color:var(--mut);font-size:12px}
-.fields{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-bottom:6px}
+const PAGE_CSS = `
+.devhead{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}.devhead .grow{flex:1;min-width:260px}
+.devhead h2{font-size:20px;text-transform:none;letter-spacing:0;color:var(--fg);margin:0 0 4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:20px;align-items:start}@media (max-width:980px){.grid{grid-template-columns:1fr}}
+.screen{position:relative;background:#000;border-radius:8px;border:1px solid var(--line);aspect-ratio:16/10;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.screen img{width:100%;height:100%;object-fit:contain;cursor:zoom-in;display:block}
+.screen .empty{color:#aaa}
+.shotbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.lb{position:fixed;inset:0;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;z-index:10;cursor:zoom-out}
+.lb[hidden]{display:none}.lb img{width:100vw;height:100vh;object-fit:contain}
+.lb .cap{position:fixed;left:0;right:0;bottom:0;padding:8px 16px;color:#ddd;font-size:13px;background:rgba(0,0,0,.5)}
+.group>summary{font-weight:600;padding:6px 0}.group{border-top:1px solid var(--line);padding:4px 0}.group:first-of-type{border-top:0}
+.act{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0}
+.act .top{display:flex;gap:8px;align-items:baseline;justify-content:space-between}
+.act h3{font-size:14px;margin:0}.act .name{font-size:11px;color:var(--mut)}.act p{margin:2px 0 6px;color:var(--mut);font-size:12px}
+.fields{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:6px 0}
 .fields label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:2px}
-select,input[type=number],textarea,input.mono{font:inherit;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
-.badge{font-size:11px;padding:1px 6px;border-radius:10px;border:1px solid var(--warn);color:var(--warn);margin-left:6px}
-#console{height:220px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;margin:0 0 8px;white-space:pre-wrap}
-#log .entry{border-top:1px solid var(--line);padding:8px 0}#log pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;max-height:320px;overflow:auto}
-#log img{max-width:100%;border:1px solid var(--line);border-radius:6px}
+#console{height:200px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;margin:8px 0;white-space:pre-wrap}
+#log .entry{border-top:1px solid var(--line);padding:8px 0}#log .entry:first-child{border-top:0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;max-height:320px;overflow:auto}
+.result img,#histView img{max-width:100%;border:1px solid var(--line);border-radius:6px;cursor:zoom-in}
 svg.plot{width:100%;height:220px;background:var(--bg);border:1px solid var(--line);border-radius:6px}
-button:disabled{opacity:.45;cursor:not-allowed}
+.hist td{vertical-align:middle}.hist td.pv{max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hist .args{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#log .entry .mono{overflow-wrap:anywhere}
+.act p.desc{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}.act p.desc.full{display:block}
+details.section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:20px}
+details.section>summary{font-weight:600}.hist img{width:96px;height:60px;object-fit:contain;background:#000;border-radius:4px;cursor:zoom-in;display:block}
+.oldkey code,.oldkey{color:var(--bad)}
+#histView:empty{display:none}#histView{border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:12px}
 `;
 
 // The data for the script is embedded as JSON; "<" is escaped so it cannot close the script tag.
@@ -41,20 +73,35 @@ const el = (tag, attrs = {}, ...kids) => {
   for (const [k, v] of Object.entries(attrs)) {
     if (k === "class") n.className = v; else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else if (v !== false && v != null) n.setAttribute(k, v === true ? "" : v);
   }
-  for (const k of kids) n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  for (const k of kids) if (k != null && k !== false) n.append(k instanceof Node ? k : document.createTextNode(String(k)));
   return n;
 };
+const human = (name) => name.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+const imgUrl = (hid) => "/dashboard/history/" + encodeURIComponent(D.id) + "/" + hid + "/image";
 
-async function call(action, args, timeout_ms) {
+async function call(action, args, opts = {}) {
   const resp = await fetch("/dashboard/api/call", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-CSRF-Token": D.csrf },
-    body: JSON.stringify({ device_id: D.id, action, args, timeout_ms }),
+    body: JSON.stringify({ device_id: D.id, action, args, timeout_ms: opts.timeout_ms, history: opts.history !== false }),
   });
-  if (resp.status === 401 || resp.status === 403) return { ok: false, error: "not logged in or session expired: reload the page", content: [], duration_ms: 0 };
+  if (resp.status === 401 || resp.status === 403) return { ok: false, auth: true, error: "not logged in or session expired: reload the page", content: [], duration_ms: 0 };
   return resp.json();
 }
 
+// -- full-screen view ----------------------------------------------------------------------
+const lb = $("#lightbox"), lbImg = $("#lightbox img"), lbCap = $("#lightbox .cap");
+let lbSource = null; // the <img> whose picture is shown (kept in sync while the screen refreshes)
+function openLightbox(img, caption) { lbSource = img; lbImg.src = img.src; lbCap.textContent = caption || ""; lb.hidden = false; }
+function closeLightbox() { lb.hidden = true; lbSource = null; }
+lb.addEventListener("click", closeLightbox);
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !lb.hidden) closeLightbox(); });
+document.addEventListener("click", (ev) => {
+  const img = ev.target.closest && ev.target.closest("img[data-zoom]");
+  if (img) { ev.preventDefault(); openLightbox(img, img.dataset.caption || img.alt); }
+});
+
+// -- plots and results ---------------------------------------------------------------------
 function asSeries(d) {
   const num = (x) => typeof x === "number";
   if (Array.isArray(d.t_s) && Array.isArray(d.v) && d.t_s.length === d.v.length) return d;
@@ -67,7 +114,6 @@ function asSeries(d) {
   }
   return null;
 }
-
 function findSeries(v, depth = 0) {
   if (!v || typeof v !== "object" || depth > 3) return null;
   const s = asSeries(v);
@@ -75,7 +121,6 @@ function findSeries(v, depth = 0) {
   for (const x of Object.values(v)) { const r = findSeries(x, depth + 1); if (r) return r; }
   return null;
 }
-
 function plot(series) {
   const W = 800, H = 220, P = 30;
   const ts = series.t_s, vs = series.v.map((x) => (x == null ? NaN : x));
@@ -94,10 +139,9 @@ function plot(series) {
   add("line", { x1: P, y1: H - P, x2: W - P, y2: H - P, stroke: "currentColor", "stroke-opacity": 0.3 });
   add("line", { x1: P, y1: P, x2: P, y2: H - P, stroke: "currentColor", "stroke-opacity": 0.3 });
   if (lo) {
-    // envelope: band from the maxima (left to right) back along the minima (right to left)
     const loPts = ts.map((t, i) => (isFinite(lo[i]) ? x(t).toFixed(1) + "," + y(lo[i]).toFixed(1) : null)).filter(Boolean);
-    add("polygon", { points: pts + " " + loPts.reverse().join(" "), fill: "#2f6fd6", "fill-opacity": 0.25, stroke: "none" });
-    add("polyline", { points: loPts.reverse().join(" "), fill: "none", stroke: "#2f6fd6", "stroke-width": 1 });
+    add("polygon", { points: pts + " " + loPts.slice().reverse().join(" "), fill: "#2f6fd6", "fill-opacity": 0.25, stroke: "none" });
+    add("polyline", { points: loPts.join(" "), fill: "none", stroke: "#2f6fd6", "stroke-width": 1 });
   }
   add("polyline", { points: pts, fill: "none", stroke: "#2f6fd6", "stroke-width": lo ? 1 : 1.2 });
   const fmt = (n) => Number(n.toPrecision(3));
@@ -107,13 +151,12 @@ function plot(series) {
   add("text", { x: W - P, y: H - 8, "font-size": 11, fill: "currentColor", "text-anchor": "end" }, fmt(tmax) + " s");
   return svg;
 }
-
-function renderContent(res) {
-  const box = el("div");
-  if (!res.ok) box.append(el("div", { class: "bad" }, "Error: " + (res.error || "unknown error")));
+function renderContent(res, caption) {
+  const box = el("div", { class: "result" });
+  if (res.ok === false) box.append(el("div", { class: "bad" }, "Error: " + (res.error || "unknown error")));
   for (const item of res.content || []) {
     if (item.type === "text") box.append(el("pre", { class: "mono" }, item.text));
-    else if (item.type === "image") box.append(el("img", { src: "data:" + item.mime_type + ";base64," + item.data, alt: "image from device" }));
+    else if (item.type === "image") box.append(el("img", { src: "data:" + item.mime_type + ";base64," + item.data, alt: "image from device", "data-zoom": true, "data-caption": caption || "" }));
     else if (item.type === "json") {
       const s = findSeries(item.data);
       if (s) box.append(plot(s));
@@ -124,68 +167,89 @@ function renderContent(res) {
   }
   return box;
 }
-
 function logResult(action, args, res) {
-  const head = el("div", {}, el("b", {}, action), " ", el("span", { class: "mono mut" }, JSON.stringify(args || {})), " ",
+  const head = el("div", {}, el("b", {}, human(action)), " ", el("span", { class: "mono mut" }, JSON.stringify(args || {})), " ",
     el("span", { class: res.ok ? "ok" : "bad" }, res.ok ? "ok" : "error"), el("span", { class: "mut" }, " · " + res.duration_ms + " ms · " + new Date().toLocaleTimeString()));
-  const entry = el("div", { class: "entry" }, head, renderContent(res));
+  const entry = el("div", { class: "entry" }, head, renderContent(res, action + " · " + new Date().toLocaleTimeString()));
   const log = $("#log");
   log.querySelector(".placeholder")?.remove();
   log.prepend(entry);
   while (log.children.length > 15) log.lastChild.remove();
+  $("#outputBox").open = true;
+  entry.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 
-// -- emergency stop: stay on the page (the form still works without JavaScript) -----------------
+// -- emergency stop: stay on the page (the form still works without JavaScript) -------------
 $("#estop").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   logResult("emergency_stop", {}, await call("emergency_stop", {}));
 });
 
-// -- screenshot --------------------------------------------------------------------------------
-let shotBusy = false, shotTimer = null;
-async function refreshShot() {
-  if (shotBusy) return;
-  shotBusy = true; $("#shotState").textContent = "loading…";
-  try {
-    const res = await call("screenshot", {});
-    const img = (res.content || []).find((c) => c.type === "image");
-    if (img) { $("#shot").src = "data:" + img.mime_type + ";base64," + img.data; $("#shot").style.display = "block"; $("#shotEmpty")?.remove(); $("#shotState").textContent = new Date().toLocaleTimeString() + " · " + res.duration_ms + " ms"; }
-    else { $("#shotState").textContent = "Error: " + (res.error || "no image"); }
-  } finally { shotBusy = false; }
-}
-if ($("#shotBtn")) {
-  $("#shotBtn").addEventListener("click", refreshShot);
-  $("#shotAuto").value = "0"; // browsers may restore the previous choice on reload; always start off
-  $("#shotAuto").addEventListener("change", (ev) => {
-    clearInterval(shotTimer); shotTimer = null;
-    const s = Number(ev.target.value);
-    // Only while the tab is visible: a forgotten background tab must not keep polling the device.
-    if (s > 0) shotTimer = setInterval(() => { if (document.visibilityState === "visible") refreshShot(); }, s * 1000);
-  });
+// -- screen ------------------------------------------------------------------------------------
+const shot = $("#shot");
+if (shot) {
+  const state = $("#shotState"), sel = $("#shotAuto");
+  let busy = false;
+  // keep: manual screenshots go into the history, auto-refreshed frames do not
+  async function refreshShot(keep) {
+    if (busy) return null;
+    busy = true; if (keep) state.textContent = "loading…";
+    try {
+      const res = await call("screenshot", {}, { history: keep });
+      const img = (res.content || []).find((c) => c.type === "image");
+      if (img) {
+        shot.src = "data:" + img.mime_type + ";base64," + img.data; shot.hidden = false; $("#shotEmpty")?.remove();
+        if (lbSource === shot) lbImg.src = shot.src;
+        state.textContent = new Date().toLocaleTimeString() + " · " + res.duration_ms + " ms";
+        if (keep) loadHistory();
+      } else state.textContent = "Error: " + (res.error || "no image");
+      return res;
+    } finally { busy = false; }
+  }
+  $("#shotBtn").addEventListener("click", () => refreshShot(true));
+  $("#shotFull").addEventListener("click", () => { if (!shot.hidden) openLightbox(shot, "screen of " + D.id); });
+  // Sequential refresh: the next frame is requested only after the previous one arrived, so a slow
+  // device is never flooded. Only while the tab is visible; errors back off to 3 s.
+  let token = 0;
+  async function loop(my) {
+    while (my === token) {
+      const t0 = Date.now(), mode = sel.value;
+      let wait = 1000;
+      if (document.visibilityState === "visible") {
+        const res = await refreshShot(false);
+        if (my !== token) break;
+        if (res && res.auth) { sel.value = "0"; break; }
+        const period = mode === "live" ? 0 : Number(mode) * 1000;
+        wait = res && !res.ok ? Math.max(period, 3000) : Math.max(150, period - (Date.now() - t0));
+      }
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+  sel.value = "0"; // browsers may restore the previous choice on reload; always start off
+  sel.addEventListener("change", () => { token++; if (sel.value !== "0") loop(token); });
 }
 
 // -- actions -----------------------------------------------------------------------------------
 function fieldFor(name, spec, required) {
-  const label = el("label", {}, name + (required ? " *" : ""));
+  const label = el("label", {}, human(name) + (required ? " *" : ""));
   let input;
   if (Array.isArray(spec.enum)) {
     input = el("select", { "data-name": name, "data-type": spec.type || "string" });
     if (!required && spec.default === undefined) input.append(el("option", { value: "" }, "—"));
     for (const v of spec.enum) input.append(el("option", { value: String(v), selected: spec.default === v }, String(v)));
   } else if (spec.type === "boolean") {
-    input = el("select", { "data-name": name, "data-type": "boolean" }, el("option", { value: "" }, "—"), el("option", { value: "true", selected: spec.default === true }, "true"), el("option", { value: "false", selected: spec.default === false }, "false"));
+    input = el("select", { "data-name": name, "data-type": "boolean" }, el("option", { value: "" }, "—"), el("option", { value: "true", selected: spec.default === true }, "yes"), el("option", { value: "false", selected: spec.default === false }, "no"));
   } else if (spec.type === "integer" || spec.type === "number") {
-    input = el("input", { type: "number", "data-name": name, "data-type": spec.type, step: spec.type === "integer" ? 1 : "any", min: spec.minimum, max: spec.maximum, value: spec.default, style: "width:9em" });
+    input = el("input", { type: "number", "data-name": name, "data-type": spec.type, step: spec.type === "integer" ? 1 : "any", min: spec.minimum, max: spec.maximum, value: spec.default, style: "width:8em" });
   } else if (spec.type === "object" || spec.type === "array") {
     input = el("textarea", { "data-name": name, "data-type": "json", rows: 2, cols: 24, placeholder: "JSON" });
   } else {
-    input = el("input", { class: "mono", "data-name": name, "data-type": "string", value: spec.default ?? "", style: "width:14em" });
+    input = el("input", { type: "text", class: "mono", "data-name": name, "data-type": "string", value: spec.default ?? "", style: "width:12em" });
   }
-  if (spec.description) label.title = spec.description;
+  label.title = (spec.description || "") + (spec.minimum != null || spec.maximum != null ? " [" + (spec.minimum ?? "") + " … " + (spec.maximum ?? "") + "]" : "");
   label.append(input);
   return label;
 }
-
 function collect(form) {
   const args = {};
   for (const inp of form.querySelectorAll("[data-name]")) {
@@ -196,28 +260,36 @@ function collect(form) {
   }
   return args;
 }
-
-const list = $("#actions");
 for (const a of D.actions) {
   if (a.name === "emergency_stop" || a.name === "screenshot") continue;
   const schema = a.input_schema || {};
   const req = new Set(schema.required || []);
-  const fields = el("div", { class: "fields" });
-  for (const [name, spec] of Object.entries(schema.properties || {})) fields.append(fieldFor(name, spec, req.has(name)));
+  const props = Object.entries(schema.properties || {});
   const blocked = a.mutating && D.read_only;
-  const btn = el("button", { disabled: blocked || !D.online, title: blocked ? "device is read-only" : "" }, "Run");
+  const btn = el("button", { class: a.mutating ? "" : "primary", disabled: blocked || !D.online, title: blocked ? "device is read-only" : !D.online ? "device is offline" : "" }, "Run");
+  const fields = props.length ? el("div", { class: "fields" }, ...props.map(([n, s]) => fieldFor(n, s, req.has(n)))) : null;
   const form = el("form", { class: "act" },
-    el("h3", {}, a.name, a.mutating ? el("span", { class: "badge" }, "changes the instrument") : ""),
-    el("p", {}, a.description || ""), fields, btn);
+    el("div", { class: "top" }, el("h3", {}, human(a.name), " ", el("span", { class: "name mono" }, a.name)), props.length ? null : btn),
+    a.description ? el("p", { class: "desc", title: "click to show all", onclick: (ev) => ev.currentTarget.classList.toggle("full") }, a.description) : null, fields, props.length ? btn : null);
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     let args;
     try { args = collect(form); } catch (err) { logResult(a.name, {}, { ok: false, error: "invalid JSON in a field", content: [], duration_ms: 0 }); return; }
     if (a.mutating && !confirm("Run '" + a.name + "'? It changes the instrument.")) return;
     btn.disabled = true; btn.textContent = "Running…";
-    try { logResult(a.name, args, await call(a.name, args)); } finally { btn.disabled = blocked || !D.online; btn.textContent = "Run"; }
+    try {
+      const res = await call(a.name, args);
+      logResult(a.name, args, res);
+      if (res.ok && !a.mutating) loadHistory();
+    } finally { btn.disabled = blocked || !D.online; btn.textContent = "Run"; }
   });
-  list.append(form);
+  $(a.mutating ? "#actWrite" : "#actRead").append(form);
+}
+for (const g of ["#actRead", "#actWrite"]) {
+  const box = $(g); if (!box) continue;
+  const n = box.querySelectorAll("form").length;
+  box.closest("details").querySelector(".count").textContent = "(" + n + ")";
+  if (!n) box.closest("details").hidden = true;
 }
 
 // -- SCPI console ------------------------------------------------------------------------------
@@ -235,7 +307,7 @@ if ($("#scpiForm")) {
     if (!res.ok) node.append(el("span", { class: "bad" }, res.error || "error"));
     for (const c of res.content || []) {
       if (c.type === "text") node.append(el("span", { class: "mono" }, c.text));
-      else if (c.type === "image") node.append(el("img", { src: "data:" + c.mime_type + ";base64," + c.data, style: "max-width:100%" }));
+      else if (c.type === "image") node.append(el("img", { src: "data:" + c.mime_type + ";base64," + c.data, style: "max-width:100%", "data-zoom": true }));
       else node.append(el("span", { class: "mono" }, JSON.stringify(c.data)));
     }
     out.append(node); out.scrollTop = out.scrollHeight;
@@ -247,48 +319,157 @@ if ($("#scpiForm")) {
   });
   for (const b of document.querySelectorAll("[data-scpi]")) b.addEventListener("click", () => send(b.dataset.scpi));
 }
+
+// -- measurement history ----------------------------------------------------------------------
+const KIND = { image: "screenshot", waveform: "waveform", json: "data", text: "text" };
+function renderHistory(list) {
+  const body = $("#histBody");
+  body.textContent = "";
+  if (!list.length) { body.append(el("tr", {}, el("td", { colspan: 6, class: "mut" }, "Nothing yet. Screenshots taken with the button and results of reading actions (yours and Claude's) are kept here."))); return; }
+  for (const h of list) {
+    const when = new Date(h.ts);
+    const preview = h.kind === "image"
+      ? el("img", { src: imgUrl(h.id), loading: "lazy", alt: "screenshot " + when.toLocaleString(), "data-zoom": true, "data-caption": h.action + " · " + when.toLocaleString() + " · " + h.caller })
+      : el("span", { class: "mono mut" }, h.preview);
+    const view = el("button", { type: "button", onclick: () => showHistory(h.id) }, "View");
+    const dl = el("a", { href: h.kind === "image" ? imgUrl(h.id) : "/dashboard/api/history/" + encodeURIComponent(D.id) + "/" + h.id, target: "_blank", rel: "noopener" }, h.kind === "image" ? "Open" : "JSON");
+    body.append(el("tr", {},
+      el("td", { class: "nw", title: h.ts }, when.toLocaleString()),
+      el("td", {}, el("b", {}, human(h.action)), h.args && h.args !== "{}" ? el("div", { class: "mono mut args", title: h.args }, h.args) : null),
+      el("td", {}, el("span", { class: "badge" }, KIND[h.kind] || h.kind)),
+      el("td", { class: "mut" }, h.caller),
+      el("td", { class: "pv", title: h.kind === "image" ? "" : h.preview }, preview),
+      el("td", { class: "nw" }, view, " ", dl)));
+  }
+}
+async function loadHistory() {
+  try {
+    const r = await fetch("/dashboard/api/history/" + encodeURIComponent(D.id));
+    if (r.ok) renderHistory(await r.json());
+  } catch {}
+}
+async function showHistory(hid) {
+  const box = $("#histView");
+  box.textContent = "loading…";
+  const r = await fetch("/dashboard/api/history/" + encodeURIComponent(D.id) + "/" + hid);
+  if (!r.ok) { box.textContent = "Could not load entry " + hid; return; }
+  const h = await r.json();
+  box.textContent = "";
+  box.append(el("div", { class: "top" }, el("b", {}, human(h.action)), " ", el("span", { class: "mut" }, new Date(h.ts).toLocaleString() + " · " + h.caller + " · " + h.args), " ",
+    el("button", { type: "button", onclick: () => { box.textContent = ""; } }, "Close")), renderContent({ ok: true, content: h.content }, h.action + " · " + new Date(h.ts).toLocaleString()));
+  box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+renderHistory(D.history);
 `;
 
-export function controlPage(d: ControlData): string {
+function keyRows(keys: KeyRow[], csrf: string): string {
+  const active = keys.filter((k) => !k.revoked_at);
+  if (!active.length) return `<tr><td colspan="5" class="bad">No active key: the device cannot connect. Create one below.</td></tr>`;
+  // Newest first. Several active keys are allowed so a key can be replaced without downtime; the
+  // older ones are highlighted as a reminder to revoke them once the agent uses the newest key.
+  return active
+    .map(
+      (k, i) => `<tr${i > 0 ? ` class="oldkey" title="An older key: revoke it once the agent uses the newest key."` : ""}>
+<td><code>${e(k.key_prefix)}…</code>${i > 0 ? ` <span class="badge bad">older key</span>` : ` <span class="badge">newest</span>`}</td>
+<td class="nw">${e(k.created_at.slice(0, 16).replace("T", " "))}</td><td>${e(k.created_by)}</td><td class="nw">used ${e(ago(k.last_used_at))}</td>
+<td><form class="inline" method="post" action="/dashboard/keys/revoke"><input type="hidden" name="csrf" value="${e(csrf)}"><input type="hidden" name="return_to" value="device">
+<input type="hidden" name="key_id" value="${e(k.id)}"><button onclick="return confirm('Revoke this key? The device is disconnected immediately if it uses it.')">Revoke</button></form></td></tr>`,
+    )
+    .join("");
+}
+
+export function devicePage(d: DevicePageData): string {
   const m = d.manifest;
+  const dev = d.device;
   const actions = m?.actions ?? [];
   const hasShot = actions.some((a) => a.name === "screenshot");
-  const data = { id: d.device.id, csrf: d.csrf, online: d.device.online, read_only: d.device.read_only, actions };
-  const status = d.device.online ? `<span class="ok">online</span>` : `<span class="bad">offline</span>`;
-  const body = `<style>${CONTROL_CSS}</style>
-<p><a href="/">← all devices</a></p>
-<section>
-<h2>${e(d.device.id)}${d.device.label ? ` · ${e(d.device.label)}` : ""}</h2>
-<p>${status} · ${e(m ? `${m.vendor} ${m.model}` : "never connected")} · ${d.device.read_only ? "<b>read-only</b>: actions that change the instrument are refused" : "read/write"}
-${d.device.agent_version ? ` · <span class="mut">${e(d.device.agent_version)}</span>` : ""}
-<form id="estop" class="inline" method="post" action="/dashboard/estop"><input type="hidden" name="csrf" value="${e(d.csrf)}"><input type="hidden" name="device_id" value="${e(d.device.id)}">
-<button class="stop">EMERGENCY STOP</button></form></p>
-${m?.description ? `<p class="mut">${e(m.description)}</p>` : ""}
-${d.device.online ? "" : `<p class="bad">The device is offline; actions will fail until its agent reconnects.</p>`}
-<p class="mut">Every request here is queued with Claude's requests and appears in the audit log as <code>dashboard:${e(d.login)}</code>.</p>
-</section>
-<div class="grid"><div>
-${
-  hasShot
-    ? `<section><h2>Screen</h2><div id="shotEmpty" class="shot mut" style="display:flex;align-items:center;justify-content:center;aspect-ratio:16/10">No screenshot yet: press Refresh.</div>
-<img id="shot" class="shot" alt="screenshot of the device" style="display:none">
-<p><button id="shotBtn" ${d.device.online ? "" : "disabled"}>Refresh</button>
-<label class="mut" title="Refreshes only while this tab is visible">auto <select id="shotAuto"><option value="0">off</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option></select></label>
-<span id="shotState" class="mut"></span></p></section>`
-    : ""
-}
+  const csrf = `<input type="hidden" name="csrf" value="${e(d.csrf)}">`;
+  const idField = `<input type="hidden" name="device_id" value="${e(dev.id)}">`;
+  const lastImage = d.history.find((h) => h.kind === "image");
+  const data = { id: dev.id, csrf: d.csrf, online: dev.online, read_only: dev.read_only, actions, history: d.history };
+  const activeKeys = d.keys.filter((k) => !k.revoked_at).length;
+
+  const head = `<section class="devhead"><div class="grow">
+<h2><span class="dot ${dev.online ? "on" : ""}"></span>${e(dev.id)}${dev.label ? ` <span class="mut" style="font-size:15px;font-weight:400">${e(dev.label)}</span>` : ""}
+${dev.read_only ? `<span class="badge warn" title="Actions that change the instrument are refused">read-only</span>` : `<span class="badge">read/write</span>`}
+${activeKeys > 1 ? `<span class="badge warn">${activeKeys} active keys</span>` : ""}</h2>
+<div class="mut">${dev.online ? `<span class="ok">online</span>${dev.connected_since ? ` since ${e(ago(dev.connected_since))}` : ""}` : `<span class="bad">offline</span> · seen ${e(ago(dev.last_seen))}`}
+· ${e(m ? `${m.vendor} ${m.model}` : "never connected")}${m?.kind ? ` · ${e(m.kind)}` : ""}${dev.agent_version ? ` · agent ${e(dev.agent_version)}` : ""}</div>
+${m?.description ? `<div class="mut" style="margin-top:4px">${e(m.description)}</div>` : ""}
+${dev.online ? "" : `<p class="bad" style="margin:8px 0 0">The device is offline; actions fail until its agent reconnects.</p>`}
+</div>
+<form id="estop" method="post" action="/dashboard/estop">${csrf}${idField}<input type="hidden" name="return_to" value="device"><button class="stop big">EMERGENCY STOP</button></form>
+</section>`;
+
+  const screen = hasShot
+    ? `<section><h2>Screen</h2>
+<div class="screen">${lastImage ? "" : `<span id="shotEmpty" class="empty">No screenshot yet: press “Take screenshot”.</span>`}
+<img id="shot" alt="screen of ${e(dev.id)}" data-zoom data-caption="screen of ${e(dev.id)}"${lastImage ? ` src="/dashboard/history/${encodeURIComponent(dev.id)}/${lastImage.id}/image"` : " hidden"}></div>
+<div class="shotbar"><button id="shotBtn" class="primary" ${dev.online ? "" : "disabled"}>Take screenshot</button>
+<label class="mut" title="Refreshes only while this tab is visible. Auto-refreshed frames are not kept in the history.">Auto-refresh
+<select id="shotAuto" ${dev.online ? "" : "disabled"}><option value="0">off</option><option value="1">every 1 s</option><option value="2">every 2 s</option><option value="5">every 5 s</option><option value="10">every 10 s</option><option value="live" title="as fast as the device delivers">live</option></select></label>
+<button id="shotFull" type="button" title="Show the screen full size (click the picture or press Esc to close)">⤢ Full screen</button>
+<span id="shotState" class="mut">${lastImage ? `last kept screenshot: ${e(ago(lastImage.ts))}` : ""}</span></div>
+<p class="mut" style="font-size:12px;margin:6px 0 0">Click the picture to enlarge it. Screenshots taken with the button are kept in the history; auto-refreshed frames are not.</p></section>`
+    : "";
+
+  const actionsBox = `<section><h2>Actions</h2>
+${actions.length ? "" : `<p class="mut">No manifest yet: the device has never connected.</p>`}
+<details class="group" open><summary>Read / measure <span class="count mut"></span></summary><div id="actRead"></div></details>
+<details class="group"${dev.read_only ? "" : " open"}><summary>Changes the instrument <span class="count mut"></span>${dev.read_only ? ` <span class="badge warn">refused: read-only</span>` : ""}</summary><div id="actWrite"></div></details>
 ${
   m?.supports_scpi
-    ? `<section><h2>SCPI console</h2><div id="console" class="mono"></div>
-<form id="scpiForm"><input id="scpiCmd" class="mono" style="width:70%" placeholder="*IDN?   (↑/↓ history)" autocomplete="off" ${d.device.online ? "" : "disabled"}> <button>Send</button>
-<button type="button" data-scpi="*IDN?">*IDN?</button> <button type="button" data-scpi=":SYSTem:ERRor?">:SYST:ERR?</button></form></section>`
+    ? `<details class="group"><summary>Advanced: SCPI console</summary><div id="console" class="mono"></div>
+<form id="scpiForm"><input id="scpiCmd" type="text" class="mono" style="width:60%" placeholder="*IDN?   (↑/↓ history)" autocomplete="off" ${dev.online ? "" : "disabled"}> <button>Send</button>
+<button type="button" data-scpi="*IDN?">*IDN?</button> <button type="button" data-scpi=":SYSTem:ERRor?">:SYST:ERR?</button></form>
+<p class="mut" style="font-size:12px">Raw commands go straight to the instrument${dev.read_only ? "; read-only: queries (ending in ?) only" : ""}.</p></details>`
     : ""
 }
-<section><h2>Output</h2><div id="log"><p class="mut placeholder">Results of actions appear here.</p></div></section>
-</div><div>
-<section><h2>Actions</h2><div id="actions"></div>${actions.length ? "" : `<p class="mut">No manifest yet: the device has never connected.</p>`}</section>
-</div></div>
+</section>
+`;
+  const output = `<section><details id="outputBox" open><summary><h2 style="display:inline">Output</h2></summary><div id="log"><p class="mut placeholder">Results of actions appear here.</p></div></details></section>`;
+
+  const history = `<section><h2>Measurement history</h2>
+<p class="mut" style="margin-top:-6px;font-size:12px">The last 100 results of reading actions, from the dashboard and from Claude.</p>
+<div class="scroll"><table class="hist"><thead><tr><th>Time</th><th>Action</th><th>Type</th><th>By</th><th>Preview</th><th></th></tr></thead><tbody id="histBody"></tbody></table></div>
+<div id="histView"></div></section>`;
+
+  const audit = d.audit
+    .map(
+      (a) => `<tr><td class="mono nw">${e(a.ts.slice(5, 19).replace("T", " "))}</td><td>${e(a.caller)}</td><td class="nw"><b>${e(a.action)}</b></td>
+<td class="mono wrap">${e(a.args.slice(0, 100))}</td><td class="wrap ${a.ok ? "ok" : "bad"}">${a.ok ? "ok" : e((a.error ?? "error").slice(0, 160))}</td><td class="num">${a.duration_ms} ms</td></tr>`,
+    )
+    .join("");
+  const events = d.events
+    .map((ev) => `<tr><td class="mono nw">${e(ev.ts.slice(5, 19).replace("T", " "))}</td><td>${e(ev.name)}</td><td class="mono wrap">${e(JSON.stringify(ev.data).slice(0, 200))}</td></tr>`)
+    .join("");
+
+  const manage = `<details class="section"${d.flash ? " open" : ""}><summary>Manage device: keys, access, delete</summary>
+<h3 style="font-size:14px">Access</h3>
+<form method="post" action="/dashboard/devices/readonly">${csrf}${idField}<input type="hidden" name="return_to" value="device"><input type="hidden" name="read_only" value="${dev.read_only ? "0" : "1"}">
+${dev.read_only ? "<b>Read-only</b>: Claude and this page can only read." : "<b>Read/write</b>: Claude and this page may change the instrument."}
+<button>${dev.read_only ? "Allow writes" : "Make read-only"}</button></form>
+<h3 style="font-size:14px">Device keys</h3>
+<div class="scroll"><table><tr><th>Key</th><th>Created (UTC)</th><th>By</th><th>Last used</th><th></th></tr>${keyRows(d.keys, d.csrf)}</table></div>
+<form method="post" action="/dashboard/keys/new" style="margin-top:8px">${csrf}${idField}<input type="hidden" name="return_to" value="device"><button>New key</button>
+<span class="mut" style="font-size:12px">The old key keeps working until you revoke it, so the agent can be switched without downtime.</span></form>
+<h3 style="font-size:14px">Delete</h3>
+<form method="post" action="/dashboard/devices/delete">${csrf}${idField}<button onclick="return confirm('Delete device ${e(dev.id)}, its keys and its history?')">Delete device</button>
+<span class="mut" style="font-size:12px">Removes the device, its keys and its measurement history. The audit log is kept.</span></form>
+</details>
+<details class="section"><summary>Recent requests and events</summary>
+<div class="scroll"><table><tr><th>Time (UTC)</th><th>Caller</th><th>Action</th><th>Args</th><th>Result</th><th>Duration</th></tr>${audit || `<tr><td colspan="6" class="mut">No requests yet.</td></tr>`}</table></div>
+${events ? `<div class="scroll" style="margin-top:12px"><table><tr><th>Time (UTC)</th><th>Event</th><th>Data</th></tr>${events}</table></div>` : ""}
+<p><a href="/activity?device=${encodeURIComponent(dev.id)}">All activity of ${e(dev.id)} →</a></p></details>`;
+
+  const body = `<style>${PAGE_CSS}</style>
+<p style="margin:0 0 12px"><a href="/">← All devices</a></p>
+${flashHtml(d.flash)}${head}
+<div class="grid"><div>${screen}${output}</div><div>${actionsBox}</div></div>
+${history}${manage}
+<div id="lightbox" class="lb" hidden><img alt="full size"><div class="cap"></div></div>
+<p class="mut">Every request here is queued with Claude's requests and appears in the audit log as <code>dashboard:${e(d.login)}</code>.</p>
 <script type="application/json" id="data">${jsonForScript(data)}</script>
 <script>${SCRIPT}</script>`;
-  return layout(`benchlink – ${d.device.id}`, body, d.login, d.csrf);
+  return layout(`benchlink – ${dev.id}`, body, d.login, d.csrf, "devices");
 }
