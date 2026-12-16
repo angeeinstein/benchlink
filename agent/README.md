@@ -20,8 +20,12 @@ The easiest way to run the agent: one file, no installation besides Python.
 In the window:
 
 - **Hub**: the URL of your benchlink (`wss://...`).
-- **Devices**: add one per instrument. Device id and key come from the dashboard (*Add device*,
-  or *New key* on the device page). Pick the driver; for a scope enter its IP address, or tick
+- **Import device file…**: when you create a device (or a new key) in the dashboard, pick the
+  device type next to the key and click **Download agent config**. Importing that file adds the
+  device with its key, driver and the hub URL (for a device that already exists, only the key
+  is replaced). Delete the downloaded file afterwards: it holds the key.
+- **Devices**: or add one per instrument by hand. Device id and key come from the dashboard
+  (*Add device*, or *New key* on the device page). Pick the driver; for a scope enter its IP address, or tick
   **Built-in simulated scope** to test without hardware (no second program needed). The
   simulated power supply (`sim_psu`) needs no instrument at all.
 - **Test instrument** asks the selected instrument for its identity (read-only, without the hub).

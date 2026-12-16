@@ -225,6 +225,12 @@ async function dashboardPost(c: { env: Env; req: { raw: Request } }): Promise<{ 
   return { s, form };
 }
 
+/** The address devices connect to (for the downloadable agent config). */
+function hubUrl(requestUrl: string): string {
+  const u = new URL(requestUrl);
+  return `${u.protocol === "https:" ? "wss" : "ws"}://${u.host}`;
+}
+
 app.post("/dashboard/devices/new", async (c) => {
   const r = await dashboardPost(c);
   if (r instanceof Response) return r;
@@ -234,16 +240,17 @@ app.post("/dashboard/devices/new", async (c) => {
   if (await db.getDevice(c.env.DB, id)) return renderHome(c.env, r.s, { kind: "error", text: `Device '${id}' already exists. Use "New key" to create another key.` }, 409);
   await db.createDevice(c.env.DB, id, label, r.s.login);
   const k = await db.createKey(c.env.DB, id, r.s.login);
-  return renderHome(c.env, r.s, { kind: "key", device_id: id, key: k.key });
+  return renderHome(c.env, r.s, { kind: "key", device_id: id, key: k.key, label, hub_url: hubUrl(c.req.url) });
 });
 
 app.post("/dashboard/keys/new", async (c) => {
   const r = await dashboardPost(c);
   if (r instanceof Response) return r;
   const id = String(r.form.get("device_id") ?? "");
-  if (!(await db.getDevice(c.env.DB, id))) return renderHome(c.env, r.s, { kind: "error", text: `Unknown device '${id}'.` }, 404);
+  const row = await db.getDevice(c.env.DB, id);
+  if (!row) return renderHome(c.env, r.s, { kind: "error", text: `Unknown device '${id}'.` }, 404);
   const k = await db.createKey(c.env.DB, id, r.s.login);
-  return back(c.env, r.s, r.form, id, { kind: "key", device_id: id, key: k.key });
+  return back(c.env, r.s, r.form, id, { kind: "key", device_id: id, key: k.key, label: row.label, hub_url: hubUrl(c.req.url) });
 });
 
 app.post("/dashboard/keys/revoke", async (c) => {

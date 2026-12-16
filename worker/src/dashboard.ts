@@ -29,6 +29,7 @@ button.primary,.btn.primary{background:var(--accent);border-color:var(--accent);
 input[type=text],input[type=number],select,textarea{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 .notice{border-left:4px solid var(--warn);padding:10px 14px;background:var(--card);margin-bottom:20px;border-radius:6px}
 .notice.err{border-left-color:var(--bad)}
+.agentcfg{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:10px 0 4px}
 .key{font-family:ui-monospace,monospace;font-size:15px;padding:10px;border:1px dashed var(--warn);border-radius:6px;word-break:break-all;user-select:all}
 .badge{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;border:1px solid var(--line);color:var(--mut);white-space:nowrap}
 .badge.warn{border-color:var(--warn);color:var(--warn)}.badge.bad{border-color:var(--bad);color:var(--bad)}
@@ -82,14 +83,67 @@ export function ago(iso: string | null): string {
   return iso.slice(0, 16).replace("T", " ");
 }
 
-export type Flash = { kind: "key"; device_id: string; key: string } | { kind: "info" | "error"; text: string };
+export type Flash =
+  | { kind: "key"; device_id: string; key: string; label?: string; hub_url?: string }
+  | { kind: "info" | "error"; text: string };
+
+// Builds the agent config file for a new key in the browser (nothing is sent anywhere): a
+// complete agent.toml with the hub URL and one device, for "Import device file…" in the agent
+// window. The device type decides the driver lines.
+const AGENT_CFG_SCRIPT = String.raw`
+(() => {
+  const q = (s) => '"' + String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t") + '"';
+  for (const box of document.querySelectorAll("[data-agentcfg]")) {
+    const d = JSON.parse(box.dataset.agentcfg);
+    const sel = box.querySelector("select"), a = box.querySelector("a");
+    sel.value = /psu|supply/.test(d.id) ? "sim_psu" : /sim/.test(d.id) ? "rigol_sim" : "rigol_mho";
+    const build = () => {
+      const t = sel.value;
+      const L = [
+        "# benchlink agent config for device " + q(d.id) + ", downloaded " + new Date().toISOString().slice(0, 10),
+        "# Import it in the benchlink agent window (Import device file...), or use it as agent.toml.",
+        "# It contains the device key: keep it private and delete it after importing.",
+        "",
+        "[hub]",
+        "url = " + q(d.hub),
+        "",
+        "[[device]]",
+        "id = " + q(d.id),
+        "driver = " + q(t === "rigol_sim" ? "rigol_mho" : t),
+        "key = " + q(d.key),
+      ];
+      if (d.label) L.push("description = " + q(d.label));
+      if (t === "rigol_mho" || t === "scpi_raw") L.push('host = ""            # the instrument IP address: fill in here or in the agent window', "port = 5555");
+      if (t === "rigol_sim") L.push("simulate = true      # built-in simulated scope, no instrument needed");
+      if (t === "sim_psu") L.push("", "[device.options]", "v_limit = 25", "i_limit = 5");
+      a.href = "data:application/toml;charset=utf-8," + encodeURIComponent(L.join("\n") + "\n");
+    };
+    sel.addEventListener("change", build);
+    build();
+  }
+})();
+`;
 
 export function flashHtml(flash?: Flash): string {
   if (!flash) return "";
   if (flash.kind === "key") {
     return `<div class="notice"><p><b>New key for <code>${e(flash.device_id)}</code>.</b> Copy it now: it is shown only once and cannot be recovered.</p>
 <div class="key">${e(flash.key)}</div>
-<p class="mut">Put it into <code>agent.toml</code> (<code>key = "…"</code>, or better <code>key_env</code>/<code>key_file</code>). Revoke the older key once the agent uses this one.</p></div>`;
+${
+      flash.hub_url
+        ? `<div class="agentcfg" data-agentcfg="${e(JSON.stringify({ id: flash.device_id, key: flash.key, label: flash.label ?? "", hub: flash.hub_url }))}">
+<label>Device type <select>
+<option value="rigol_mho">Rigol MHO900 oscilloscope</option>
+<option value="rigol_sim">Simulated Rigol scope (built into the agent)</option>
+<option value="scpi_raw">Other SCPI instrument</option>
+<option value="sim_psu">Simulated power supply</option>
+</select></label>
+<a class="btn primary" download="benchlink-${e(flash.device_id)}.toml" href="#">Download agent config</a>
+<span class="mut">Then use <b>Import device file…</b> in the benchlink agent window. The file contains the key: delete it after importing.</span>
+</div><script>${AGENT_CFG_SCRIPT}</script>`
+        : ""
+    }
+<p class="mut">Or put it into <code>agent.toml</code> yourself (<code>key = "…"</code>, <code>key_env</code> or <code>key_file</code>). Revoke the older key once the agent uses this one.</p></div>`;
   }
   return `<div class="notice${flash.kind === "error" ? " err" : ""}"><p class="${flash.kind === "error" ? "bad" : ""}">${e(flash.text)}</p></div>`;
 }
