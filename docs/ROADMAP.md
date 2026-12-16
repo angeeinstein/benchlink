@@ -1,0 +1,215 @@
+# benchlink roadmap and design direction
+
+Where benchlink is heading after phase 1, and the design rules that keep it open for devices that do
+not exist yet. This is a direction, not a contract: change it when real devices show something
+better. `PROTOCOL.md` stays the contract for what is implemented.
+
+## Principles
+
+1. **The device describes itself.** The manifest is the source of truth for what a device can do.
+   benchlink does not need a code change to support a new device or a new firmware feature.
+2. **Conventions, not cages.** Shared conventions ("traits", below) make the dashboard and Claude
+   smarter about common things like power outputs or telemetry. They are always optional and never
+   limit what a device may offer: anything outside a trait works as a plain action with a JSON-schema
+   form.
+3. **Safety lives in the device.** Hard limits, sequences that must not stop half-way, and the safe
+   state on connection loss belong in the firmware or agent next to the hardware. The hub can lose
+   its connection at any moment; it adds checks and convenience, never the only protection.
+4. **Humans keep the last word.** Some actions should only be triggered by a person in the
+   dashboard, never by an AI client. The manifest can say so, and the hub enforces it.
+5. **Additive protocol changes.** New fields are optional and ignored by those who do not know them
+   (`PROTOCOL.md`, versioning rules). New message types are only sent once the other side has
+   announced it supports them. Old agents and firmware keep working.
+
+## Where we are (phase 1, done)
+
+- Hub (Cloudflare Worker): MCP tools, OAuth (GitHub or Cloudflare Access), one Durable Object per
+  device with queue, read-only mode, emergency stop, audit log, dashboard with a control page per
+  device.
+- Python agent with `scpi_raw` and `rigol_mho`. The Rigol MHO934 is verified on the real
+  instrument (`RIGOL_MHO900.md`).
+- Several devices per agent and several agents per hub work in parallel.
+
+## 1. Traits: optional conventions on top of free actions
+
+A manifest may list the traits it implements:
+
+```json
+{
+  "kind": "power_supply",
+  "traits": ["power_output/1", "telemetry/1", "limits/1", "sequencer/1"],
+  "actions": [ ... ]
+}
+```
+
+A trait is a short, versioned agreement on a few action names, argument names and units. Examples:
+
+| Trait | Convention (sketch) | What benchlink does with it |
+|---|---|---|
+| `power_output/1` | `get_status` → `{outputs: [{id, enabled, v_set, i_set, v_meas, i_meas, mode: "CV"\|"CC"}]}`; `set_output {id, voltage_v?, current_a?, enabled?}` | power-supply panel with setpoints, output switch, CV/CC indicator |
+| `telemetry/1` | device streams measurements (section 3) | live charts, history, `get_telemetry` MCP tool |
+| `limits/1` | `get_limits`, `set_limits` (usually dashboard-only, section 2) | limits panel; shows limits next to setpoints |
+| `sequencer/1` | `load_sequence`, `run_sequence`, `stop_sequence`, `get_sequence_status`; the sequence format is the device's own `input_schema` | sequence editor (JSON with the device's schema), progress, stop |
+| `waveform/1` | `get_waveform` with `summary`/`decimated` output as in `rigol_mho` | waveform plot (already on the control page) |
+| `screenshot/1` | `screenshot` returns one image | screen panel (already on the control page) |
+
+Rules:
+
+- A device may implement **any number** of traits, **and any additional actions**. A weird test
+  rig with no trait at all is fine: it gets generic forms for every action.
+- A trait only fixes the minimum. A device may add arguments and fields; benchlink passes them
+  through and shows unknown fields as JSON.
+- Traits are versioned (`/1`). A breaking change gets `/2`; a device can declare both during a
+  transition.
+- Traits are documented in `docs/traits/` as they are first used, not in advance.
+
+### UI hints
+
+Free actions can carry hints so the dashboard renders something better than a plain form, without
+benchlink knowing the device:
+
+```json
+{
+  "name": "set_fan",
+  "description": "Fan speed of the load bank",
+  "input_schema": {"type": "object", "properties": {"percent": {"type": "integer", "minimum": 0, "maximum": 100}}},
+  "mutating": true,
+  "ui": {"group": "Cooling", "widget": "slider", "unit": "%"}
+}
+```
+
+Hints are optional and only affect the dashboard. Possible widgets: `slider`, `toggle`, `select`,
+`readout`, `button`, `json`. Unknown hints are ignored.
+
+## 2. Who may run an action: `access` and confirmation
+
+Every action gets an optional `access` field, enforced by the hub:
+
+| `access` | From MCP (Claude etc.) | From the dashboard (a signed-in person) |
+|---|---|---|
+| `"any"` (default) | allowed | allowed |
+| `"dashboard"` | **refused** with a clear message | allowed |
+| `"none"` | refused | refused (device-internal or physical only; listed for information) |
+
+Plus `"confirm": true`: the dashboard asks before running it.
+
+Example, hard limits on the power supply:
+
+- `set_limits` is declared with `"access": "dashboard", "confirm": true`.
+- Claude can **read** the limits (`get_limits`) and works within them, but cannot change them.
+- The ESP32 stores the limits in its flash (NVS) and clamps or refuses every setpoint above them,
+  whatever the source: benchlink, the front panel, a sequence. It reports a clamp as an event.
+- For extra safety, the firmware can additionally require a physical confirmation, e.g. a button
+  on the ESP32, before accepting new limits. benchlink does not need to know about that.
+
+Read-only mode stays as it is: it refuses everything marked `mutating`, except `emergency_stop`.
+
+## 3. Telemetry: continuous measurements and curves
+
+New message type, device → hub, only sent after the hub's `welcome` lists
+`"features": ["telemetry"]`:
+
+```json
+{"type": "telemetry", "t": 1765862400.125, "values": {"out1.v": 12.003, "out1.i": 0.412, "out1.p": 4.945}}
+```
+
+- The manifest declares the channels: `"telemetry": [{"name": "out1.v", "unit": "V"}, ...]`.
+  Undeclared channels are stored anyway and shown without a unit.
+- Rate: up to about 10 messages/s per device; the hub may ask for less in `welcome`
+  (`telemetry_max_hz`). Fast data (kHz and above) is not telemetry: it belongs in a recorded
+  buffer read by an action, like a scope waveform.
+- Storage: the device's Durable Object (SQLite). Full resolution for a recent window (e.g.
+  24 h), min/max/mean aggregates per minute for longer (e.g. 30 days). Limits are configurable.
+- MCP: `get_telemetry(device_id, channels?, since?, until?, max_points=100)` returns the same
+  compact format as `get_waveform` (`t0`, step or buckets with min/max).
+- Dashboard: live values on the device card; charts on the device page, updated live through a
+  WebSocket or server-sent events from the Durable Object to the browser.
+
+## 4. Events
+
+`event` messages exist already and are stored. Next steps:
+
+- Optional `"level": "info" | "warning" | "alarm"`.
+- Shown on the device card and page; alarms highlighted.
+- MCP tool `get_events(device_id?, since?, level?)` so Claude can react ("the supply hit its
+  current limit at 14:02").
+- Later, optional: notifications for alarms (e-mail, push).
+
+## 5. Sequences
+
+Sequences run **on the device** (power supply: on the ESP32). benchlink only:
+
+- passes the sequence JSON to `load_sequence` / `run_sequence`. The format is whatever the
+  device's `input_schema` says, so firmware can grow new step types without hub changes;
+- shows progress from `get_sequence_status` or events;
+- stops it: `emergency_stop` must also abort a running sequence (firmware rule), and
+  `stop_sequence` stops it normally.
+
+A sequence format for the power supply might look like this (a sketch, the firmware decides):
+
+```json
+{"steps": [
+  {"set": {"voltage_v": 0, "current_a": 1.0, "enabled": true}},
+  {"ramp": {"voltage_v": 12, "duration_s": 6}},
+  {"hold": {"duration_s": 5}, "abort_if": {"current_a_gt": 2.0}},
+  {"set": {"enabled": false}}
+], "repeat": 1}
+```
+
+A hub-side sequencer for devices that cannot run sequences themselves (calling actions step by
+step, with alarms in the Durable Object) is possible later. It is not a substitute for device-side
+limits.
+
+## 6. ESP32 + Riden RD6024 power supply
+
+- The ESP32 talks to the RD6024 over its serial port. The RD60xx series is controlled with
+  Modbus RTU over the TTL serial / Wi-Fi-module port, as far as known; **to verify** on the
+  device (register map, baud rate, wiring).
+- It connects **directly** to benchlink with protocol v1: WebSocket to
+  `wss://<host>/device/connect?device_id=<id>`, key in `hello` if the WebSocket library cannot
+  set headers. No PC agent needed.
+- Manifest: `kind: "power_supply"`, traits `power_output/1`, `telemetry/1`, `limits/1`,
+  `sequencer/1`, plus any custom actions.
+- Firmware rules: hard limits in NVS, enforced on every setpoint; configurable safe state on
+  connection loss (e.g. output off after N seconds without the hub, or keep running a sequence);
+  `emergency_stop` = output off and sequence aborted; keep responses under 48 KiB so chunking is
+  never needed.
+- A simulator for it (like `fake_rigol`) should come first, so the hub and dashboard side can be
+  built and tested before the hardware exists.
+
+## 7. More devices
+
+Multimeter, data logger, electronic load, custom test rigs: each either a driver in the Python
+agent (instruments on the LAN, SCPI or other protocols) or its own firmware speaking protocol v1.
+They pick the traits that fit (`telemetry/1` covers most loggers and meters) and add free actions
+for everything else. `can-lab` (CAN tool on the Franke FM850) can move here the same way.
+
+## 8. Dashboard
+
+Ideas, roughly in order:
+
+1. **Device cards** on the start page instead of the table: state, model, last activity,
+   emergency stop, and live values from telemetry.
+2. **Measurement history**: recent screenshots, waveforms and measurements per device, kept for a
+   while to look at again.
+3. **Audit log filters**: device, caller, errors only.
+4. **Panels per trait** on the device page (power output, limits, sequence, telemetry charts),
+   generic forms for everything else, grouped by `ui.group`.
+5. **Live updates** through a WebSocket/SSE from the Durable Object instead of page reloads.
+
+If the dashboard grows much beyond this, it may move from server-rendered HTML to a small
+client-side app with a JSON API. Decide when it gets there.
+
+## Also on the list
+
+- **Previews** (Cloudflare Worker Previews) with a separate D1/KV and Cloudflare Access as the
+  login, for trying features before they reach production.
+- **Agent on the scope** in Termux (phase 2 in `BRIEF.md`).
+- **Large RAW reads**: check memory depths above 10k on the MHO934 (`HARDWARE_CHECKS.md`, step 11).
+
+## Open questions
+
+- Exact power-supply trait fields once the firmware exists.
+- How long to keep telemetry and measurement history (Durable Object storage limits, cost).
+- Whether limits set in the firmware should also be mirrored in the hub as a second check.
+- Notifications for alarms: which channel, if any.

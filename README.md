@@ -24,7 +24,8 @@ can-lab.
 | [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | device protocol v1: the contract for agents and firmware |
 | [`docs/SETUP.md`](docs/SETUP.md) | step-by-step setup: GitHub OAuth app, Cloudflare, deploy, agent, claude.ai |
 | [`docs/HARDWARE_CHECKS.md`](docs/HARDWARE_CHECKS.md) | checks for the first session with the real scope |
-| [`docs/RIGOL_MHO900.md`](docs/RIGOL_MHO900.md) | SCPI notes for the MHO900 series |
+| [`docs/RIGOL_MHO900.md`](docs/RIGOL_MHO900.md) | SCPI notes for the MHO900 series, results verified on the MHO934 |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | design direction: traits, access levels, telemetry, sequences, ESP32 power supply, dashboard |
 | [`e2e/`](e2e) | end-to-end test: Worker + agent + simulated scope + fake GitHub |
 
 ## Dashboard
