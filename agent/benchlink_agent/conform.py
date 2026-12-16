@@ -276,8 +276,8 @@ class Session:
                 await self._dispatch(now, frame, msg)
         except ConnectionClosed:
             pass
-        finally:
-            self.closed.set()
+        # Only a real end of the connection gets here; stop() cancels the reader without it.
+        self.closed.set()
 
     async def _dispatch(self, now: float, frame: str, msg: dict) -> None:
         t = msg["type"]
@@ -508,8 +508,9 @@ class Conformance:
             await self._close(arr2, 1000, "done")
             return
         await self._old_hub_checks(sess2)
+        dropped = sess2.closed.is_set()
         await sess2.stop()
-        if sess2.closed.is_set():
+        if dropped:
             r.add("skip", "reconnect after 4401", "the device had closed the connection")
             await self._close(arr2, 1000, "done")
             return

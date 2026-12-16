@@ -198,7 +198,7 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(c.status, c.name) for c in report.checks if c.status == "fail"], [("fail", "connect: manifest")])
 
     async def test_broken_device_is_caught(self):
-        tool = self.tool()
+        tool = self.tool(quick=False)  # it retries at once after 4401, so the slow check is quick here
         task = asyncio.ensure_future(tool.run())
         await asyncio.wait_for(tool.listening.wait(), 5)
         dev = asyncio.ensure_future(broken_device(tool.port))
@@ -211,7 +211,7 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         log = "\n".join(tool.lines)
         for name in ("connect: manifest", "keepalive: hub ping", "request: unknown action", "request: read", "request: weird", "messages", "large answers"):
             self.assertIn(name, st.get("fail", set()), log)
-        for name in ("unknown message type", "keepalive: ping format", "telemetry", "reconnect", "telemetry: older hub"):
+        for name in ("unknown message type", "keepalive: ping format", "telemetry", "reconnect", "telemetry: older hub", "reconnect after 4401"):
             self.assertIn(name, st.get("note", set()), log)
         self.assertTrue(any(c.status == "fail" and "twice" in c.name + c.detail and "second response" in c.detail for c in report.checks), log)
 
