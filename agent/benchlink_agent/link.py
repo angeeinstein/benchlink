@@ -37,6 +37,8 @@ class DeviceLink:
         self.features: set[str] = set()
         self.telemetry_interval_s = DEFAULT_TELEMETRY_INTERVAL_S
         self.last_close_code: int | None = None
+        #: Human-readable state for user interfaces (the GUI's device list); set by run().
+        self.status = "starting"
 
     # -- public -----------------------------------------------------------------------------
     async def run(self) -> None:
@@ -45,16 +47,20 @@ class DeviceLink:
         while not self._stop.is_set():
             started = time.monotonic()
             close_code = None
+            reason = ""
+            self.status = "connecting"
             try:
                 close_code, welcomed = await self._session(manifest)
             except InvalidStatus as exc:
                 status = exc.response.status_code
                 self.log.warning("hub refused the WebSocket upgrade: HTTP %s", status)
+                reason = f"hub refused: HTTP {status}"
                 welcomed = False
                 if status in (401, 403):
                     close_code = protocol.CLOSE_UNAUTHORIZED
             except (OSError, InvalidHandshake, asyncio.TimeoutError, ConnectionClosed) as exc:
                 self.log.warning("connection failed: %s", _reason(exc))
+                reason = f"connection failed: {_reason(exc)}"
                 welcomed = False
             self.connected.clear()
             self.last_close_code = close_code
@@ -64,6 +70,8 @@ class DeviceLink:
                 attempt = 0
             delay = protocol.backoff_delay(attempt, close_code)
             attempt += 1
+            why = reason or protocol.CLOSE_TEXT.get(close_code or 0, f"closed ({close_code})" if close_code else "disconnected")
+            self.status = f"offline: {why}; retry in {delay:.0f} s"
             self.log.info("reconnecting in %.1f s (close code %s)", delay, close_code)
             try:
                 await asyncio.wait_for(self._stop.wait(), delay)
@@ -72,6 +80,7 @@ class DeviceLink:
 
     async def stop(self) -> None:
         self._stop.set()
+        self.status = "stopped"
         ws = self._ws
         if ws is not None:
             try:
@@ -118,6 +127,7 @@ class DeviceLink:
                     return ws.close_code, False
                 self._apply_welcome(welcome)
                 self.log.info("connected as '%s'", self.dev.id)
+                self.status = "connected"
                 self.connected.set()
                 await self._serve(ws)
                 return ws.close_code, True

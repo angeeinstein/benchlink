@@ -28,6 +28,15 @@ CLOSE_TIMEOUT = 4408
 CLOSE_REPLACED = 4409
 CLOSE_TOO_LARGE = 4413
 SLOW_RETRY_CODES = {CLOSE_UNAUTHORIZED, CLOSE_REVOKED, CLOSE_REPLACED}
+CLOSE_TEXT = {
+    CLOSE_NORMAL: "disconnected",
+    CLOSE_PROTOCOL: "protocol error",
+    CLOSE_UNAUTHORIZED: "key rejected (wrong key, or it belongs to another device)",
+    CLOSE_REVOKED: "key revoked",
+    CLOSE_TIMEOUT: "timed out",
+    CLOSE_REPLACED: "replaced by another connection with the same device id",
+    CLOSE_TOO_LARGE: "message too large",
+}
 
 
 def dumps(msg: dict) -> str:
