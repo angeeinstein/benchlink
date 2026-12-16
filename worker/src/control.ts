@@ -127,7 +127,7 @@ async function refreshShot() {
   try {
     const res = await call("screenshot", {});
     const img = (res.content || []).find((c) => c.type === "image");
-    if (img) { $("#shot").src = "data:" + img.mime_type + ";base64," + img.data; $("#shotState").textContent = new Date().toLocaleTimeString() + " · " + res.duration_ms + " ms"; }
+    if (img) { $("#shot").src = "data:" + img.mime_type + ";base64," + img.data; $("#shot").style.display = "block"; $("#shotEmpty")?.remove(); $("#shotState").textContent = new Date().toLocaleTimeString() + " · " + res.duration_ms + " ms"; }
     else { $("#shotState").textContent = "Error: " + (res.error || "no image"); }
   } finally { shotBusy = false; }
 }
@@ -246,7 +246,8 @@ ${d.device.online ? "" : `<p class="bad">The device is offline; actions will fai
 <div class="grid"><div>
 ${
   hasShot
-    ? `<section><h2>Screen</h2><img id="shot" class="shot" alt="screenshot (press Refresh)">
+    ? `<section><h2>Screen</h2><div id="shotEmpty" class="shot mut" style="display:flex;align-items:center;justify-content:center;aspect-ratio:16/10">No screenshot yet: press Refresh.</div>
+<img id="shot" class="shot" alt="screenshot of the device" style="display:none">
 <p><button id="shotBtn" ${d.device.online ? "" : "disabled"}>Refresh</button>
 <label class="mut">auto <select id="shotAuto"><option value="0">off</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option></select></label>
 <span id="shotState" class="mut"></span></p></section>`
