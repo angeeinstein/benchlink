@@ -103,6 +103,7 @@ class Arrival:
     hello: dict | None = None
     hello_after_s: float | None = None
     problem: str | None = None
+    problem_code: int = 4400  # close code for the problem, as the hub would send it
     done: asyncio.Future = field(default_factory=lambda: asyncio.get_running_loop().create_future())
 
     @property
@@ -387,15 +388,20 @@ class Conformance:
             frame = await asyncio.wait_for(ws.recv(), HELLO_TIMEOUT_S)
         except asyncio.TimeoutError:
             arr.problem = f"no hello within {HELLO_TIMEOUT_S:.0f} s of the WebSocket opening"
+            arr.problem_code = 4408
         except ConnectionClosed:
             arr.problem = "the device closed the connection before sending hello"
         else:
             arr.hello_after_s = time.monotonic() - arr.opened
+            size = len(frame.encode("utf-8")) if isinstance(frame, str) else len(frame)
             try:
                 msg = json.loads(frame) if isinstance(frame, str) else None
             except ValueError:
                 msg = None
-            if not isinstance(msg, dict):
+            if size > rules.MAX_FRAME_BYTES:
+                arr.problem = f"the hello frame is {size} bytes; frames may be at most {rules.MAX_FRAME_BYTES} (the hub closes with 4413)"
+                arr.problem_code = 4413
+            elif not isinstance(msg, dict):
                 arr.problem = f"first frame is not a JSON object: {str(frame)[:60]!r}"
             elif msg.get("type") != "hello":
                 arr.problem = f"first message is {json.dumps(msg.get('type'))}, it must be hello"
@@ -540,7 +546,7 @@ class Conformance:
         r = self.report
         if arr.problem:
             r.add("fail", f"{name}: hello", arr.problem)
-            await self._close(arr, 4408 if "within" in arr.problem else 4400, "bad hello")
+            await self._close(arr, arr.problem_code, "bad hello")
             return None
         h = arr.hello
         problems: list[rules.Finding] = []

@@ -197,6 +197,19 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         report = await asyncio.wait_for(task, 10)
         self.assertEqual([(c.status, c.name) for c in report.checks if c.status == "fail"], [("fail", "connect: manifest")])
 
+    async def test_oversized_hello_is_refused_like_the_hub(self):
+        tool = self.tool()
+        task = asyncio.ensure_future(tool.run())
+        await asyncio.wait_for(tool.listening.wait(), 5)
+        hello = {"type": "hello", "protocol": 1, "device_id": "big", "manifest": {"description": "d", "actions": [ES]}, "padding": "x" * 300_000}
+        async with connect(f"ws://127.0.0.1:{tool.port}/device/connect", additional_headers={"Authorization": f"Bearer {KEY}"}, proxy=None, max_size=None) as ws:
+            await ws.send(json.dumps(hello))
+            with self.assertRaises(ConnectionClosed):
+                await asyncio.wait_for(ws.recv(), 5)
+            self.assertEqual(ws.close_code, 4413)
+        report = await asyncio.wait_for(task, 10)
+        self.assertEqual([(c.status, c.name) for c in report.checks if c.status == "fail"], [("fail", "connect: hello")])
+
     async def test_broken_device_is_caught(self):
         tool = self.tool(quick=False)  # it retries at once after 4401, so the slow check is quick here
         task = asyncio.ensure_future(tool.run())
