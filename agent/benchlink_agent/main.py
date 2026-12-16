@@ -183,7 +183,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if ns.cmd == "check":
         for d in cfg.devices:
-            drv = create_driver(d.driver, d.id, d.raw)
+            # a simulated scope gets its address only when the simulator starts
+            raw = dict(d.raw, host=d.raw.get("host") or "127.0.0.1") if d.raw.get("simulate") else d.raw
+            drv = create_driver(d.driver, d.id, raw)
             print(f"# {d.id} ({d.driver})")
             print(json.dumps(drv.manifest(), indent=2))
         print(f"hub: {cfg.hub_url}")

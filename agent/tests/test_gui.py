@@ -88,6 +88,25 @@ class GuiTest(unittest.TestCase):
         self.pump(0.1)
         self.assertEqual(app.data["device"][0]["options"]["emergency_stop_commands"], [":SOUR1:OUTP OFF"])
 
+    def test_invalid_numbers_block_save_and_start(self):
+        app = self.app
+        alerts = []
+        app.alert = lambda title, msg: alerts.append(msg)
+        app.add_device()
+        app.change_driver("sim_psu")
+        app.form_vars["key_value"].set("k")
+        app.form_vars["options.v_limit"].set("25")
+        app.form_vars["options.v_limit"].set("5x")
+        self.pump()
+        self.assertEqual(app.data["device"][0]["options"]["v_limit"], 25.0)  # last valid value kept
+        self.assertFalse(app.save())
+        self.assertFalse(app.start_agent())
+        self.assertIn("v_limit", alerts[-1])
+        self.assertFalse(app.runner.running)
+        app.form_vars["options.v_limit"].set("5")
+        self.assertTrue(app.save())
+        self.assertEqual(config.load_data(self.path)["device"][0]["options"]["v_limit"], 5.0)
+
     def test_open_keeps_the_settings_of_the_opened_file(self):
         other = Path(self.tmp.name) / "other.toml"
         config.save_data(other, {"hub": {"url": "wss://other.test", "key_in_hello": True}, "logging": {"level": "DEBUG"},

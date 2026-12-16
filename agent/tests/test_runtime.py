@@ -34,6 +34,22 @@ class TomlWriterTest(unittest.TestCase):
             config.dumps({"hub": {"url": object()}})
 
 
+class CheckCommandTest(unittest.TestCase):
+    def test_check_works_for_a_simulated_scope_without_address(self):
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "agent.toml"
+            config.save_data(p, {"hub": {"url": "ws://x"}, "device": [
+                {"id": "a", "driver": "rigol_mho", "key": "k", "simulate": True},
+                {"id": "b", "driver": "scpi_raw", "key": "k", "simulate": True}]})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main.main(["-c", str(p), "check"]), 0)
+            self.assertIn('"screenshot"', out.getvalue())
+
+
 class SimulatedScopeTest(unittest.IsolatedAsyncioTestCase):
     async def test_simulate_true_needs_a_scpi_driver(self):
         cfg = config.from_dict({"hub": {"url": "ws://x"}, "device": [{"id": "p", "driver": "sim_psu", "key": KEY, "simulate": True}]})

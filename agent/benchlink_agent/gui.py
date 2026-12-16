@@ -186,6 +186,10 @@ class AgentApp:
         self.settings = load_gui_settings()
         self.dirty = False
         self.loading = False  # while a file is loaded, variable changes are not edits
+        # form fields whose text is not a valid value: (field name -> message); the stored value
+        # is the last valid one, so Save and Start refuse while any are left
+        self.invalid: dict[str, str] = {}
+        self.hints: dict[str, ttk.Label] = {}
         self.current: int | None = None  # index of the device in the form
         self.form_vars: dict[str, tk.Variable] = {}
         self.log_q: queue.Queue = queue.Queue()
@@ -381,6 +385,8 @@ class AgentApp:
         for w in self.form.winfo_children():
             w.destroy()
         self.form_vars = {}
+        self.hints = {}
+        self.invalid = {}  # the rebuilt form shows the stored (valid) values again
 
     def show_form(self, i: int):
         self.current = i
@@ -490,10 +496,12 @@ class AgentApp:
             v = tk.StringVar(value="" if target.get(key) is None else str(target.get(key)))
             e = ttk.Entry(f, textvariable=v, width=28)
             e.grid(row=row, column=1, sticky="we", **pad)
-            if default not in ("", None):
-                ttk.Label(f, text=f"default {default}", foreground="#6b6b66").grid(row=row, column=2, sticky="w")
+            hint = ttk.Label(f, text=f"default {default}" if default not in ("", None) else "", foreground="#6b6b66")
+            hint.grid(row=row, column=2, sticky="w")
+            hint.default_text = hint.cget("text")
+            self.hints[name] = hint
         self.form_vars[name] = v
-        v.trace_add("write", lambda *_: (self.store_typed(key, typ, v, section), self.mark_dirty(), self.refresh_row()))
+        v.trace_add("write", lambda *_: (self.store_typed(key, typ, v, section, name), self.mark_dirty(), self.refresh_row()))
         if key == "simulate":
             # rebuild later, not inside the variable's own callback
             v.trace_add("write", lambda *_: self.root.after_idle(lambda: self.show_form(self.current)))
@@ -517,7 +525,7 @@ class AgentApp:
         msg = "" if DEVICE_ID_RE.match(did) and not dup else "already used" if dup else "lowercase letters, digits, - and _"
         self.id_hint.config(text=msg)
 
-    def store_typed(self, key, typ, var, section):
+    def store_typed(self, key, typ, var, section, name=""):
         d = self.device()
         target = d.setdefault("options", {}) if section else d
         raw = var.get()
@@ -532,9 +540,33 @@ class AgentApp:
             try:
                 target[key] = int(raw) if typ == "int" else float(raw) if typ == "float" else str(raw).strip()
             except ValueError:
-                return  # keep the last valid value while typing
+                # keep the last valid value while typing, but remember that the form differs
+                self.set_invalid(name, "a whole number" if typ == "int" else "a number")
+                return
+        self.set_invalid(name, None)
         if section and not target:
             d.pop("options", None)
+
+    def set_invalid(self, name: str, expected: str | None) -> None:
+        hint = self.hints.get(name)
+        if expected:
+            self.invalid[name] = expected
+            if hint:
+                hint.config(text=f"must be {expected}", foreground="#b42318")
+        else:
+            self.invalid.pop(name, None)
+            if hint:
+                hint.config(text=hint.default_text, foreground="#6b6b66")
+
+    def form_problem(self) -> str | None:
+        if not self.invalid or self.current is None:
+            return None
+        did = self.data["device"][self.current].get("id", "?")
+        fields = ", ".join(n.split(".", 1)[1] for n in self.invalid)
+        return f"Device '{did}': {fields} must be {' / '.join(sorted(set(self.invalid.values())))}. Fix the field(s) first."
+
+    def alert(self, title: str, message: str) -> None:
+        messagebox.showerror(title, message)
 
     def store_key(self):
         d = self.device()
@@ -611,10 +643,14 @@ class AgentApp:
 
     # -- files --------------------------------------------------------------------------------
     def save(self) -> bool:
+        problem = self.form_problem()
+        if problem:
+            self.alert("Save", problem)
+            return False
         try:
             config.save_data(self.config_path, self.clean_data())
         except (OSError, config.ConfigError) as exc:
-            messagebox.showerror("Save", f"Cannot save {self.config_path}:\n{exc}")
+            self.alert("Save", f"Cannot save {self.config_path}:\n{exc}")
             return False
         self.dirty = False
         self.store_setting("config_path", str(self.config_path))
@@ -684,12 +720,16 @@ class AgentApp:
         self.start_agent()
 
     def start_agent(self) -> bool:
+        problem = self.form_problem()
+        if problem:
+            self.alert("Cannot start", problem)
+            return False
         if self.dirty and not self.save():
             return False
         try:
             cfg = validate_data(self.clean_data(), self.config_path.parent)
         except config.ConfigError as exc:
-            messagebox.showerror("Cannot start", str(exc))
+            self.alert("Cannot start", str(exc))
             return False
         root = logging.getLogger()
         root.setLevel(getattr(logging, cfg.log_level, logging.INFO))
@@ -734,7 +774,7 @@ class AgentApp:
         try:
             cfg = validate_data({"hub": {"url": "ws://localhost"}, "device": [d]}, self.config_path.parent)
         except config.ConfigError as exc:
-            messagebox.showerror("Test instrument", str(exc))
+            self.alert("Test instrument", str(exc))
             return
         log.info("%s: testing the instrument with '%s' (read-only, without the hub)…", d.get("id"), action)
 
