@@ -107,6 +107,26 @@ class GuiTest(unittest.TestCase):
         self.assertTrue(app.save())
         self.assertEqual(config.load_data(self.path)["device"][0]["options"]["v_limit"], 5.0)
 
+    def test_invalid_extra_options_block_save(self):
+        app = self.app
+        alerts = []
+        app.alert = lambda title, msg: alerts.append(msg)
+        app.add_device()
+        app.form_vars["key_value"].set("k")
+        app.extra_text.insert("1.0", 'emergency_stop_commands = [":A OFF"]')
+        self.pump(0.1)
+        self.assertTrue(app.save())
+        app.extra_text.delete("1.0", "end")
+        app.extra_text.insert("1.0", 'emergency_stop_commands = [":B OFF"')  # missing ]
+        self.pump(0.1)
+        self.assertFalse(app.save())
+        self.assertFalse(app.start_agent())
+        self.assertIn("valid TOML", alerts[-1])
+        app.extra_text.insert("end", "]")
+        self.pump(0.1)
+        self.assertTrue(app.save())
+        self.assertEqual(config.load_data(self.path)["device"][0]["options"]["emergency_stop_commands"], [":B OFF"])
+
     def test_open_keeps_the_settings_of_the_opened_file(self):
         other = Path(self.tmp.name) / "other.toml"
         config.save_data(other, {"hub": {"url": "wss://other.test", "key_in_hello": True}, "logging": {"level": "DEBUG"},

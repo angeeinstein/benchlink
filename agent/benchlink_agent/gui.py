@@ -608,9 +608,13 @@ class AgentApp:
         try:
             extra = config.tomllib.loads(text) if text else {}
         except config.tomllib.TOMLDecodeError as exc:
+            # the stored options stay the old ones: Save and Start refuse until this is fixed
             self.extra_hint.config(text=f"not valid TOML: {exc}")
+            self.invalid[".more options"] = "valid TOML"
+            self.mark_dirty()
             return
         self.extra_hint.config(text="")
+        self.invalid.pop(".more options", None)
         d = self.device()
         spec = DRIVER_FORMS.get(d.get("driver", ""), {"options": []})
         known = {k for k, *_ in spec["options"]}

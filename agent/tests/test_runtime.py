@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,6 +30,21 @@ class TomlWriterTest(unittest.TestCase):
             p = Path(d) / "sub" / "agent.toml"
             config.save_data(p, data)
             self.assertEqual(config.load_data(p), data)
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    def test_keys_stay_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "agent.toml"
+            old = os.umask(0o022)
+            try:
+                config.save_data(p, {"hub": {"url": "ws://x"}, "device": [{"id": "a", "driver": "sim_psu", "key": "secret"}]})
+                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)  # new file: owner only
+                os.chmod(p, 0o640)
+                config.save_data(p, {"hub": {"url": "ws://y"}})
+                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o640)  # existing: kept as the user set it
+            finally:
+                os.umask(old)
+            self.assertEqual(list(Path(d).iterdir()), [p])  # no temporary file left
 
     def test_rejects_unsupported_values(self):
         with self.assertRaises(config.ConfigError):
