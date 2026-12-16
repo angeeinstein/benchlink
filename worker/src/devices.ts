@@ -3,6 +3,7 @@
 import * as db from "./db";
 import type { Env } from "./env";
 import type { CallInput, DeviceStatus, HistoryEntry, StoredEvent } from "./hub";
+import type { EventLevel, TelemetryResult } from "./protocol";
 import type { ContentItem } from "./protocol";
 import type { DeviceResult } from "./protocol";
 
@@ -10,7 +11,8 @@ import type { DeviceResult } from "./protocol";
 export interface HubApi {
   fetch(request: Request): Promise<Response>;
   status(deviceId: string): Promise<DeviceStatus>;
-  events(limit?: number): Promise<StoredEvent[]>;
+  events(limit?: number, level?: EventLevel): Promise<StoredEvent[]>;
+  telemetry(opts: { fromMs: number; toMs: number; maxPoints?: number; channels?: string[] }): Promise<TelemetryResult>;
   call(input: CallInput): Promise<DeviceResult>;
   disconnect(keyId: string | null, code?: number, reason?: string): Promise<number>;
   reset(): Promise<void>;
@@ -36,10 +38,15 @@ export interface DeviceSummary {
   busy: boolean;
   queue_length: number;
   last_image_id: number | null;
+  telemetry_latest: DeviceStatus["telemetry_latest"];
+  /** Declared telemetry channels (name, unit, label) from the manifest. */
+  telemetry_channels: { name: string; unit?: string; label?: string }[];
+  last_alert: DeviceStatus["last_alert"];
 }
 
-export async function listDeviceSummaries(env: Env): Promise<DeviceSummary[]> {
-  const rows = await db.listDevices(env.DB);
+/** All devices, or only `onlyId` (an empty list if it does not exist). */
+export async function listDeviceSummaries(env: Env, onlyId?: string): Promise<DeviceSummary[]> {
+  const rows = (await db.listDevices(env.DB)).filter((r) => !onlyId || r.id === onlyId);
   const statuses = await Promise.all(
     rows.map((r) =>
       hub(env, r.id)
@@ -62,6 +69,9 @@ export async function listDeviceSummaries(env: Env): Promise<DeviceSummary[]> {
       busy: s?.busy ?? false,
       queue_length: s?.queue_length ?? 0,
       last_image_id: s?.last_image_id ?? null,
+      telemetry_latest: s?.telemetry_latest ?? null,
+      telemetry_channels: s?.manifest?.telemetry ?? [],
+      last_alert: s?.last_alert ?? null,
     };
   });
 }
@@ -71,7 +81,7 @@ export async function emergencyStop(env: Env, target: string, caller: string, to
   const results = await Promise.all(
     ids.map((id) =>
       hub(env, id)
-        .call({ deviceId: id, action: "emergency_stop", caller, tool })
+        .call({ deviceId: id, action: "emergency_stop", caller, tool, source: tool === "dashboard" ? "dashboard" : "mcp" })
         .catch((e: unknown): DeviceResult => ({ ok: false, content: [], error: String(e), duration_ms: 0 })),
     ),
   );

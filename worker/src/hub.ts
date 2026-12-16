@@ -33,12 +33,27 @@ import {
   validateArgs,
   validateManifest,
   validateScpiCommand,
+  type CallSource,
+  type EventLevel,
+  type TelemetryResult,
+  type TelemetrySample,
+  accessError,
+  normalizeLevel,
+  parseTelemetry,
+  TelemetryAggregator,
 } from "./protocol";
 
 const ALARM_INTERVAL_MS = 15_000;
 // Measurement history: successful results of reading actions, newest kept.
 export const HISTORY_MAX_ENTRIES = 100;
 const HISTORY_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+// Telemetry: samples are buffered and written as one row per interval (rows written are what
+// costs on Cloudflare, see docs/PROTOCOL.md section 3.10); full resolution is kept for the
+// retention time.
+const TELEMETRY_DEFAULT_INTERVAL_S = 5;
+const TELEMETRY_DEFAULT_RETENTION_H = 24;
+const TELEMETRY_MAX_BUFFER = 600;
+const TELEMETRY_PRUNE_EVERY_MS = 10 * 60_000;
 
 interface Attachment {
   deviceId: string;
@@ -72,6 +87,10 @@ export interface CallInput {
   timeoutMs?: number;
   caller: string;
   tool: string;
+  /** Who is asking: Claude/other MCP clients or a person in the dashboard (access levels). */
+  source: CallSource;
+  /** The caller explicitly confirmed an action with access "explicit". */
+  confirmed?: boolean;
   /** Do not keep the result in the measurement history (e.g. auto-refreshed dashboard screenshots). */
   noHistory?: boolean;
 }
@@ -86,6 +105,10 @@ export interface DeviceStatus {
   queue_length: number;
   busy: boolean;
   last_image_id: number | null;
+  /** Newest telemetry sample, if the device sends telemetry. */
+  telemetry_latest: { t: string; values: Record<string, number | null> } | null;
+  /** Newest warning or alarm event. */
+  last_alert: StoredEvent | null;
 }
 
 export interface HistoryEntry {
@@ -103,6 +126,8 @@ export interface StoredEvent {
   ts: string;
   name: string;
   data: JsonValue;
+  /** Missing in events stored before levels existed: treat as "info". */
+  level?: EventLevel;
 }
 
 function fail(error: string): Omit<DeviceResult, "duration_ms"> {
@@ -119,6 +144,11 @@ export class DeviceHub extends DurableObject<Env> {
   private pending = new Map<string, Pending>();
   private queue: Job[] = [];
   private busy = false;
+  // Telemetry not yet written (lost if the object is evicted: at most one interval).
+  private telemetryBuf: TelemetrySample[] = [];
+  private telemetryLastFlush = 0;
+  private telemetryLastPrune = 0;
+  private telemetryLatest: TelemetrySample | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -189,6 +219,9 @@ export class DeviceHub extends DurableObject<Env> {
         case "event":
           await this.handleEvent(msg);
           break;
+        case "telemetry":
+          this.handleTelemetry(msg);
+          break;
         case "ping":
           ws.send(PONG_FRAME);
           break;
@@ -224,6 +257,7 @@ export class DeviceHub extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const now = Date.now();
+    this.flushTelemetry(now, true);
     let live = 0;
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment | null;
@@ -299,6 +333,9 @@ export class DeviceHub extends DurableObject<Env> {
       offline_after_s: OFFLINE_AFTER_S,
       max_frame_bytes: MAX_FRAME_BYTES,
       chunk_bytes: CHUNK_BYTES,
+      // Optional features this hub understands (PROTOCOL.md section 3.2).
+      features: ["telemetry", "event_levels"],
+      telemetry_interval_s: this.telemetryIntervalS(),
     });
     await this.scheduleAlarm(Date.now() + ALARM_INTERVAL_MS);
     try {
@@ -361,8 +398,18 @@ export class DeviceHub extends DurableObject<Env> {
     let data = (msg.data ?? null) as JsonValue;
     if (JSON.stringify(data).length > MAX_EVENT_BYTES) data = { truncated: true };
     const events = ((await this.ctx.storage.get<StoredEvent[]>("events")) ?? []).slice(-(MAX_EVENTS - 1));
-    events.push({ ts: new Date().toISOString(), name, data });
+    events.push({ ts: new Date().toISOString(), name, data, level: normalizeLevel(msg.level) });
     await this.ctx.storage.put("events", events);
+  }
+
+  private handleTelemetry(msg: Record<string, unknown>): void {
+    const now = Date.now();
+    const samples = parseTelemetry(msg, now);
+    if (!samples.length) return;
+    this.telemetryBuf.push(...samples);
+    const last = samples[samples.length - 1];
+    if (!this.telemetryLatest || last.t >= this.telemetryLatest.t) this.telemetryLatest = last;
+    this.flushTelemetry(now, this.telemetryBuf.length >= TELEMETRY_MAX_BUFFER);
   }
 
   // -- RPC: called by the Worker ------------------------------------------------------------
@@ -387,11 +434,17 @@ export class DeviceHub extends DurableObject<Env> {
       queue_length: this.queue.length,
       busy: this.busy,
       last_image_id: this.lastImageId(),
+      telemetry_latest: this.latestTelemetry(),
+      last_alert: (((await this.ctx.storage.get<StoredEvent[]>("events")) ?? []).filter((e) => e.level === "warning" || e.level === "alarm").pop() ?? null),
     };
   }
 
-  async events(limit = 20): Promise<StoredEvent[]> {
-    const ev = (await this.ctx.storage.get<StoredEvent[]>("events")) ?? [];
+  async events(limit = 20, level?: EventLevel): Promise<StoredEvent[]> {
+    let ev = (await this.ctx.storage.get<StoredEvent[]>("events")) ?? [];
+    if (level) {
+      const rank = { info: 0, warning: 1, alarm: 2 };
+      ev = ev.filter((e) => rank[e.level ?? "info"] >= rank[level]);
+    }
     return ev.slice(-limit).reverse();
   }
 
@@ -416,8 +469,8 @@ export class DeviceHub extends DurableObject<Env> {
     try {
       await db.writeAudit(this.env.DB, {
         caller: input.caller,
+        tool: input.confirmed ? `${input.tool}+confirm` : input.tool,
         device_id: input.deviceId,
-        tool: input.tool,
         action: input.action,
         args: summarizeArgs(input.args),
         ok: result.ok,
@@ -457,6 +510,8 @@ export class DeviceHub extends DurableObject<Env> {
       if (!spec) {
         return fail(`unknown action '${input.action}'. Available: ${manifest.actions.map((a) => a.name).join(", ")}${manifest.supports_scpi ? ", scpi" : ""}`);
       }
+      const denied = accessError(spec, input.source, input.confirmed === true);
+      if (denied) return fail(denied);
       args = validateArgs(input.args, spec.input_schema);
       mutating = spec.mutating;
       // Reading actions of the manifest are kept as measurement history (not raw SCPI).
@@ -505,6 +560,8 @@ export class DeviceHub extends DurableObject<Env> {
   /** Forget everything (device deleted). */
   async reset(): Promise<void> {
     await this.disconnect(null, CLOSE.REVOKED, "device deleted");
+    this.telemetryBuf = [];
+    this.telemetryLatest = null;
     await this.ctx.storage.deleteAll();
   }
 
@@ -583,6 +640,84 @@ export class DeviceHub extends DurableObject<Env> {
     return img ? { mime_type: img.mime_type, data: img.data } : null;
   }
 
+  // -- telemetry (SQLite in this Durable Object) ------------------------------------------
+  // One row per flush: k = time of its newest sample in Unix ms (rowid, so range queries use the
+  // primary key and read only the rows they need), t_first = its oldest sample, samples = JSON.
+
+  private telemetryIntervalS(): number {
+    const v = Number(this.env.TELEMETRY_INTERVAL_S);
+    return Number.isFinite(v) && v >= 1 ? v : TELEMETRY_DEFAULT_INTERVAL_S;
+  }
+
+  private telemetryRetentionMs(): number {
+    const v = Number(this.env.TELEMETRY_RETENTION_H);
+    return (Number.isFinite(v) && v > 0 ? v : TELEMETRY_DEFAULT_RETENTION_H) * 3600_000;
+  }
+
+  private ensureTelemetry(): void {
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS telemetry (k INTEGER PRIMARY KEY, t_first INTEGER NOT NULL, samples TEXT NOT NULL)");
+  }
+
+  /** Write the buffered samples as one row if the interval has passed (or `force`). */
+  private flushTelemetry(now: number, force = false): void {
+    if (!this.telemetryBuf.length) return;
+    if (!force && now - this.telemetryLastFlush < this.telemetryIntervalS() * 1000) return;
+    const samples = this.telemetryBuf.sort((a, b) => a.t - b.t);
+    this.telemetryBuf = [];
+    this.telemetryLastFlush = now;
+    try {
+      this.ensureTelemetry();
+      const prev = this.ctx.storage.sql.exec<{ k: number }>("SELECT k FROM telemetry ORDER BY k DESC LIMIT 1").toArray()[0]?.k ?? 0;
+      const k = Math.max(samples[samples.length - 1].t, prev + 1);
+      this.ctx.storage.sql.exec("INSERT INTO telemetry (k, t_first, samples) VALUES (?, ?, ?)", k, samples[0].t, JSON.stringify(samples));
+      if (now - this.telemetryLastPrune > TELEMETRY_PRUNE_EVERY_MS) {
+        this.telemetryLastPrune = now;
+        this.ctx.storage.sql.exec("DELETE FROM telemetry WHERE k < ?", now - this.telemetryRetentionMs());
+      }
+    } catch (e) {
+      console.error("telemetry write failed", e);
+    }
+  }
+
+  private latestTelemetry(): DeviceStatus["telemetry_latest"] {
+    let last = this.telemetryLatest;
+    if (!last) {
+      this.ensureTelemetry();
+      const row = this.ctx.storage.sql.exec<{ samples: string }>("SELECT samples FROM telemetry ORDER BY k DESC LIMIT 1").toArray()[0];
+      if (row) {
+        const arr = JSON.parse(row.samples) as TelemetrySample[];
+        last = arr[arr.length - 1] ?? null;
+      }
+    }
+    return last ? { t: new Date(last.t).toISOString(), values: last.v } : null;
+  }
+
+  /**
+   * Telemetry in [fromMs, toMs], compact (see summarizeTelemetry). Includes unwritten samples.
+   * Rows are read one at a time and aggregated on the fly: memory stays bounded by the output size
+   * (channels x maxPoints), not by the number of samples in the range.
+   */
+  async telemetry(opts: { fromMs: number; toMs: number; maxPoints?: number; channels?: string[] }): Promise<TelemetryResult> {
+    this.ensureTelemetry();
+    const agg = new TelemetryAggregator(opts.fromMs, opts.toMs, opts.maxPoints ?? 100, opts.channels);
+    const cursor = this.ctx.storage.sql.exec<{ samples: string }>(
+      "SELECT samples FROM telemetry WHERE k >= ? AND t_first <= ? ORDER BY k",
+      opts.fromMs,
+      opts.toMs,
+    );
+    for (const row of cursor) for (const sample of JSON.parse(row.samples) as TelemetrySample[]) agg.add(sample);
+    for (const sample of this.telemetryBuf) agg.add(sample);
+    const manifest = await this.ctx.storage.get<Manifest>("manifest");
+    const units = Object.fromEntries((manifest?.telemetry ?? []).map((c) => [c.name, c.unit]));
+    return {
+      from: new Date(opts.fromMs).toISOString(),
+      to: new Date(opts.toMs).toISOString(),
+      channels: agg.result(units),
+      // "latest" means the newest sample overall, not only within the range
+      latest: this.latestTelemetry(),
+    };
+  }
+
   // -- internals ----------------------------------------------------------------------------
 
   private enqueue(run: Job["run"]): Promise<Omit<DeviceResult, "duration_ms">> {
@@ -658,6 +793,7 @@ export class DeviceHub extends DurableObject<Env> {
 
   private async onGone(ws: WebSocket, reason: string): Promise<void> {
     this.failPendingFor(ws, reason);
+    this.flushTelemetry(Date.now(), true);
     const att = ws.deserializeAttachment() as Attachment | null;
     if (att?.welcomed) {
       const prev = Date.parse((await this.ctx.storage.get<string>("last_seen")) ?? "") || 0;

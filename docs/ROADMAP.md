@@ -29,6 +29,9 @@ better. `PROTOCOL.md` stays the contract for what is implemented.
 - Python agent with `scpi_raw` and `rigol_mho`. The Rigol MHO934 is verified on the real
   instrument (`RIGOL_MHO900.md`).
 - Several devices per agent and several agents per hub work in parallel.
+- Since then: dashboard with device cards, measurement history and an activity page; access
+  levels, traits, UI hints, events with levels, telemetry (`get_telemetry`, `get_events`), and the
+  simulated power supply `sim_psu` (sections 1 to 4 below).
 
 ## 1. Traits: optional conventions on top of free actions
 
@@ -63,7 +66,7 @@ Rules:
   transition.
 - Traits are documented in `docs/traits/` as they are first used, not in advance.
 
-### UI hints
+### UI hints (done)
 
 Free actions can carry hints so the dashboard renders something better than a plain form, without
 benchlink knowing the device:
@@ -81,30 +84,40 @@ benchlink knowing the device:
 Hints are optional and only affect the dashboard. Possible widgets: `slider`, `toggle`, `select`,
 `readout`, `button`, `json`. Unknown hints are ignored.
 
-## 2. Who may run an action: `access` and confirmation
+## 2. Who may run an action: `access` and confirmation (done)
 
-Every action gets an optional `access` field, enforced by the hub:
+Implemented as specified in `PROTOCOL.md` section 3.1. Every action has an optional `access` field,
+enforced by the hub:
 
 | `access` | From MCP (Claude etc.) | From the dashboard (a signed-in person) |
 |---|---|---|
-| `"any"` (default) | allowed | allowed |
+| `"normal"` (default) | allowed | allowed |
+| `"explicit"` | only with `confirm: true` in the call, which the model may only set when the user explicitly asked for exactly this change | allowed after a confirmation prompt |
 | `"dashboard"` | **refused** with a clear message | allowed |
 | `"none"` | refused | refused (device-internal or physical only; listed for information) |
 
 Plus `"confirm": true`: the dashboard asks before running it.
 
-Example, hard limits on the power supply:
+Example, hard limits on the power supply (as in the `sim_psu` driver):
 
-- `set_limits` is declared with `"access": "dashboard", "confirm": true`.
-- Claude can **read** the limits (`get_limits`) and works within them, but cannot change them.
-- The ESP32 stores the limits in its flash (NVS) and clamps or refuses every setpoint above them,
-  whatever the source: benchlink, the front panel, a sequence. It reports a clamp as an event.
+- `set_output` is `normal`: Claude sets voltage and current freely **within** the limits.
+- `set_limits` is `explicit`: Claude can change the limits, but only as a separate, deliberate
+  call when the user asked for it. The audit log marks it (`call+confirm`).
+- `reset_protection` (after a short circuit) is `dashboard`: a person checks the setup first.
+- The ESP32 stores the limits in its flash (NVS) and refuses every setpoint above them, whatever
+  the source: benchlink, the front panel, a sequence. It reports the refusal as a `warning` event.
 - For extra safety, the firmware can additionally require a physical confirmation, e.g. a button
   on the ESP32, before accepting new limits. benchlink does not need to know about that.
 
 Read-only mode stays as it is: it refuses everything marked `mutating`, except `emergency_stop`.
+`emergency_stop` is never protected.
 
-## 3. Telemetry: continuous measurements and curves
+## 3. Telemetry: continuous measurements and curves (done, first version)
+
+Implemented as in `PROTOCOL.md` section 3.10, with these choices: one stored row per device per
+`telemetry_interval_s` (5 s, samples batched in it), full resolution for 24 h, dashboard charts
+updated every 5 s by polling only the new samples (no WebSocket to the browser yet). Still open:
+per-minute aggregates for longer history, live push to the browser. The original sketch:
 
 New message type, device → hub, only sent after the hub's `welcome` lists
 `"features": ["telemetry"]`:
@@ -125,7 +138,7 @@ New message type, device → hub, only sent after the hub's `welcome` lists
 - Dashboard: live values on the device card; charts on the device page, updated live through a
   WebSocket or server-sent events from the Durable Object to the browser.
 
-## 4. Events
+## 4. Events (levels and `get_events` done)
 
 `event` messages exist already and are stored. Next steps:
 
@@ -174,8 +187,9 @@ limits.
   connection loss (e.g. output off after N seconds without the hub, or keep running a sequence);
   `emergency_stop` = output off and sequence aborted; keep responses under 48 KiB so chunking is
   never needed.
-- A simulator for it (like `fake_rigol`) should come first, so the hub and dashboard side can be
-  built and tested before the hardware exists.
+- A simulator for it should come first, so the hub and dashboard side can be built and tested
+  before the hardware exists: done, the agent driver `sim_psu` (hard limits, short-circuit
+  protection, telemetry, access levels). The firmware can copy its manifest.
 
 ## 7. More devices
 
@@ -188,12 +202,13 @@ for everything else. `can-lab` (CAN tool on the Franke FM850) can move here the 
 
 Ideas, roughly in order:
 
-1. ~~**Device cards** on the start page~~ (done: state, model, last screenshot, emergency stop).
-   Still to come: live values from telemetry.
+1. ~~**Device cards** on the start page~~ (done: state, model, last screenshot, emergency stop,
+   live telemetry values, newest warning or alarm).
 2. ~~**Measurement history**~~ (done: last 100 results of reading actions per device, in the
    device's Durable Object).
 3. ~~**Audit log filters**~~ (done: Activity page with device, caller, errors only).
-4. **Panels per trait** on the device page (power output, limits, sequence, telemetry charts),
+4. ~~UI hints~~ (done: groups, sliders, toggles, units, readouts) and a telemetry panel.
+   **Panels per trait** on the device page (power output, limits, sequence, telemetry charts),
    generic forms for everything else, grouped by `ui.group`.
 5. **Live updates** through a WebSocket/SSE from the Durable Object instead of page reloads.
 

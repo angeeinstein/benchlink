@@ -77,9 +77,13 @@ export function createServer(env: Env): McpServer {
         last_seen: s.last_seen,
         read_only: !!row?.read_only,
         supports_scpi: s.manifest.supports_scpi,
+        ...(s.manifest.traits ? { traits: s.manifest.traits } : {}),
+        ...(s.manifest.telemetry ? { telemetry_channels: s.manifest.telemetry } : {}),
         actions,
         notes: [
           "Run actions with call(device_id, action, args). Use the scpi tool for raw SCPI.",
+          "access (missing = normal): 'explicit' needs confirm: true in call, only when the user explicitly asked for this exact change; 'dashboard' only a person in the dashboard; 'none' nobody through benchlink.",
+          s.manifest.telemetry ? "This device sends telemetry: read it with get_telemetry." : "",
           row?.read_only ? "This device is read-only: mutating actions and non-query SCPI commands are refused." : "",
         ].filter(Boolean),
       });
@@ -90,22 +94,28 @@ export function createServer(env: Env): McpServer {
     "call",
     {
       description:
-        "Run one of a device's actions (see describe_device). Returns text, JSON (as text) or images. Requests to one device run one at a time.",
+        "Run one of a device's actions (see describe_device). Returns text, JSON (as text) or images. Requests to one device run one at a time. " +
+        "Actions with access 'explicit' (e.g. changing hard limits) need confirm: true, which you may only set when the user explicitly asked for exactly this change in the current conversation. " +
+        "Actions with access 'dashboard' can only be run by a person in the benchlink dashboard.",
       inputSchema: z.object({
         device_id: deviceIdSchema,
         action: z.string().min(1).max(64).describe("Action name from describe_device"),
         args: z.record(z.string(), z.unknown()).optional().describe("Arguments object matching the action's input_schema"),
         timeout_ms: z.number().int().min(100).max(MAX_TIMEOUT_MS).optional().describe("Default 30000"),
+        confirm: z
+          .boolean()
+          .optional()
+          .describe("Only for actions with access 'explicit', and only when the user explicitly asked for exactly this change. Never set it on your own initiative."),
       }),
     },
-    async ({ device_id, action, args, timeout_ms }) => {
+    async ({ device_id, action, args, timeout_ms, confirm }) => {
       const err = await ensureDevice(device_id);
       if (err) return text(err, true);
       if (action === "emergency_stop") {
         const r = await emergencyStop(env, device_id, caller(), "call");
         return deviceResult(r[device_id]);
       }
-      const r = await hub(env, device_id).call({ deviceId: device_id, action, args: args ?? {}, timeoutMs: timeout_ms, caller: caller(), tool: "call" });
+      const r = await hub(env, device_id).call({ deviceId: device_id, action, args: args ?? {}, timeoutMs: timeout_ms, caller: caller(), tool: "call", source: "mcp", confirmed: confirm === true });
       return deviceResult(r);
     },
   );
@@ -126,7 +136,7 @@ export function createServer(env: Env): McpServer {
       if (err) return text(err, true);
       const args: Record<string, unknown> = { command };
       if (timeout_ms) args.timeout_ms = timeout_ms;
-      const r = await hub(env, device_id).call({ deviceId: device_id, action: "scpi", args, timeoutMs: timeout_ms ? timeout_ms + 1000 : undefined, caller: caller(), tool: "scpi" });
+      const r = await hub(env, device_id).call({ deviceId: device_id, action: "scpi", args, timeoutMs: timeout_ms ? timeout_ms + 1000 : undefined, caller: caller(), tool: "scpi", source: "mcp" });
       return deviceResult(r);
     },
   );
@@ -166,6 +176,53 @@ export function createServer(env: Env): McpServer {
     async ({ device_id, limit }) => {
       const rows = await db.readAudit(env.DB, device_id, limit ?? 50);
       return json(rows.map((r) => ({ ...r, ok: !!r.ok })));
+    },
+  );
+
+  server.registerTool(
+    "get_telemetry",
+    {
+      description:
+        "Measurements a device streams continuously (e.g. voltage and current of a power supply), for a time range. " +
+        "Each channel comes as raw samples (t_s = seconds since 'from', v) or, when there are more than max_points, as min/max/mean per bucket (t0_s, bucket_s, v_min, v_max, v_mean). " +
+        "'latest' is the newest sample.",
+      inputSchema: z.object({
+        device_id: deviceIdSchema,
+        channels: z.array(z.string().max(64)).max(32).optional().describe("Channel names (default: all)"),
+        minutes: z.number().min(0.1).max(7 * 24 * 60).optional().describe("Time range ending now, default 10 (ignored with since)"),
+        since: z.string().optional().describe("ISO time, start of the range"),
+        until: z.string().optional().describe("ISO time, end of the range (default now)"),
+        max_points: z.number().int().min(2).max(2000).optional().describe("Default 100"),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ device_id, channels, minutes, since, until, max_points }) => {
+      const err = await ensureDevice(device_id);
+      if (err) return text(err, true);
+      const toMs = until ? Date.parse(until) : Date.now();
+      const fromMs = since ? Date.parse(since) : toMs - (minutes ?? 10) * 60_000;
+      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return text("invalid time range: use ISO times with since < until", true);
+      return json(await hub(env, device_id).telemetry({ fromMs, toMs, maxPoints: max_points ?? 100, channels }));
+    },
+  );
+
+  server.registerTool(
+    "get_events",
+    {
+      description:
+        "Events a device reported (newest first), e.g. a setpoint refused by a hard limit, a protection trip or a finished sequence. Levels: info, warning, alarm.",
+      inputSchema: z.object({
+        device_id: deviceIdSchema,
+        level: z.enum(["info", "warning", "alarm"]).optional().describe("Minimum level (default: all)"),
+        limit: z.number().int().min(1).max(100).optional().describe("Default 20"),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ device_id, level, limit }) => {
+      const err = await ensureDevice(device_id);
+      if (err) return text(err, true);
+      const ev = await hub(env, device_id).events(limit ?? 20, level);
+      return json(ev.map((e) => ({ ...e, level: e.level ?? "info" })));
     },
   );
 

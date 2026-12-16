@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -19,22 +21,51 @@ class ActionSpec:
     input_schema: dict = field(default_factory=lambda: dict(EMPTY_SCHEMA))
     mutating: bool = False
     method: str = ""
+    access: str = "normal"
+    confirm: bool = False
+    ui: dict | None = None
 
     def manifest_entry(self) -> dict:
-        return {
+        entry = {
             "name": self.name,
             "description": self.description,
             "input_schema": self.input_schema,
             "mutating": self.mutating,
         }
+        # Optional fields only when set, so manifests of existing drivers stay as they were.
+        if self.access != "normal":
+            entry["access"] = self.access
+        if self.confirm:
+            entry["confirm"] = True
+        if self.ui:
+            entry["ui"] = self.ui
+        return entry
 
 
-def action(name: str, description: str, input_schema: dict | None = None, mutating: bool = False):
+ACCESS_LEVELS = ("normal", "explicit", "dashboard", "none")
+
+
+def action(
+    name: str,
+    description: str,
+    input_schema: dict | None = None,
+    mutating: bool = False,
+    access: str = "normal",
+    confirm: bool = False,
+    ui: dict | None = None,
+):
     """Decorator marking a driver method as a manifest action.
 
     The method receives the validated args as keyword arguments and returns a list of content
     items (see protocol.text / json_content / image), a single item, a str, or a dict.
+
+    access (enforced by the hub, PROTOCOL.md section 3.1): "normal", "explicit" (Claude must pass
+    confirm: true, which it may only do when the user asked for exactly this), "dashboard" (only a
+    person in the dashboard) or "none" (listed only). confirm: the dashboard asks before running it.
+    ui: optional dashboard hints, e.g. {"group": "Output", "widget": "slider", "unit": "V"}.
     """
+    if access not in ACCESS_LEVELS:
+        raise ValueError(f"action {name}: access must be one of {ACCESS_LEVELS}")
 
     def deco(fn: Callable[..., Awaitable[Any]]):
         fn._benchlink_action = ActionSpec(
@@ -43,6 +74,9 @@ def action(name: str, description: str, input_schema: dict | None = None, mutati
             input_schema=input_schema or dict(EMPTY_SCHEMA),
             mutating=mutating,
             method=fn.__name__,
+            access=access,
+            confirm=confirm,
+            ui=ui,
         )
         return fn
 
@@ -61,6 +95,14 @@ class Driver:
     kind = "generic"
     description = ""
     supports_scpi = False
+    #: Shared conventions this driver follows, e.g. ["power_output/1", "telemetry/1"] (ROADMAP.md).
+    traits: list[str] = []
+    #: Telemetry channels, e.g. [{"name": "out1.v", "unit": "V", "label": "Voltage"}]. A driver that
+    #: declares channels implements read_telemetry().
+    telemetry_channels: list[dict] = []
+    #: Seconds between telemetry samples (option telemetry_period_s overrides it).
+    telemetry_period_s: float = 1.0
+    MAX_PENDING_EVENTS = 100
 
     def __init__(self, device_id: str, config: dict):
         self.device_id = device_id
@@ -69,6 +111,45 @@ class Driver:
         self.log = logging.getLogger(f"benchlink.{device_id}")
         if config.get("description"):
             self.description = config["description"]
+        if "telemetry_period_s" in self.options:
+            self.telemetry_period_s = max(0.1, float(self.options["telemetry_period_s"]))
+        self._events: list[dict] = []
+        self._event_signal: asyncio.Event | None = None
+
+    # -- events and telemetry -------------------------------------------------------------
+    def emit_event(self, name: str, data: Any = None, level: str = "info") -> None:
+        """Queue an event for the hub (sent as soon as connected; the oldest are dropped when
+        more than MAX_PENDING_EVENTS wait). level: "info", "warning" or "alarm"."""
+        self._events.append(protocol.event(name, data, level))
+        del self._events[: -self.MAX_PENDING_EVENTS]
+        if self._event_signal is not None:
+            self._event_signal.set()
+        self.log.log(logging.WARNING if level != "info" else logging.INFO, "event %s (%s): %s", name, level, data)
+
+    def take_events(self) -> list[dict]:
+        events, self._events = self._events, []
+        return events
+
+    def requeue_events(self, events: list[dict]) -> None:
+        self._events[:0] = events
+        del self._events[: -self.MAX_PENDING_EVENTS]
+        if self._event_signal is not None:
+            self._event_signal.set()
+
+    def event_signal(self) -> asyncio.Event:
+        if self._event_signal is None:
+            self._event_signal = asyncio.Event()
+            if self._events:
+                self._event_signal.set()
+        return self._event_signal
+
+    async def read_telemetry(self) -> dict | None:
+        """Current values of the telemetry channels ({name: number|bool|None}), or None to skip."""
+        return None
+
+    @staticmethod
+    def now() -> float:
+        return time.time()
 
     # -- actions ----------------------------------------------------------------------------
     @classmethod
@@ -85,7 +166,7 @@ class Driver:
         specs = self.action_specs()
         if "emergency_stop" not in specs:
             raise TypeError(f"driver {type(self).__name__} must implement emergency_stop")
-        return {
+        manifest = {
             "vendor": self.vendor,
             "model": self.model,
             "kind": self.kind,
@@ -93,6 +174,11 @@ class Driver:
             "supports_scpi": self.supports_scpi,
             "actions": [s.manifest_entry() for s in specs.values() if s.name != "scpi"],
         }
+        if self.traits:
+            manifest["traits"] = list(self.traits)
+        if self.telemetry_channels:
+            manifest["telemetry"] = [dict(c) for c in self.telemetry_channels]
+        return manifest
 
     async def handle(self, action_name: str, args: Any) -> list[dict]:
         specs = self.action_specs()

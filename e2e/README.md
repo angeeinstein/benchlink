@@ -2,7 +2,8 @@
 
 Runs the real Worker locally (`wrangler dev`), the real agent, a simulated Rigol MHO934 and a fake
 GitHub OAuth server, and walks through the acceptance list of BRIEF.md section 6 (except the parts
-that need the real instrument or claude.ai).
+that need the real instrument or claude.ai). It also runs the simulated power supply (`sim_psu`):
+access levels, hard limits, events, telemetry and the short-circuit alarm.
 
 ```bash
 cd worker

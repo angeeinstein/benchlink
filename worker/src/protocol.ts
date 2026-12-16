@@ -46,11 +46,41 @@ export type ContentItem =
   | { type: "json"; data: JsonValue }
   | { type: "image"; mime_type: string; data: string };
 
+/**
+ * Who may run an action (PROTOCOL.md section 3.1). Enforced by the hub.
+ * - normal: Claude (MCP) and the dashboard
+ * - explicit: only with an explicit confirmation (MCP: `confirm: true`; dashboard: a confirm prompt)
+ * - dashboard: only a person in the dashboard
+ * - none: nobody through benchlink (listed for information)
+ */
+export type Access = "normal" | "explicit" | "dashboard" | "none";
+export const ACCESS_LEVELS: readonly Access[] = ["normal", "explicit", "dashboard", "none"];
+
+/** Dashboard rendering hints (optional, ignored by everything else). */
+export interface UiHints {
+  group?: string;
+  widget?: string;
+  unit?: string;
+  label?: string;
+  order?: number;
+}
+
 export interface ActionSpec {
   name: string;
   description: string;
   input_schema: JsonSchema;
   mutating: boolean;
+  /** Missing means "normal" (manifests from older agents). */
+  access?: Access;
+  /** The dashboard asks before running it. */
+  confirm?: boolean;
+  ui?: UiHints;
+}
+
+export interface TelemetryChannel {
+  name: string;
+  unit?: string;
+  label?: string;
 }
 
 export interface Manifest {
@@ -60,6 +90,8 @@ export interface Manifest {
   description: string;
   supports_scpi: boolean;
   actions: ActionSpec[];
+  traits?: string[];
+  telemetry?: TelemetryChannel[];
 }
 
 export interface JsonSchema {
@@ -144,10 +176,17 @@ export function validateManifest(raw: unknown): Manifest {
     seen.add(name);
     if (name === "scpi") continue; // reserved, provided by the hub when supports_scpi
     const schema = act.input_schema && typeof act.input_schema === "object" ? (act.input_schema as JsonSchema) : { type: "object" };
-    actions.push({ name, description: str(act.description, 2000), input_schema: schema, mutating: act.mutating === true });
+    const spec: ActionSpec = { name, description: str(act.description, 2000), input_schema: schema, mutating: act.mutating === true };
+    // emergency_stop is always allowed: the safe state must never be locked away.
+    const access = name === "emergency_stop" ? "normal" : normalizeAccess(act.access);
+    if (access !== "normal") spec.access = access;
+    if (act.confirm === true) spec.confirm = true;
+    const ui = sanitizeUi(act.ui);
+    if (ui) spec.ui = ui;
+    actions.push(spec);
   }
   if (!seen.has("emergency_stop")) throw new ProtocolError("bad_message", "manifest must include the action 'emergency_stop'");
-  return {
+  const manifest: Manifest = {
     vendor: str(m.vendor, 100),
     model: str(m.model, 100),
     kind: str(m.kind, 50) || "generic",
@@ -155,7 +194,256 @@ export function validateManifest(raw: unknown): Manifest {
     supports_scpi: m.supports_scpi === true,
     actions,
   };
+  if (Array.isArray(m.traits)) {
+    const traits = m.traits.filter((t): t is string => typeof t === "string" && TRAIT_RE.test(t)).slice(0, 32);
+    if (traits.length) manifest.traits = [...new Set(traits)];
+  }
+  if (Array.isArray(m.telemetry)) {
+    const chans: TelemetryChannel[] = [];
+    for (const c of m.telemetry.slice(0, MAX_TELEMETRY_CHANNELS)) {
+      if (!c || typeof c !== "object") continue;
+      const ch = c as Record<string, unknown>;
+      if (typeof ch.name !== "string" || !CHANNEL_RE.test(ch.name)) continue;
+      const out: TelemetryChannel = { name: ch.name };
+      if (typeof ch.unit === "string" && ch.unit) out.unit = ch.unit.slice(0, 20);
+      if (typeof ch.label === "string" && ch.label) out.label = ch.label.slice(0, 100);
+      chans.push(out);
+    }
+    if (chans.length) manifest.telemetry = chans;
+  }
+  return manifest;
 }
+
+export const TRAIT_RE = /^[a-z][a-z0-9_]{0,40}\/[0-9]{1,3}$/;
+
+/**
+ * Unknown access values fall back to "dashboard": a newer level this hub does not know may be
+ * stricter than "normal", so Claude is refused while a person can still use the action.
+ * "any" was the name of "normal" in an early draft of the roadmap.
+ */
+export function normalizeAccess(v: unknown): Access {
+  if (v === undefined || v === null || v === "any") return "normal";
+  return (ACCESS_LEVELS as readonly unknown[]).includes(v) ? (v as Access) : "dashboard";
+}
+
+function sanitizeUi(raw: unknown): UiHints | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const u = raw as Record<string, unknown>;
+  const out: UiHints = {};
+  if (typeof u.group === "string" && u.group) out.group = u.group.slice(0, 50);
+  if (typeof u.widget === "string" && u.widget) out.widget = u.widget.slice(0, 20);
+  if (typeof u.unit === "string" && u.unit) out.unit = u.unit.slice(0, 20);
+  if (typeof u.label === "string" && u.label) out.label = u.label.slice(0, 100);
+  if (typeof u.order === "number" && Number.isFinite(u.order)) out.order = u.order;
+  return Object.keys(out).length ? out : undefined;
+}
+
+export type CallSource = "mcp" | "dashboard";
+
+/** Null if the caller may run the action, else the reason it is refused. */
+export function accessError(spec: ActionSpec, source: CallSource, confirmed: boolean): string | null {
+  const access = spec.access ?? "normal";
+  if (access === "normal") return null;
+  if (access === "none") return `action '${spec.name}' cannot be run through benchlink (access: none); it is only available on the device itself`;
+  if (access === "dashboard" && source === "mcp") {
+    return `action '${spec.name}' may only be run by a person in the benchlink dashboard (access: dashboard). Ask the user to do it there.`;
+  }
+  if (access === "explicit" && !confirmed) {
+    return source === "mcp"
+      ? `action '${spec.name}' is protected (access: explicit). Run it only if the user explicitly asked for exactly this change, then repeat the call with confirm: true.`
+      : `action '${spec.name}' needs an explicit confirmation`;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Events and telemetry (PROTOCOL.md sections 3.9 and 3.10)
+
+export type EventLevel = "info" | "warning" | "alarm";
+
+export function normalizeLevel(v: unknown): EventLevel {
+  return v === "warning" || v === "alarm" ? v : "info";
+}
+
+export const CHANNEL_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+export const MAX_TELEMETRY_CHANNELS = 32;
+export const MAX_TELEMETRY_SAMPLES = 600;
+/** Device clocks further off than this are corrected to the hub's receive time. */
+export const MAX_CLOCK_SKEW_MS = 5 * 60_000;
+
+/** One sample: time (Unix ms, hub-corrected) and channel values. */
+export interface TelemetrySample {
+  t: number;
+  v: Record<string, number | null>;
+}
+
+function sampleValues(raw: unknown): Record<string, number | null> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ProtocolError("bad_message", "telemetry values must be an object");
+  const out: Record<string, number | null> = {};
+  let n = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!CHANNEL_RE.test(k)) throw new ProtocolError("bad_message", `invalid telemetry channel name ${JSON.stringify(k)}`);
+    if (++n > MAX_TELEMETRY_CHANNELS) throw new ProtocolError("too_large", `more than ${MAX_TELEMETRY_CHANNELS} telemetry channels`);
+    if (v === null || (typeof v === "number" && Number.isFinite(v))) out[k] = v;
+    else if (typeof v === "boolean") out[k] = v ? 1 : 0;
+    else throw new ProtocolError("bad_message", `telemetry value of '${k}' must be a number, boolean or null`);
+  }
+  return out;
+}
+
+/**
+ * Parse a telemetry message: either one sample ({t?, values}) or a batch ({samples: [{t, values}]}).
+ * `t` is Unix time in seconds. A single sample without `t` gets the receive time. If the newest
+ * sample is more than MAX_CLOCK_SKEW_MS away from the receive time, the device clock is wrong and all
+ * samples are shifted so that the newest one gets the receive time.
+ */
+export function parseTelemetry(msg: Record<string, unknown>, nowMs: number): TelemetrySample[] {
+  let samples: TelemetrySample[];
+  if (Array.isArray(msg.samples)) {
+    if (msg.samples.length === 0) return [];
+    if (msg.samples.length > MAX_TELEMETRY_SAMPLES) throw new ProtocolError("too_large", `more than ${MAX_TELEMETRY_SAMPLES} samples in one message`);
+    samples = msg.samples.map((s) => {
+      if (!s || typeof s !== "object") throw new ProtocolError("bad_message", "telemetry sample must be an object");
+      const r = s as Record<string, unknown>;
+      if (typeof r.t !== "number" || !Number.isFinite(r.t)) throw new ProtocolError("bad_message", "every sample in a batch needs a numeric t (Unix seconds)");
+      return { t: r.t * 1000, v: sampleValues(r.values) };
+    });
+  } else {
+    const t = typeof msg.t === "number" && Number.isFinite(msg.t) ? msg.t * 1000 : nowMs;
+    samples = [{ t, v: sampleValues(msg.values) }];
+  }
+  samples.sort((a, b) => a.t - b.t);
+  const skew = nowMs - samples[samples.length - 1].t;
+  if (Math.abs(skew) > MAX_CLOCK_SKEW_MS) for (const s of samples) s.t += skew;
+  for (const s of samples) s.t = Math.round(s.t);
+  return samples;
+}
+
+export type TelemetrySeries =
+  | { unit?: string; n: number; t_s: number[]; v: (number | null)[] }
+  | { unit?: string; n: number; t0_s: number; bucket_s: number; v_min: (number | null)[]; v_max: (number | null)[]; v_mean: (number | null)[] };
+
+export interface TelemetryResult {
+  from: string;
+  to: string;
+  /** Times in each series are seconds since `from`. */
+  channels: Record<string, TelemetrySeries>;
+  latest: { t: string; values: Record<string, number | null> } | null;
+}
+
+const round = (x: number, digits = 6) => Number(x.toPrecision(digits));
+
+type ChannelAgg = {
+  raw: [number, number | null][] | null; // the samples while there are at most maxPoints
+  n: number;
+  mins: (number | null)[];
+  maxs: (number | null)[];
+  sums: number[];
+  counts: number[];
+};
+
+/**
+ * Builds the compact series of summarizeTelemetry() sample by sample, so memory is bounded by
+ * channels x maxPoints however many samples the range holds: a channel keeps its raw samples until
+ * it has more than maxPoints, then switches to min/max/mean buckets (fixed by from, to, maxPoints).
+ */
+export class TelemetryAggregator {
+  private chans = new Map<string, ChannelAgg>();
+  private only: Set<string> | null;
+  readonly maxPoints: number;
+  private bucketMs: number;
+
+  constructor(
+    private fromMs: number,
+    private toMs: number,
+    maxPoints: number,
+    channels?: string[],
+  ) {
+    this.maxPoints = Math.max(2, Math.min(5000, Math.floor(maxPoints)));
+    this.bucketMs = Math.max(1, (toMs - fromMs) / this.maxPoints);
+    this.only = channels?.length ? new Set(channels) : null;
+    for (const c of channels ?? []) this.chan(c);
+  }
+
+  private chan(name: string): ChannelAgg {
+    let c = this.chans.get(name);
+    if (!c) {
+      c = { raw: [], n: 0, mins: [], maxs: [], sums: [], counts: [] };
+      this.chans.set(name, c);
+    }
+    return c;
+  }
+
+  private bucket(c: ChannelAgg, t: number, v: number | null): void {
+    if (v === null) return;
+    const i = Math.min(this.maxPoints - 1, Math.floor((t - this.fromMs) / this.bucketMs));
+    c.mins[i] = c.mins[i] == null ? v : Math.min(c.mins[i] as number, v);
+    c.maxs[i] = c.maxs[i] == null ? v : Math.max(c.maxs[i] as number, v);
+    c.sums[i] = (c.sums[i] ?? 0) + v;
+    c.counts[i] = (c.counts[i] ?? 0) + 1;
+  }
+
+  add(sample: TelemetrySample): void {
+    if (sample.t < this.fromMs || sample.t > this.toMs) return;
+    for (const [name, v] of Object.entries(sample.v)) {
+      if (this.only && !this.only.has(name)) continue;
+      const c = this.chan(name);
+      c.n++;
+      if (c.raw) {
+        c.raw.push([sample.t, v]);
+        if (c.raw.length > this.maxPoints) {
+          for (const [t, x] of c.raw) this.bucket(c, t, x);
+          c.raw = null;
+        }
+      } else this.bucket(c, sample.t, v);
+    }
+  }
+
+  result(units?: Record<string, string | undefined>): Record<string, TelemetrySeries> {
+    const out: Record<string, TelemetrySeries> = {};
+    const names = this.only ? [...this.chans.keys()] : [...this.chans.keys()].sort();
+    for (const name of names) {
+      const c = this.chans.get(name)!;
+      const unit = units?.[name];
+      if (c.raw) {
+        const pts = c.raw.sort((a, b) => a[0] - b[0]);
+        out[name] = { ...(unit ? { unit } : {}), n: c.n, t_s: pts.map(([t]) => round((t - this.fromMs) / 1000, 9)), v: pts.map(([, v]) => v) };
+        continue;
+      }
+      const idx = Array.from({ length: this.maxPoints }, (_, i) => i);
+      out[name] = {
+        ...(unit ? { unit } : {}),
+        n: c.n,
+        t0_s: 0,
+        bucket_s: round(this.bucketMs / 1000),
+        v_min: idx.map((i) => c.mins[i] ?? null),
+        v_max: idx.map((i) => c.maxs[i] ?? null),
+        v_mean: idx.map((i) => (c.counts[i] ? round(c.sums[i] / c.counts[i]) : null)),
+      };
+    }
+    return out;
+  }
+}
+
+/**
+ * Compact series per channel for [fromMs, toMs]: the samples themselves if there are at most
+ * maxPoints, else min/max/mean per time bucket (maxPoints buckets), like get_waveform.
+ */
+export function summarizeTelemetry(
+  samples: TelemetrySample[],
+  opts: { fromMs: number; toMs: number; maxPoints: number; channels?: string[]; units?: Record<string, string | undefined> },
+): TelemetryResult {
+  const agg = new TelemetryAggregator(opts.fromMs, opts.toMs, opts.maxPoints, opts.channels);
+  for (const s of samples) agg.add(s);
+  const last = samples.length ? samples.reduce((a, b) => (b.t >= a.t ? b : a)) : null;
+  return {
+    from: new Date(opts.fromMs).toISOString(),
+    to: new Date(opts.toMs).toISOString(),
+    channels: agg.result(opts.units),
+    latest: last ? { t: new Date(last.t).toISOString(), values: last.v } : null,
+  };
+}
+
 
 // ---------------------------------------------------------------------------------------------
 // SCPI query detection (read-only devices)

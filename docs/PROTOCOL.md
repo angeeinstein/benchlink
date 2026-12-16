@@ -121,6 +121,39 @@ Every device **must** implement the action `emergency_stop` and list it in `acti
 state (for an oscilloscope: generator outputs off; for a power supply: output off). If there is
 nothing to do, it returns `ok: true` with a text saying so.
 
+#### Optional manifest fields
+
+All optional; a hub that does not know them ignores them, and a manifest without them works as
+before.
+
+| Field | Type | Notes |
+|---|---|---|
+| `traits` | array of strings | shared conventions the device follows, e.g. `"power_output/1"`, `"telemetry/1"`, `"limits/1"` (`docs/ROADMAP.md`). Format `name/version`. |
+| `telemetry` | array | channels the device streams (section 3.10): `{"name": "out1.v", "unit": "V", "label": "Voltage"}`; `name` matches `[A-Za-z0-9_.:-]{1,64}`, at most 32 |
+| `actions[].access` | string | who may run the action, enforced by the hub (table below). Default `"normal"`. |
+| `actions[].confirm` | bool | the dashboard asks before running it |
+| `actions[].ui` | object | dashboard hints: `group` (section name), `widget` (`readout`: show the result inside the action), `unit`, `label`, `order` |
+| `input_schema.properties.<arg>.ui` | object | per-argument hints: `widget` (`slider` for numbers with `minimum` and `maximum`, `toggle` for booleans), `unit`, `step` |
+
+**Access levels** (`actions[].access`):
+
+| `access` | From MCP clients (Claude) | From the dashboard (a signed-in person) |
+|---|---|---|
+| `"normal"` (default) | allowed | allowed |
+| `"explicit"` | only with `confirm: true` in the `call` tool; the tool tells the model to set it only when the user explicitly asked for exactly this change | allowed after a confirmation prompt |
+| `"dashboard"` | refused | allowed |
+| `"none"` | refused | refused (listed for information, e.g. only on the device's front panel) |
+
+- `emergency_stop` is always `"normal"`, whatever the manifest says.
+- An unknown value is treated as `"dashboard"`: a newer level may be stricter, so the model is
+  refused while a person can still use the action.
+- Read-only mode applies on top: a `mutating` action is refused on a read-only device whatever its
+  access level.
+- The audit log marks confirmed calls (tool `call+confirm`).
+- **The device must still enforce its own safety.** Access levels decide who may *ask*; hard limits
+  belong in the firmware, which refuses setpoints beyond them whoever asks. Raw SCPI (section 4)
+  bypasses action access levels, so a device with protected settings should not offer it.
+
 ### 3.2 `welcome` (hub → device)
 
 ```json
@@ -132,12 +165,19 @@ nothing to do, it returns `ok: true` with a text saying so.
   "ping_interval_s": 20,
   "offline_after_s": 60,
   "max_frame_bytes": 262144,
-  "chunk_bytes": 49152
+  "chunk_bytes": 49152,
+  "features": ["telemetry", "event_levels"],
+  "telemetry_interval_s": 5
 }
 ```
 
 The device should use `ping_interval_s` and `chunk_bytes` from `welcome` instead of hard-coded
 values when present.
+
+`features` lists optional message types and fields the hub understands. A device sends
+`telemetry` messages (section 3.10) only if `features` contains `"telemetry"`; older hubs send no
+`features` and would answer them with `unknown_type`. `telemetry_interval_s` is the shortest
+interval between telemetry messages the hub wants (default 5 s).
 
 ### 3.3 `error` (both directions)
 
@@ -288,9 +328,48 @@ Liveness:
 { "type": "event", "name": "overcurrent", "data": { "channel": 1, "current_a": 5.2 } }
 ```
 
-`name`: string, max 64 characters. `data`: any JSON value, max 8 KiB serialized. In protocol v1 the
-hub stores the last 100 events per device and shows them in the dashboard; no other action is
-taken. Later versions may turn events into logs or alarms.
+```json
+{ "type": "event", "name": "protection_tripped", "level": "alarm", "data": { "protection": "SCP", "message": "short circuit on out1" } }
+```
+
+`name`: string, max 64 characters. `data`: any JSON value, max 8 KiB serialized; a `message`
+string in `data` is shown in the dashboard. `level` (optional): `"info"` (default), `"warning"` or
+`"alarm"`; hubs that do not know levels ignore it. The hub stores the last 100 events per device,
+shows them in the dashboard (the newest warning or alarm on the device card) and returns them with
+the MCP tool `get_events`.
+
+Typical uses: a setpoint refused by a hard limit (`warning`), a protection trip (`alarm`), a
+sequence finished (`info`).
+
+### 3.10 `telemetry` (device → hub, only if `welcome.features` has `"telemetry"`)
+
+Continuous measurements, e.g. voltage and current of a power supply. One sample:
+
+```json
+{ "type": "telemetry", "t": 1765862400.125, "values": { "out1.v": 12.003, "out1.i": 0.412, "out1.on": true } }
+```
+
+or several samples in one message (preferred when sampling faster than `telemetry_interval_s`):
+
+```json
+{ "type": "telemetry", "samples": [
+  { "t": 1765862400.0, "values": { "out1.v": 12.003, "out1.i": 0.412 } },
+  { "t": 1765862401.0, "values": { "out1.v": 12.001, "out1.i": 0.415 } }
+] }
+```
+
+- `t`: Unix time in seconds. Optional for a single sample (the hub uses its receive time),
+  required in `samples`. If the newest sample is more than 5 minutes off the hub's clock (a device
+  without NTP), the hub shifts all samples so the newest gets the receive time.
+- `values`: channel name → number, boolean (stored as 1/0) or `null`. At most 32 channels and 600
+  samples per message. Undeclared channels are stored too, without a unit.
+- Send at most one message per `telemetry_interval_s`, collecting the samples in between. Fast
+  data (kHz and above) is not telemetry: read it as a buffer with an action, like a scope waveform.
+
+The hub buffers samples and writes one row per device per interval (written rows are what costs
+on Cloudflare), keeps full resolution for 24 hours (`TELEMETRY_RETENTION_H`), and returns compact
+series with the MCP tool `get_telemetry` (samples, or min/max/mean per bucket above `max_points`).
+Up to one interval of samples can be lost if the hub restarts.
 
 ---
 
@@ -389,3 +468,5 @@ device                                  hub
    the hub cannot do that for you.
 7. Answer unknown message types with `error` / `unknown_type`; ignore unknown fields.
 8. Reconnect with backoff as in section 6.
+9. Optional: mark protected actions with `access` (section 3.1), report limit hits and trips as
+   events with a `level` (3.9), stream measurements with `telemetry` if `welcome` offers it (3.10).

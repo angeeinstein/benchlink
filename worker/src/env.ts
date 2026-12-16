@@ -27,6 +27,10 @@ export interface Env {
   /** Optional extra allowlist; empty = everyone the Access policy lets through */
   ALLOWED_EMAILS?: string;
 
+  /** Telemetry: seconds between stored rows per device (default 5) and hours kept (default 24). */
+  TELEMETRY_INTERVAL_S?: string;
+  TELEMETRY_RETENTION_H?: string;
+
   /** Only for local end-to-end tests against a fake GitHub; leave unset in production. */
   GITHUB_OAUTH_BASE?: string;
   GITHUB_API_BASE?: string;

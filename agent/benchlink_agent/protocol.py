@@ -80,6 +80,45 @@ def hello(device_id: str, agent_version: str, manifest: dict, key: str | None = 
     return msg
 
 
+EVENT_LEVELS = ("info", "warning", "alarm")
+
+
+def event(name: str, data: Any = None, level: str = "info") -> dict:
+    """An event message (PROTOCOL.md section 3.9). Hubs without levels ignore the field."""
+    if level not in EVENT_LEVELS:
+        raise ValueError(f"event level must be one of {EVENT_LEVELS}")
+    return {"type": "event", "name": name, "data": data, "level": level}
+
+
+def telemetry(samples: list[tuple[float, dict]]) -> dict:
+    """A telemetry message (PROTOCOL.md section 3.10): samples as (unix_time_s, {channel: value})."""
+    if len(samples) == 1:
+        t, values = samples[0]
+        return {"type": "telemetry", "t": round(t, 3), "values": values}
+    return {"type": "telemetry", "samples": [{"t": round(t, 3), "values": v} for t, v in samples]}
+
+
+def telemetry_frames(samples: list[tuple[float, dict]], max_bytes: int) -> list[str]:
+    """Serialized telemetry messages, each at most max_bytes (UTF-8): the samples are split by
+    size, not count, so many or long channel names cannot exceed the hub's frame limit."""
+    overhead = len(dumps({"type": "telemetry", "samples": []}).encode())
+    frames: list[str] = []
+    chunk: list[tuple[float, dict]] = []
+    size = overhead
+    for t, values in samples:
+        n = len(dumps({"t": round(t, 3), "values": values}).encode()) + 1  # + separating comma
+        if n + overhead > max_bytes:
+            raise ValueError(f"one telemetry sample is larger than {max_bytes} bytes")
+        if chunk and size + n > max_bytes:
+            frames.append(dumps(telemetry(chunk)))
+            chunk, size = [], overhead
+        chunk.append((t, values))
+        size += n
+    if chunk:
+        frames.append(dumps(telemetry(chunk)))
+    return frames
+
+
 def error(code: str, message: str, id: str | None = None) -> dict:
     msg = {"type": "error", "code": code, "message": message}
     if id is not None:

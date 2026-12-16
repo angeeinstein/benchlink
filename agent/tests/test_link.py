@@ -16,7 +16,8 @@ KEY = "k" * 43
 
 
 class MiniHub:
-    def __init__(self):
+    def __init__(self, welcome_extra=None):
+        self.welcome_extra = welcome_extra or {}
         self.hellos = []
         self.auth_headers = []
         self.conn = None
@@ -27,7 +28,7 @@ class MiniHub:
         self.auth_headers.append(ws.request.headers.get("Authorization"))
         hello = json.loads(await ws.recv())
         self.hellos.append(hello)
-        await ws.send(json.dumps({"type": "welcome", "protocol": 1, "device_id": hello["device_id"], "ping_interval_s": 0.2, "offline_after_s": 5, "chunk_bytes": 49152, "max_frame_bytes": 262144}))
+        await ws.send(json.dumps({"type": "welcome", "protocol": 1, "device_id": hello["device_id"], "ping_interval_s": 0.2, "offline_after_s": 5, "chunk_bytes": 49152, "max_frame_bytes": 262144, **self.welcome_extra}))
         self.conn = ws
         self.connected.set()
         async for frame in ws:

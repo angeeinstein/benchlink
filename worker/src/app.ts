@@ -187,6 +187,8 @@ async function renderDevice(env: Env, s: Session, id: string, flash?: Flash, sta
         agent_version: st.agent_version,
       },
       manifest: st.manifest,
+      telemetry_latest: st.telemetry_latest,
+      last_alert: st.last_alert,
       keys,
       history,
       events,
@@ -339,7 +341,9 @@ async function knownDevice(env: Env, id: string): Promise<boolean> {
 
 app.get("/dashboard/api/devices", async (c) => {
   if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
-  return noStoreJson(await listDeviceSummaries(c.env));
+  // ?id=<device>: only that device (the device page refreshes its state and alert with it)
+  const id = c.req.query("id");
+  return noStoreJson(await listDeviceSummaries(c.env, id && DEVICE_ID_RE.test(id) ? id : undefined));
 });
 
 app.get("/dashboard/api/history/:device", async (c) => {
@@ -355,6 +359,20 @@ app.get("/dashboard/api/history/:device/:hid{[0-9]+}", async (c) => {
   if (!(await knownDevice(c.env, id))) return noStoreJson({ error: "unknown device" }, 404);
   const item = await hub(c.env, id).historyItem(Number(c.req.param("hid")));
   return item ? noStoreJson(item) : noStoreJson({ error: "not found" }, 404);
+});
+
+// Telemetry for the device page: ?minutes=15 (window ending now) or ?since_ms=<Unix ms> for the
+// samples after the last one the page has (live updates read only the newest rows).
+app.get("/dashboard/api/telemetry/:device", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
+  const id = c.req.param("device");
+  if (!(await knownDevice(c.env, id))) return noStoreJson({ error: "unknown device" }, 404);
+  const toMs = Date.now();
+  const sinceMs = Number(c.req.query("since_ms"));
+  const minutes = Math.min(Math.max(Number(c.req.query("minutes")) || 15, 1), 24 * 60);
+  const fromMs = Number.isFinite(sinceMs) && sinceMs > 0 ? Math.max(sinceMs + 1, toMs - minutes * 60_000) : toMs - minutes * 60_000;
+  const maxPoints = Math.min(Math.max(Number(c.req.query("max_points")) || 1000, 2), 5000);
+  return noStoreJson(await hub(c.env, id).telemetry({ fromMs, toMs, maxPoints }));
 });
 
 // Only raster formats: an SVG from a device could carry script.
@@ -384,7 +402,7 @@ app.post("/dashboard/api/call", async (c) => {
   const origin = c.req.header("Origin");
   if (origin && origin !== new URL(c.req.url).origin) return c.json({ ok: false, error: "cross-origin request refused", content: [], duration_ms: 0 }, 403);
   if (c.req.header("X-CSRF-Token") !== s.csrf) return c.json({ ok: false, error: "invalid CSRF token, reload the page", content: [], duration_ms: 0 }, 403);
-  let body: { device_id?: unknown; action?: unknown; args?: unknown; timeout_ms?: unknown; history?: unknown };
+  let body: { device_id?: unknown; action?: unknown; args?: unknown; timeout_ms?: unknown; history?: unknown; confirmed?: unknown };
   try {
     body = await c.req.json();
   } catch {
@@ -400,7 +418,7 @@ app.post("/dashboard/api/call", async (c) => {
   const timeoutMs = typeof body.timeout_ms === "number" ? body.timeout_ms : undefined;
     // history: false for auto-refreshed screenshots, which should not fill the measurement history
   const noHistory = body.history === false;
-  return c.json(await hub(c.env, id).call({ deviceId: id, action, args, timeoutMs, caller, tool: "dashboard", noHistory }));
+  return c.json(await hub(c.env, id).call({ deviceId: id, action, args, timeoutMs, caller, tool: "dashboard", source: "dashboard", confirmed: body.confirmed === true, noHistory }));
 });
 
 // -- devices ------------------------------------------------------------------------------------

@@ -43,17 +43,25 @@ At `/`, behind the same login as the MCP endpoint (GitHub or Cloudflare Access):
 
 | Tool | Purpose |
 |---|---|
-| `list_devices()` | id, kind, model, online, last_seen, read_only |
-| `describe_device(device_id)` | manifest: description and actions with JSON-schema parameters |
-| `call(device_id, action, args)` | run a manifest action; returns text, JSON (as text) or images |
+| `list_devices()` | id, kind, model, online, last_seen, read_only, newest telemetry values and alert |
+| `describe_device(device_id)` | manifest: description, traits, telemetry channels and actions with JSON-schema parameters and access levels |
+| `call(device_id, action, args, confirm?)` | run a manifest action; returns text, JSON (as text) or images. `confirm: true` only for actions with access `explicit`, when the user asked for exactly that |
 | `scpi(device_id, command, timeout_ms?)` | raw SCPI; read-only devices allow queries only |
 | `emergency_stop(device_id \| "all")` | safe state now, bypassing the request queue |
 | `get_audit_log(device_id?, limit?)` | recent requests |
+| `get_telemetry(device_id, channels?, minutes?, since?, until?, max_points?)` | streamed measurements (e.g. supply voltage and current), compact |
+| `get_events(device_id, level?, limit?)` | events the device reported: limit hits (warning), protection trips (alarm), ... |
+
+Who may run an action is up to the device: each action can be `normal`, `explicit` (Claude only
+with `confirm: true`), `dashboard` (only a person in the dashboard) or `none`. The hub enforces it;
+hard limits stay in the device. See [PROTOCOL.md](docs/PROTOCOL.md) section 3.1.
 
 ## Status
 
-Phase 1 is implemented and tested against a simulated MHO934: 69 agent tests, 32 Worker tests, and
-end-to-end runs through the real Worker runtime (`wrangler dev`): 47 checks in GitHub mode (49 with the slow offline check), 23 in
-Cloudflare Access mode. Not done yet: the
-deployment (needs your accounts, see [SETUP.md](docs/SETUP.md)) and the checks against the real
-instrument (see [HARDWARE_CHECKS.md](docs/HARDWARE_CHECKS.md)).
+Phase 1 is deployed and verified on the real Rigol MHO934 ([RIGOL_MHO900.md](docs/RIGOL_MHO900.md)).
+Since then: the dashboard overhaul, and access levels, traits, UI hints, events with levels,
+telemetry and a simulated power supply ([ROADMAP.md](docs/ROADMAP.md)). Tests: agent and Worker
+unit tests, and end-to-end runs through the real Worker runtime (`wrangler dev`) with the real agent,
+a simulated scope and a simulated power supply, in GitHub and Cloudflare Access mode, plus a
+Chromium check of the dashboard forms. CI runs all of them on every pull request
+([e2e/README.md](e2e/README.md)).
