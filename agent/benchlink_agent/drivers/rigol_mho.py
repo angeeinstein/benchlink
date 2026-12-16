@@ -163,8 +163,9 @@ class RigolMhoDriver(ScpiRawDriver):
         "Read a channel's waveform, converted to volts/seconds. Only changes the waveform export "
         "settings (:WAV:SOUR/MODE/FORM/POIN/STAR/STOP), not the acquisition. mode NORM reads the "
         "screen (<= 1000 points); RAW reads the acquisition memory and needs the scope stopped. "
-        "output: summary (default; min/max/mean/RMS/Vpp/frequency), decimated (<= 500 "
-        "min/max-preserving points) or csv (size-capped).",
+        "output: summary (default; min/max/mean/RMS/Vpp/frequency), decimated (at most max_points "
+        "voltages, default 100: time axis as t0_s plus dt_s, or with more points a min/max "
+        "envelope per bucket of bucket_s) or csv (size-capped).",
         {
             "type": "object",
             "properties": {
@@ -173,11 +174,12 @@ class RigolMhoDriver(ScpiRawDriver):
                 "points": {"type": "integer", "minimum": 1},
                 "start": {"type": "integer", "minimum": 1, "default": 1},
                 "output": {"type": "string", "enum": ["summary", "decimated", "csv"], "default": "summary"},
+                "max_points": {"type": "integer", "minimum": 10, "maximum": 1000, "default": 100},
             },
             "additionalProperties": False,
         },
     )
-    async def get_waveform(self, channel="CHAN1", mode="NORM", points=None, start=1, output="summary"):
+    async def get_waveform(self, channel="CHAN1", mode="NORM", points=None, start=1, output="summary", max_points=100):
         if mode == "RAW" and channel.startswith("MATH"):
             raise ActionError("MATH channels can only be read in NORM mode")
         t0 = time.monotonic()
@@ -227,7 +229,7 @@ class RigolMhoDriver(ScpiRawDriver):
         if output == "summary":
             return protocol.json_content(dict(meta, summary=waveform.summarize(volts, pre, start_index)))
         if output == "decimated":
-            return protocol.json_content(dict(meta, decimated=waveform.decimate_minmax(volts, pre, 500, start_index)))
+            return protocol.json_content(dict(meta, decimated=waveform.decimate_minmax(volts, pre, max_points, start_index)))
         csv = waveform.to_csv(volts, pre, self.csv_max_bytes, start_index)
         meta.pop("preamble")
         return [protocol.json_content(meta), protocol.text(csv)]

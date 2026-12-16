@@ -77,8 +77,14 @@ class RigolSimTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_waveform_decimated_and_csv(self):
         d = (await self.call("get_waveform", {"channel": "CHAN3", "output": "decimated"}))[0]["data"]["decimated"]
-        self.assertLessEqual(d["points_returned"], 500)
-        self.assertAlmostEqual(max(d["v"]), 1.0, delta=0.05)
+        self.assertLessEqual(d["points_returned"], 100)
+        self.assertAlmostEqual(max(d["v_max"]), 1.0, delta=0.05)
+        self.assertAlmostEqual(min(d["v_min"]), -1.0, delta=0.05)
+        d = (await self.call("get_waveform", {"channel": "CHAN3", "output": "decimated", "max_points": 1000}))[0]["data"]["decimated"]
+        self.assertEqual(d["method"], "all points")
+        self.assertEqual(len(d["v"]), 1000)
+        with self.assertRaises(ActionError):
+            await self.call("get_waveform", {"output": "decimated", "max_points": 5000})
         out = await self.call("get_waveform", {"channel": "CHAN3", "output": "csv"})
         self.assertEqual(out[1]["type"], "text")
         self.assertTrue(out[1]["text"].startswith("time_s,volts\n"))
