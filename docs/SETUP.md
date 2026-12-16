@@ -18,7 +18,7 @@ dashboard; devices always use their own keys.
 
 | `AUTH_MODE` | Who does the login | What you set up |
 |---|---|---|
-| `github` (default) | benchlink is the OAuth server; you sign in with GitHub | a GitHub OAuth app (step 1) and its secrets |
+| `github` (default) | benchlink is the OAuth server; you sign in with GitHub | a GitHub OAuth app (step 1), its client id in `wrangler.jsonc` and its secret |
 | `access` | Cloudflare Access in front of the hostname (your existing Zero Trust setup) | two Access applications, see [Alternative: Cloudflare Access](#alternative-cloudflare-access) |
 
 The steps below are for `github` mode. For `access` mode, skip step 1, follow step 2 (D1 and KV),
@@ -94,15 +94,19 @@ Worker `benchlink` → **Settings** → **Variables and Secrets** → **Add**, t
 
 | Name | Value |
 |---|---|
-| `GITHUB_CLIENT_ID` | from step 1 |
 | `GITHUB_CLIENT_SECRET` | from step 1 |
 | `COOKIE_ENCRYPTION_KEY` | 64 random hex characters, e.g. `openssl rand -hex 32` or a password generator |
-| `ALLOWED_GITHUB_LOGINS` | your GitHub login (comma-separated for more people) |
 
 Saving deploys a new version; later builds keep the secrets.
 
+The non-secret settings are in `vars` in `worker/wrangler.jsonc`: `GITHUB_CLIENT_ID` (from step 1;
+it is public, it appears in every login URL) and `ALLOWED_GITHUB_LOGINS` (comma-separated GitHub
+logins). Change them there, not in the dashboard: every deploy replaces the plain variables with
+the ones in `wrangler.jsonc`, so a variable added only in the dashboard disappears with the next
+build.
+
 Only the GitHub logins in `ALLOWED_GITHUB_LOGINS` get an MCP token or a dashboard session. The check
-also runs on every MCP request, so removing a login takes effect immediately.
+also runs on every MCP request, so removing a login takes effect with the next deploy.
 
 Check the deployment:
 
@@ -118,7 +122,7 @@ If the resource URL is wrong, fix `MCP_RESOURCE` in `wrangler.jsonc` and push.
 ```bash
 npm install && npx wrangler login
 npx wrangler d1 migrations apply benchlink --remote
-npx wrangler secret put GITHUB_CLIENT_ID   # likewise GITHUB_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY, ALLOWED_GITHUB_LOGINS
+npx wrangler secret put GITHUB_CLIENT_SECRET   # and COOKIE_ENCRYPTION_KEY
 npx wrangler deploy
 ```
 
