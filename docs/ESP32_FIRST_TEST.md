@@ -108,13 +108,14 @@ Keep the report: `conform --json report.json` writes it to a file.
 
 1. **Emergency stop**: switch the output on (LED on), then use the emergency stop on the device
    card → the LED goes off at once.
-2. **Ramp and emergency stop**: *ramp_voltage* to 20 V over 20 s, then emergency stop during the
+2. **Ramp and emergency stop**: switch the output on again (*set_output*: 0 V, enabled; step 1
+   left it off), then *ramp_voltage* to 20 V over 20 s, and use the emergency stop during the
    ramp → the LED goes off, and the ramp answers "stopped by emergency_stop".
-3. **Short circuit**: output on, *set_load* 0.1 Ω → the output switches off (LED off), an
-   **alarm** event `protection_tripped` appears; switching on is refused until
+3. **Short circuit**: *set_output* 5 V, enabled (LED on), then *set_load* 0.1 Ω → the output
+   switches off (LED off), an **alarm** event `protection_tripped` appears; switching on is refused until
    *reset_protection* in the dashboard. Afterwards set the load back: *set_load* 10 Ω, then
    *reset_protection* (with 0.1 Ω the output would trip again at once).
-4. **Hub unreachable**: output on (LED on), then cut the board's connection for **more than 5 s**,
+4. **Hub unreachable**: *set_output* 5 V, enabled (LED on), then cut the board's connection for **more than 5 s**,
    for example switch off the WiFi access point briefly or take the board out of range. After
    5 s the LED goes off (serial monitor: `hub unreachable for 5000 ms: safe state`). Once it is
    back online, the dashboard shows the **warning** event `safe_state_entered`.
