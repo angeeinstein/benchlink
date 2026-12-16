@@ -18,7 +18,7 @@ table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;
 th{font-weight:600;color:var(--mut);font-size:12px}td.num{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
 .scroll{overflow-x:auto}td.nw{white-space:nowrap}td.wrap{overflow-wrap:anywhere;max-width:420px}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--mut)}.on{background:var(--ok)}
-.ok{color:var(--ok)}.bad{color:var(--bad)}.mut{color:var(--mut)}code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.oldkey code{color:var(--bad)}.mut{color:var(--mut)}code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
 form.inline{display:inline}button{font:inherit;padding:4px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);cursor:pointer}
 button.stop{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:600}button.stop.big{padding:8px 16px}
 input[type=text]{font:inherit;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
@@ -83,11 +83,15 @@ export function dashboardPage(d: DashboardData): string {
 
   const deviceRows = d.devices
     .map((dev) => {
+      // Newest first (listKeys orders by created_at DESC). Several active keys are allowed so a key
+      // can be replaced without downtime; the older ones are highlighted as a reminder to revoke.
       const keys = d.keys.filter((k) => k.device_id === dev.id && !k.revoked_at);
       const keyCells = keys.length
         ? keys
             .map(
-              (k) => `<div><code>${e(k.key_prefix)}…</code> <span class="mut">used ${e(ago(k.last_used_at))}</span>
+              (k, i) => `<div${i > 0 ? ` class="oldkey" title="An older key: revoke it once the agent uses the newest key."` : ""}><code>${e(k.key_prefix)}…</code>${
+                i > 0 ? ` <span class="bad">older key</span>` : ""
+              } <span class="mut">used ${e(ago(k.last_used_at))}</span>
 <form class="inline" method="post" action="/dashboard/keys/revoke">${csrf}<input type="hidden" name="key_id" value="${e(k.id)}">
 <button onclick="return confirm('Revoke this key? The device is disconnected immediately.')">Revoke</button></form></div>`,
             )
