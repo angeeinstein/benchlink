@@ -255,20 +255,28 @@ Ideas, roughly in order:
    generic forms for everything else, grouped by `ui.group`.
 5. **Live updates** through a WebSocket/SSE from the Durable Object instead of page reloads.
    (First step done: the device page polls the device state every 2 s while it is visible.)
-6. **Panels** (first one done): reusable controls built from what a device declares, in
+6. **Panels** (done, first types): reusable controls built from what a device declares, in
    `worker/src/panels.ts`. Each panel type says which devices it fits (traits, actions, UI hints)
    and draws itself for one device. Normal actions apply directly (switch, slider, knob, Enter); the
    dashboard asks first only for actions marked `confirm` or `explicit`. Same queue, access levels,
    read-only mode and audit log as Claude's calls.
    - done: `power_output/1` (on/off switch, voltage and current setpoints as slider or knob with
      -/+ and mouse wheel, measured values, CV/CC, hard-limit marker, protection reset);
-   - next: the picture view (screen or camera) as a panel, single controls from UI hints (a
-     switch, slider, knob or readout for one argument of one action), telemetry chart and readout.
-7. **Bench view**: a page you arrange yourself, like sitting at a lab bench: e.g. the camera
-   picture in the middle, the power supply's panel next to it, the scope's controls on the other
-   side. A bench is a grid of panels chosen from any of your devices, saved per user; several
-   benches (e.g. one per project). Edit mode to add, move and resize panels; one emergency stop for
-   all devices on the bench. New panel types appear there automatically.
+   - done, for benches: picture (screen or camera, with auto refresh), live values (telemetry
+     readouts), single action (any action as a small form or one button);
+   - next: single controls from UI hints (a switch, slider or knob for one argument of one action
+     that applies directly), telemetry chart, the device page's screen as a panel.
+7. **Bench view** (done, first version): a page you arrange yourself, like sitting at a lab bench:
+   e.g. the camera picture in the middle, the power supply's panel next to it, the scope's controls
+   on the other side. Code: `worker/src/benches.ts`, table `benches` (`migrations/0002_benches.sql`).
+   - A bench is a 12-column grid of panels chosen from any devices. Benches are shared by everyone
+     who may use the dashboard, like the devices; several benches, e.g. one per project.
+   - Edit mode: add panels from a picker, drag to move, drag the corner or the arrow buttons to
+     resize, remove; nothing overlaps (a moved tile pushes the others down). Saved on every change.
+   - One emergency stop for every device on the bench (the header's stops all devices).
+   - New panel types appear in the picker automatically. On narrow screens the panels stack.
+   - Later: live updates instead of the 2 s poll, a bench as the start page, sharing a bench
+     read-only.
 
 If the dashboard grows much beyond this, it may move from server-rendered HTML to a small
 client-side app with a JSON API. Decide when it gets there.

@@ -47,11 +47,11 @@ details.box>summary{font-weight:600}
 .filters{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
 `;
 
-export type Page = "devices" | "activity" | "";
+export type Page = "devices" | "benches" | "activity" | "";
 
 export function layout(title: string, body: string, login?: string, csrf?: string, page: Page = ""): string {
   const nav = login
-    ? `<nav><a href="/" class="${page === "devices" ? "cur" : ""}">Devices</a><a href="/activity" class="${page === "activity" ? "cur" : ""}">Activity</a></nav>
+    ? `<nav><a href="/" class="${page === "devices" ? "cur" : ""}">Devices</a><a href="/benches" class="${page === "benches" ? "cur" : ""}">Benches</a><a href="/activity" class="${page === "activity" ? "cur" : ""}">Activity</a></nav>
 <span class="mut">${e(login)}</span>
 <form class="inline" method="post" action="/dashboard/estop"><input type="hidden" name="csrf" value="${e(csrf)}"><input type="hidden" name="device_id" value="all">
 <button class="stop big" onclick="return confirm('Emergency stop ALL devices?')">EMERGENCY STOP ALL</button></form>

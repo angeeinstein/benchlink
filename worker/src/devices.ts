@@ -1,5 +1,6 @@
 // Operations on devices shared by the MCP tools and the dashboard.
 
+import type { PanelDevice } from "./benches";
 import * as db from "./db";
 import type { Env } from "./env";
 import type { CallInput, DeviceStatus, HistoryEntry, StoredEvent } from "./hub";
@@ -73,6 +74,28 @@ export async function listDeviceSummaries(env: Env, onlyId?: string): Promise<De
       telemetry_latest: s?.telemetry_latest ?? null,
       telemetry_channels: s?.manifest?.telemetry ?? [],
       last_alert: s?.last_alert ?? null,
+    };
+  });
+}
+
+/** Every device with what the dashboard panels need: the effective manifest (owner's access
+ *  settings applied), state, newest telemetry and alert. For the bench page. */
+export async function listPanelDevices(env: Env): Promise<PanelDevice[]> {
+  const rows = await db.listDevices(env.DB);
+  const statuses = await Promise.all(rows.map((r) => hub(env, r.id).status(r.id).catch((): DeviceStatus | null => null)));
+  return rows.map((r, i) => {
+    const s = statuses[i];
+    return {
+      id: r.id,
+      label: r.label,
+      online: s?.online ?? false,
+      read_only: !!r.read_only,
+      actions: s?.manifest?.actions ?? [],
+      traits: s?.manifest?.traits ?? [],
+      telemetry: s?.manifest?.telemetry ?? [],
+      telemetry_latest: s?.telemetry_latest ?? null,
+      last_alert: s?.last_alert ?? null,
+      last_image_id: s?.last_image_id ?? null,
     };
   });
 }
