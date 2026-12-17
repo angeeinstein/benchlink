@@ -25,13 +25,14 @@ $ApkUrl = "https://github.com/angeeinstein/benchlink/releases/download/android-l
 if (-not (Get-Command adb -ErrorAction SilentlyContinue)) { Write-Error "adb not found: install Android platform-tools first" }
 if ($Serial -like "*:*") { adb connect $Serial | Out-Null }
 $AdbArgs = @(); if ($Serial) { $AdbArgs = @("-s", $Serial) }
-function Adb { & adb @AdbArgs @args; if ($LASTEXITCODE -ne 0) { throw "adb $args failed" } }
-Adb wait-for-device
+# not named "adb": PowerShell would call this function instead of the adb program (names ignore case)
+function Invoke-Adb { & adb @AdbArgs @args; if ($LASTEXITCODE -ne 0) { throw "adb $args failed" } }
+Invoke-Adb wait-for-device
 
 # A broadcast only the ADB shell may send (the receiver requires android.permission.DUMP).
 # -f 0x20 (FLAG_INCLUDE_STOPPED_PACKAGES): reaches the app even before it was ever started.
 function Send-Broadcast([string[]]$Extra) {
-    $out = (Adb shell am broadcast -f 0x20 -n $Receiver @Extra) -join "`n"
+    $out = (Invoke-Adb shell am broadcast -f 0x20 -n $Receiver @Extra) -join "`n"
     $ok = $out -match "result=-1"
     $text = ($out -replace '(?s)^.*?Broadcast completed: result=-?\d+, data="', '') -replace '"\s*$', ''
     return @{ Ok = $ok; Text = $text }
@@ -39,11 +40,11 @@ function Send-Broadcast([string[]]$Extra) {
 
 switch ($Command) {
     { $_ -in "status", "start", "stop", "restart" } { (Send-Broadcast @("--es", "command", $Command)).Text; exit 0 }
-    "uninstall" { Adb uninstall $Pkg; exit 0 }
+    "uninstall" { Invoke-Adb uninstall $Pkg; exit 0 }
 }
 
-$release = (Adb shell getprop ro.build.version.release).Trim()
-$sdk = (Adb shell getprop ro.build.version.sdk).Trim()
+$release = (Invoke-Adb shell getprop ro.build.version.release).Trim()
+$sdk = (Invoke-Adb shell getprop ro.build.version.sdk).Trim()
 "Android $release (API $sdk)"
 
 if (-not $Apk) {
@@ -53,7 +54,7 @@ if (-not $Apk) {
     Invoke-WebRequest -Uri $ApkUrl -OutFile $Apk -UseBasicParsing
 }
 "Installing $Apk"
-Adb install -r $Apk
+Invoke-Adb install -r $Apk
 
 if ($Config) {
     if (-not (Test-Path $Config)) { Write-Error "no such file: $Config" }

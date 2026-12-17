@@ -10,6 +10,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import io.github.angeeinstein.benchlink.core.Config
+import io.github.angeeinstein.benchlink.core.ConfigException
+import io.github.angeeinstein.benchlink.core.Drivers
 import io.github.angeeinstein.benchlink.core.DeviceLink
 import io.github.angeeinstein.benchlink.core.Log
 import java.io.File
@@ -57,6 +59,17 @@ object Settings {
     /** Checks the text, then replaces the file atomically. Throws ConfigException. */
     fun save(ctx: Context, text: String): Config {
         val cfg = Config.parse(text, ctx.filesDir, env = { null })
+        // the drivers too (known driver, host given, ...): a config the agent cannot run is refused
+        // here, and the working one stays
+        for (d in cfg.devices) {
+            try {
+                Drivers.create(d).manifest()
+            } catch (e: ConfigException) {
+                throw e
+            } catch (e: Exception) {
+                throw ConfigException("device '${d.id}': ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
         val tmp = File(ctx.filesDir, "agent.toml.tmp")
         tmp.writeText(text, Charsets.UTF_8)
         if (!tmp.renameTo(configFile(ctx))) throw java.io.IOException("cannot replace ${configFile(ctx)}")
