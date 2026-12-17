@@ -26,6 +26,11 @@ better. `PROTOCOL.md` stays the contract for what is implemented.
    profile or configuration can do the same without losing function. Only the instruments on the
    owner's bench can be tested, so everything else is designed to be tested without hardware
    (simulators, the device test tool) and documented so others can add their own.
+7. **The dashboard is a first-class way to use benchlink, not only the MCP server.** A person
+   should be able to work with every device from the browser alone, without an AI client: remote
+   control, readings, pictures, telemetry, in the same standardized way for every device. A new
+   capability gets a usable dashboard view as well as an MCP tool; the manifest, traits and UI
+   hints drive both. Features can come step by step, but neither side is an afterthought.
 
 ## Where we are (phase 1, done)
 
