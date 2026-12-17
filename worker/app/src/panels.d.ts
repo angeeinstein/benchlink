@@ -1,0 +1,30 @@
+// The panel library from worker/src/panels.ts (plain JavaScript, see vite.config.ts).
+declare module "virtual:panels" {
+  export interface PanelDev {
+    id: string;
+    csrf: string;
+    online: boolean;
+    read_only: boolean;
+    actions: unknown[];
+    traits: string[];
+    telemetry: unknown[];
+    telemetry_latest?: unknown;
+    last_alert?: unknown;
+    last_image_id?: number | null;
+    label?: string;
+  }
+  export interface Panel { type: string; key: string; title: string; opts?: Record<string, unknown>; params?: Record<string, unknown> }
+  interface BLP {
+    panelsFor(dev: PanelDev, where?: "device" | "bench"): Panel[];
+    render(p: Panel, dev: PanelDev, ctx?: { log?: (action: string, args: unknown, res: unknown) => void }): HTMLElement;
+    preview(p: Panel, dev: PanelDev): HTMLElement;
+    covers(p: Panel): string[];
+    live(id: string, cb: (d: any) => void, owner?: Element): () => void;
+    isPower(dev: PanelDev): boolean;
+    powerModel(dev: PanelDev): { onIds(fn: () => void): void };
+    snap(x: number, lo: number, hi: number, step: number): number;
+  }
+  const blp: BLP;
+  export default blp;
+  export function injectPanelCss(): void;
+}

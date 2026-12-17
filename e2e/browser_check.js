@@ -318,6 +318,23 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the app's device card shows live values", await until(async () => (await card.locator('[data-ch="out1.v"]').count()) === 1));
     await card.locator("button.stop").tap();
     check("browser: the app's STOP on a card stops that device", await until(async () => (await status()).enabled === false) && await until(async () => (await card.textContent()).includes("stopped")));
+    // the app's device page: open it from the card, use the power panel and an action
+    await card.locator("a.btn", { hasText: "Open" }).tap();
+    await ap.waitForURL(`${HUB}/app/devices/${psu}`);
+    const pp = ap.locator('.devpage [data-panel="power_output"]');
+    check("browser: the app's device page shows the power panel and live values", await until(async () => (await pp.count()) === 1 && (await ap.locator('#tele [data-ch="out1.v"]').count()) === 1));
+    await until(async () => await pp.locator(".sw").isEnabled());
+    await pp.locator(".sw").tap();
+    check("browser: the app's power panel switches the output on", await until(async () => (await status()).enabled === true));
+    const vIn = pp.locator(".sp").first().locator(".sp-num");
+    await vIn.fill("4.5"); await vIn.press("Enter");
+    check("browser: the app's voltage setpoint is sent with Enter", await until(async () => (await status()).v_set === 4.5));
+    const gl = ap.locator('form.act[data-action="get_limits"]');
+    await gl.locator("button[type=submit]").tap();
+    check("browser: an action run on the app's device page shows its result and lands in the history",
+      await until(async () => (await ap.locator(".logentry", { hasText: "Get limits" }).textContent().catch(() => "")).includes("v_max")) && await until(async () => (await ap.locator(".histitem", { hasText: "Get limits" }).count()) > 0));
+    await ap.locator(".top .brand").tap();
+    check("browser: the benchlink logo leads back to the devices", await until(async () => ap.url() === `${HUB}/app/devices`));
     await ap.locator(".tabs a", { hasText: "Activity" }).tap();
     check("browser: the app's activity page lists the stop", await until(async () => (await ap.locator(".entry", { hasText: psu }).filter({ hasText: "emergency_stop" }).count()) > 0));
     await ap.locator(".tabs a", { hasText: "Benches" }).tap();

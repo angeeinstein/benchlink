@@ -386,11 +386,15 @@ async function jsonPost(c: { env: Env; req: { raw: Request; header(n: string): s
 const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /** The app's files: the shell (index.html) for every page path, assets by name. Logged in only. */
+// Icons and the web app manifest are public: the login page and the browser's tab need them.
+const PUBLIC_APP_FILES = /^\/app\/(icon\.svg|icon-(192|512)\.png|icon-maskable-512\.png|apple-touch-icon\.png|manifest\.webmanifest)$/;
+
 async function serveApp(c: { env: Env; req: { raw: Request; url: string } }): Promise<Response> {
-  if (!(await readSession(c.env, c.req.raw))) return redirect("/login");
+  const publicFile = PUBLIC_APP_FILES.test(new URL(c.req.url).pathname);
+  if (!publicFile && !(await readSession(c.env, c.req.raw))) return redirect("/login");
   if (!c.env.ASSETS) return html(messagePage("benchlink", "The app is not built: run npm run build in worker/app (wrangler dev and deploy do it)."), 503);
   const url = new URL(c.req.url);
-  const isAsset = url.pathname.startsWith("/app/assets/");
+  const isAsset = url.pathname.startsWith("/app/assets/") || publicFile;
   // The shell is asked for as /app/ (its canonical URL): asking for /app/index.html would get a
   // redirect from the assets' HTML handling, and forwarding that would loop.
   const target = new URL(isAsset ? url.pathname : "/app/", url.origin);
@@ -405,11 +409,46 @@ async function serveApp(c: { env: Env; req: { raw: Request; url: string } }): Pr
   h.set("Referrer-Policy", "same-origin");
   h.set("X-Frame-Options", "DENY");
   // hashed file names never change; the shell is always fetched fresh
-  h.set("Cache-Control", isAsset && r.ok ? "private, max-age=31536000, immutable" : "no-store");
+  h.set("Cache-Control", !r.ok ? "no-store" : publicFile ? "public, max-age=86400" : isAsset ? "private, max-age=31536000, immutable" : "no-store");
   return new Response(r.body, { status: r.status, headers: h });
 }
 app.get("/app", (c) => serveApp(c));
+// browsers ask for /favicon.ico on every page that names no icon
+app.get("/favicon.ico", (c) => serveApp({ env: c.env, req: { raw: c.req.raw, url: new URL("/app/icon.svg", c.req.url).href } }));
 app.get("/app/*", (c) => serveApp(c));
+
+/** Everything the app's device page shows (the classic page gets the same through renderDevice). */
+app.get("/dashboard/api/device/:id", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
+  const id = c.req.param("id");
+  const row = DEVICE_ID_RE.test(id) ? await db.getDevice(c.env.DB, id) : null;
+  if (!row) return noStoreJson({ error: `unknown device '${id}'` }, 404);
+  const h = hub(c.env, id);
+  const [st, events, audit] = await Promise.all([h.status(id), h.events(20).catch(() => []), db.readAudit(c.env.DB, id, 10)]);
+  return noStoreJson({
+    device: { id, label: row.label, online: st.online, last_seen: st.last_seen, connected_since: st.connected_since, read_only: !!row.read_only, agent_version: st.agent_version },
+    manifest: st.manifest,
+    telemetry_latest: st.telemetry_latest,
+    last_alert: st.last_alert,
+    last_image_id: st.last_image_id,
+    events,
+    audit,
+  });
+});
+
+/** Who may run an action (the owner's override, within what the device allows); null: the device's level. */
+app.post("/dashboard/api/device/:id/access", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const id = c.req.param("id");
+  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return noStoreJson({ ok: false, error: `unknown device '${id}'` }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as { action?: unknown; access?: unknown };
+  const action = typeof body.action === "string" ? body.action : "";
+  const access = body.access === null ? null : typeof body.access === "string" ? (body.access as Access) : undefined;
+  if (!action || access === undefined) return noStoreJson({ ok: false, error: "give action and access (or null for the device's own level)" }, 400);
+  const r = await hub(c.env, id).setAccess(id, action, access, `dashboard:${s.login}`);
+  return noStoreJson(r, r.ok ? 200 : 400);
+});
 
 app.get("/dashboard/api/me", async (c) => {
   const s = await readSession(c.env, c.req.raw);

@@ -5,6 +5,7 @@ import { api, NotLoggedIn, type Me } from "./api";
 import { useRoute } from "./router";
 import { ActivityPage } from "./pages/Activity";
 import { BenchesPage } from "./pages/Benches";
+import { DevicePage } from "./pages/Device";
 import { DevicesPage } from "./pages/Devices";
 
 const icons = {
@@ -45,6 +46,7 @@ export function App() {
   if (!me) page = error ? <div class="notice err">{error}</div> : <p class="mut">Loading…</p>;
   else if (tab?.path === "/benches") page = <BenchesPage />;
   else if (tab?.path === "/activity") page = <ActivityPage query={query} />;
+  else if (path.startsWith("/devices/")) page = <DevicePage id={decodeURIComponent(path.slice("/devices/".length))} />;
   else if (tab) page = <DevicesPage />;
   else page = <div class="notice">Page not found. <a href="/app/devices">Devices</a></div>;
 
@@ -52,7 +54,7 @@ export function App() {
     <>
       <div class="preview-banner">New app (preview): phone first. <a href="/">Back to the classic dashboard</a></div>
       <header class="top">
-        <a class="brand" href="/app/devices">benchlink</a>
+        <a class="brand" href="/app/devices" aria-label="benchlink: all devices"><img src="/app/icon.svg" alt="" width="28" height="28" />benchlink</a>
         <nav aria-label="Main">{TABS.map((t) => <a href={"/app" + t.path} class={tab === t ? "cur" : ""}>{t.label}</a>)}</nav>
         <span class="grow" />
         {me && <span class="user mut">{me.login}</span>}

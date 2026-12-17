@@ -467,6 +467,26 @@ def app_check(admin: "Browser", csrf: str) -> None:
     check("app: a bench created through the API is listed", st == 200 and any(x["id"] == bid and x["name"] == "app bench" and x["panels"] == 0 for x in lst), b.decode()[:200])
     if bid:
         dash_post(admin, "/dashboard/benches/delete", csrf, bench_id=bid)
+    st, hdrs, b = Browser().request("GET", HUB + "/app/icon.svg")
+    st2, hdrs2, _ = Browser().request("GET", HUB + "/favicon.ico")
+    st3, _, man = Browser().request("GET", HUB + "/app/manifest.webmanifest")
+    check("app: the icon, the favicon and the web app manifest are public",
+          st == 200 and "svg" in hdrs.get("Content-Type", "") and st2 == 200 and "svg" in hdrs2.get("Content-Type", "") and st3 == 200 and json.loads(man)["start_url"] == "/app/devices", f"{st} {st2} {st3}")
+    det = json.loads(admin.request("GET", HUB + "/dashboard/api/device/mho934")[2])
+    check("app: the device API gives state, the effective manifest and recent requests",
+          det["device"]["id"] == "mho934" and any(a["name"] == "screenshot" for a in det["manifest"]["actions"]) and isinstance(det["audit"], list), str(det)[:200])
+    st, _, _ = admin.request("GET", HUB + "/dashboard/api/device/no-such-device")
+    check("app: the device API answers 404 for an unknown device", st == 404)
+    st, _, b = post("/dashboard/api/device/mho934/access", {"action": "screenshot", "access": "dashboard"})
+    acc = lambda: next(a for a in json.loads(admin.request("GET", HUB + "/dashboard/api/device/mho934")[2])["manifest"]["actions"] if a["name"] == "screenshot")  # noqa: E731
+    a1 = acc()
+    st2, _, b2 = post("/dashboard/api/device/mho934/access", {"action": "screenshot", "access": None})
+    a2 = acc()
+    check("app: the access API sets an action's level and back to the device's own",
+          st == 200 and a1.get("access") == "dashboard" and a1.get("access_default") == "normal" and st2 == 200 and a2.get("access", "normal") == "normal" and "access_default" not in a2, f"{b} {b2}")
+    st, _, b = post("/dashboard/api/device/mho934/access", {"action": "screenshot", "access": "normal"}, {"X-CSRF-Token": "wrong"})
+    st2, _, b2 = post("/dashboard/api/device/mho934/access", {"action": "emergency_stop", "access": "none"})
+    check("app: the access API needs the CSRF token and keeps emergency_stop allowed", st == 403 and st2 == 400, f"{st} {st2} {b2[:100]}")
     st, _, b = post("/dashboard/api/estop", {"device_id": "no-such-device"})
     check("app: the stop API refuses an unknown device", st == 404)
     st, _, b = post("/dashboard/api/estop", {"device_id": "mho934"}, {"X-CSRF-Token": "wrong"})
