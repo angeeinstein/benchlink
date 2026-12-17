@@ -1,0 +1,125 @@
+package io.github.angeeinstein.benchlink.app
+
+import io.github.angeeinstein.benchlink.R
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
+import android.content.Context
+import android.os.Build
+import io.github.angeeinstein.benchlink.core.Config
+import io.github.angeeinstein.benchlink.core.ConfigException
+import io.github.angeeinstein.benchlink.core.Drivers
+import io.github.angeeinstein.benchlink.core.DeviceLink
+import io.github.angeeinstein.benchlink.core.Log
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** State shared by the service, the screen and the ADB receiver (one process). */
+object AgentState {
+    @Volatile var links: List<DeviceLink> = emptyList()
+    @Volatile var running = false
+    @Volatile var problem: String? = null
+
+    private val lines = ArrayDeque<String>()
+    private val fmt = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
+
+    fun addLog(level: Log.Level, tag: String, msg: String) {
+        val line = "${fmt.format(Date())} ${level.name.first()} ${tag.removePrefix("benchlink.")}: $msg"
+        synchronized(lines) {
+            lines.addLast(line)
+            while (lines.size > 500) lines.removeFirst()
+        }
+    }
+
+    fun log(n: Int = 500): List<String> = synchronized(lines) { lines.toList().takeLast(n) }
+
+    fun summary(): String {
+        val l = links
+        return when {
+            !running -> problem ?: "stopped"
+            l.isEmpty() -> problem ?: "starting"
+            else -> l.joinToString("\n") { "${it.deviceId}: ${it.status}" }
+        }
+    }
+}
+
+/** The configuration (agent.toml in the app's private files) and whether the agent should run. */
+object Settings {
+    fun configFile(ctx: Context) = File(ctx.filesDir, "agent.toml")
+
+    fun hasConfig(ctx: Context) = configFile(ctx).isFile
+
+    fun load(ctx: Context): Config = Config.load(configFile(ctx), env = { null })
+
+    /** Checks the text, then replaces the file atomically. Throws ConfigException. */
+    fun save(ctx: Context, text: String): Config {
+        val cfg = Config.parse(text, ctx.filesDir, env = { null })
+        // the drivers too (known driver, host given, ...): a config the agent cannot run is refused
+        // here, and the working one stays
+        for (d in cfg.devices) {
+            try {
+                Drivers.create(d).manifest()
+            } catch (e: ConfigException) {
+                throw e
+            } catch (e: Exception) {
+                throw ConfigException("device '${d.id}': ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        val tmp = File(ctx.filesDir, "agent.toml.tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(configFile(ctx))) throw java.io.IOException("cannot replace ${configFile(ctx)}")
+        return cfg
+    }
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("benchlink", Context.MODE_PRIVATE)
+
+    /** Off after a stop in the app or over ADB: then neither boot nor the watchdog start it. */
+    fun enabled(ctx: Context) = prefs(ctx).getBoolean("enabled", true)
+
+    fun setEnabled(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("enabled", on).apply()
+}
+
+class BenchlinkApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        val previous = Log.sink
+        Log.sink = { level, tag, msg ->
+            val prio = when (level) {
+                Log.Level.DEBUG -> android.util.Log.DEBUG
+                Log.Level.INFO -> android.util.Log.INFO
+                Log.Level.WARNING -> android.util.Log.WARN
+                Log.Level.ERROR -> android.util.Log.ERROR
+            }
+            android.util.Log.println(prio, "benchlink", "$tag: $msg")
+            AgentState.addLog(level, tag, msg)
+        }
+        check(previous !== Log.sink)
+        if (Build.VERSION.SDK_INT >= 26) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW),
+            )
+        }
+        scheduleWatchdog(this)
+    }
+
+    companion object {
+        const val CHANNEL = "link"
+        private const val WATCHDOG_JOB = 1
+
+        fun scheduleWatchdog(ctx: Context) {
+            val js = ctx.getSystemService(JobScheduler::class.java)
+            if (js.allPendingJobs.any { it.id == WATCHDOG_JOB }) return
+            js.schedule(
+                JobInfo.Builder(WATCHDOG_JOB, ComponentName(ctx, WatchdogJob::class.java))
+                    .setPeriodic(15 * 60 * 1000L)
+                    .setPersisted(true)
+                    .build(),
+            )
+        }
+    }
+}

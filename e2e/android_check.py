@@ -1,0 +1,174 @@
+"""The Android app on an emulator against the local Worker (docs/ANDROID_AGENT.md, "Tests").
+
+Needs a running emulator (adb), `wrangler dev` on port 8787 as for e2e.py, and the APK:
+
+    agent/.venv/bin/python e2e/android_check.py android/app/build/outputs/apk/debug/app-debug.apk
+
+Installs and configures the app with the setup script (android/scripts), exactly as on an
+instrument, then checks: the device comes online, actions reach the simulated scope (which runs on
+this computer; the emulator reaches it at 10.0.2.2), stop and start over ADB, and the agent comes
+back by itself after a reboot of the emulator.
+"""
+import asyncio
+import http.server
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e2e  # noqa: E402
+
+APK = sys.argv[1] if len(sys.argv) > 1 else os.path.join(e2e.ROOT, "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk")
+SCRIPT = os.path.join(e2e.ROOT, "android", "scripts", "benchlink-android-setup.sh")
+DEVICE = "android-scope"
+SIM_PORT = 5599
+HOST_FROM_EMULATOR = "10.0.2.2"  # the computer running the emulator, as seen from inside it
+
+results: list[bool] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    results.append(ok)
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail and not ok else ""), flush=True)
+
+
+def adb(*args: str, timeout: float = 120) -> str:
+    return subprocess.run(["adb", *args], capture_output=True, text=True, timeout=timeout).stdout
+
+
+def script(*args: str, timeout: float = 300) -> subprocess.CompletedProcess:
+    return subprocess.run(["sh", SCRIPT, *args], capture_output=True, text=True, timeout=timeout)
+
+
+gh = http.server.ThreadingHTTPServer(("127.0.0.1", 8790), e2e.FakeGitHub)
+threading.Thread(target=gh.serve_forever, daemon=True).start()
+b = e2e.Browser()
+e2e.dashboard_login(b, "alice")
+csrf = e2e.csrf_of(b)
+api_h = {"Content-Type": "application/json", "X-CSRF-Token": csrf, "Origin": e2e.HUB}
+e2e.delete_device(b, csrf, DEVICE)
+key = e2e.add_device(b, csrf, DEVICE)
+
+sim = subprocess.Popen([e2e.AGENT_PY, "-m", "benchlink_agent.sim.fake_rigol", "--host", "0.0.0.0", "--port", str(SIM_PORT)],
+                       env=dict(os.environ, PYTHONPATH=os.path.join(e2e.ROOT, "agent")))
+
+# the stand-in for the scope's web control (remote screen), on this computer as well
+sys.path.insert(0, os.path.join(e2e.ROOT, "agent"))
+from benchlink_agent.sim.fake_webcontrol import FakeWebControl  # noqa: E402
+from websockets.asyncio.client import connect  # noqa: E402
+
+web_loop = asyncio.new_event_loop()
+threading.Thread(target=web_loop.run_forever, daemon=True).start()
+web = FakeWebControl()
+WEB_PORT = asyncio.run_coroutine_threadsafe(web.start("0.0.0.0", 0), web_loop).result(10)
+
+
+async def watch_screen() -> tuple[int, str, str]:
+    """Opens the remote screen like the dashboard: screen bytes received, and the stand-in's colour
+    before and after a tap."""
+    cookie = "; ".join(f"{k}={v}" for k, v in next(iter(b.cookies.values())).items())
+    url = e2e.HUB.replace("http", "ws") + f"/dashboard/api/device/{DEVICE}/screen?csrf={csrf}"
+    async with connect(url, additional_headers={"Cookie": cookie, "Origin": e2e.HUB}, proxy=None) as w:
+        n, before, t0 = 0, "", time.time()
+        while time.time() - t0 < 8:
+            try:
+                m = await asyncio.wait_for(w.recv(), 0.5)
+            except asyncio.TimeoutError:
+                continue
+            if isinstance(m, bytes):
+                n += len(m)
+                if not before and n > 2000:
+                    before = web.colour
+                    for ev in ("down", "up"):
+                        await w.send(json.dumps({"type": "input", "event": ev, "x": 500, "y": 300}))
+        return n, before, web.colour
+
+
+def online() -> bool:
+    st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/devices?id={DEVICE}")
+    return st == 200 and bool(json.loads(body)[0].get("online"))
+
+
+def wait_for(cond, seconds: float) -> bool:
+    end = time.time() + seconds
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(1)
+    return False
+
+
+def call(action: str, args: dict | None = None) -> dict:
+    st, _, body = b.request("POST", e2e.HUB + "/dashboard/api/call", json.dumps({"device_id": DEVICE, "action": action, "args": args or {}}), api_h)
+    return json.loads(body) if st == 200 else {"ok": False, "error": f"HTTP {st}: {body[:200]!r}"}
+
+
+try:
+    cfg = os.path.join(tempfile.mkdtemp(prefix="benchlink-android-"), "agent.toml")
+    hub_ws = e2e.HUB.replace("http://", "ws://").replace("localhost", HOST_FROM_EMULATOR).replace("127.0.0.1", HOST_FROM_EMULATOR)
+    with open(cfg, "w") as f:
+        f.write(f'[hub]\nurl = "{hub_ws}"\n\n[[device]]\nid = "{DEVICE}"\ndriver = "rigol_mho"\nkey = "{key}"\n'
+                f'host = "{HOST_FROM_EMULATOR}"\nport = {SIM_PORT}\n'
+                f'remote_screen = true\nremote_screen_url = "ws://{HOST_FROM_EMULATOR}:{WEB_PORT}"\n')
+
+    print("Android", adb("shell", "getprop", "ro.build.version.release").strip(), "API", adb("shell", "getprop", "ro.build.version.sdk").strip())
+    r = script("-a", APK, cfg)
+    print(r.stdout[-1500:], r.stderr[-1500:])
+    check("setup script installs the app and hands over the configuration", r.returncode == 0 and "ok: saved, 1 device(s): android-scope" in r.stdout, r.stdout[-300:] + r.stderr[-300:])
+    check("the device comes online in the dashboard", wait_for(online, 60))
+
+    res = call("identify")
+    check("identify reaches the scope through the app", res.get("ok") is True and "RIGOL" in json.dumps(res), json.dumps(res)[:300])
+    res = call("screenshot")
+    check("a screenshot (a large answer, sent in chunks) comes through the app",
+          res.get("ok") is True and any(c.get("type") == "image" for c in res.get("content", [])), json.dumps(res)[:300])
+    res = call("get_waveform", {"channel": "CHAN1"})
+    summary = next((c["data"].get("summary", {}) for c in res.get("content", []) if c.get("type") == "json"), {})
+    check("get_waveform: the 1 kHz square wave of the simulated scope", res.get("ok") is True and abs((summary.get("frequency_hz") or 0) - 1000) < 20, json.dumps(res)[:400])
+    res = call("emergency_stop")
+    check("emergency stop through the app", res.get("ok") is True and "SOURce1:OUTPut:STATe OFF" in json.dumps(res), json.dumps(res)[:300])
+
+    n, before, after = asyncio.run(watch_screen())
+    check("remote screen: the app relays the web control's screen", n > 2000, f"{n} bytes")
+    check("remote screen: a tap reaches the web control through the app", before != "" and after != before, f"{before} -> {after}")
+
+    status = script("status").stdout
+    check("status over ADB shows the connection", "running" in status and "connected" in status, status[:500])
+
+    empty = cfg + ".empty"
+    open(empty, "w").close()
+    bad = script("-a", APK, empty)  # an empty file is no configuration (the update restarts the app)
+    check("a broken configuration is refused; after the update the app runs on with the old one", bad.returncode != 0 and wait_for(online, 20), bad.stdout[-300:])
+
+    nodriver = cfg + ".nodriver"
+    with open(cfg) as f, open(nodriver, "w") as g:
+        g.write(f.read().replace('driver = "rigol_mho"', 'driver = "no_such_driver"'))
+    bad = script("-a", APK, nodriver)
+    check("a configuration the app cannot run (unknown driver) is refused too; the old one keeps running",
+          bad.returncode != 0 and "no_such_driver" in bad.stdout + bad.stderr and wait_for(online, 20), bad.stdout[-300:])
+
+    script("stop")
+    check("stop over ADB takes the device offline", wait_for(lambda: not online(), 30))
+    script("start")
+    check("start over ADB brings it back", wait_for(online, 60))
+
+    # after a reboot the agent starts by itself (boot receiver)
+    adb("reboot")
+    time.sleep(5)
+    adb("wait-for-device", timeout=300)
+    wait_for(lambda: adb("shell", "getprop", "sys.boot_completed").strip() == "1", 300)
+    # the hub may still show the old connection for a moment: wait for an answer from the new one
+    check("after a reboot the agent comes back by itself and works", wait_for(lambda: call("identify").get("ok") is True, 180),
+          json.dumps(call("identify"))[:300])
+finally:
+    sim.terminate()
+    print(adb("logcat", "-d", "-s", "benchlink:*")[-4000:])
+    e2e.delete_device(b, csrf, DEVICE)
+
+failed = results.count(False)
+print(f"\n{len(results) - failed}/{len(results)} Android checks passed")
+sys.exit(1 if failed or not results else 0)

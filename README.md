@@ -33,6 +33,7 @@ can-lab.
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | design direction: traits, access levels, telemetry, sequences, ESP32 power supply, dashboard |
 | [`docs/DEVICE_SDK.md`](docs/DEVICE_SDK.md) | building your own devices: the three ways to connect, ESP32 library (design), the device test tool (`benchlink-agent conform`) |
 | [`docs/ANDROID_AGENT.md`](docs/ANDROID_AGENT.md) | the agent as an Android app for instruments that run Android, installed over ADB (design) |
+| [`android/README.md`](android/README.md) | the Android app: install and configure over ADB, build, releases and signing |
 | [`docs/ESP32_FIRST_TEST.md`](docs/ESP32_FIRST_TEST.md) | first test of the ESP32 library on a real board: test tool, hub, safety checks |
 | [`firmware/`](firmware) | `Benchlink` library for your own ESP32 firmware (ESP-IDF and Arduino; PlatformIO, idf.py, Arduino IDE): connection, protocol, safety rules; examples; PC and QEMU tests |
 | [`protocol/cases/`](protocol/cases) | shared test cases for the hub's manifest and telemetry rules (Worker tests and the device test tool) |

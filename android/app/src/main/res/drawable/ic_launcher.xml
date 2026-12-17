@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The benchlink logo (worker/app/public/icon.svg): a scope screen with a trace, linked to the hub. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="64" android:viewportHeight="64">
+    <path android:fillColor="#1D1D1B" android:pathData="M14,0h36a14,14 0,0 1,14 14v36a14,14 0,0 1,-14 14h-36a14,14 0,0 1,-14 -14v-36a14,14 0,0 1,14 -14z" />
+    <path android:fillColor="#0E2A1A" android:strokeColor="#3A3A36" android:strokeWidth="2"
+        android:pathData="M13,12h38a5,5 0,0 1,5 5v22a5,5 0,0 1,-5 5h-38a5,5 0,0 1,-5 -5v-22a5,5 0,0 1,5 -5z" />
+    <path android:fillColor="#00000000" android:strokeColor="#4CC276" android:strokeWidth="3"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M12,34h7l4,-14l6,22l5,-16l4,8h14" />
+    <path android:fillColor="#00000000" android:strokeColor="#6EA8FF" android:strokeWidth="3"
+        android:pathData="M18,53a4,4 0,1 0,8 0a4,4 0,1 0,-8 0zM38,53a4,4 0,1 0,8 0a4,4 0,1 0,-8 0z" />
+    <path android:strokeColor="#6EA8FF" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M26,53h12" />
+</vector>

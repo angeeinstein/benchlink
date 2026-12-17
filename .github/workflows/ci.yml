@@ -233,6 +233,152 @@ jobs:
         if: failure()
         run: tail -n 80 wrangler-*.log
 
+  android:
+    name: Android app (Kotlin core, device test tool, lint, APK)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r ../agent/requirements.txt
+      - name: Core tests, lint, debug and release APK
+        run: ./gradlew --no-daemon :core:test :core:installDist :app:lintDebug :app:assembleDebug :app:assembleRelease
+      - name: The core (the app's code, on the JVM) against the device test tool and the simulated scope
+        run: |
+          export PYTHONPATH=$PWD/../agent
+          python -m benchlink_agent.sim.fake_rigol --port 5591 --fragment &
+          python -m benchlink_agent conform --host 127.0.0.1 --port 8799 --quick --wait 120 --max-frame-bytes 65536 > conform.log 2>&1 &
+          CONFORM=$!
+          printf '[hub]\nurl = "ws://127.0.0.1:8799"\n[[device]]\nid = "scope-kt"\ndriver = "scpi_raw"\nkey = "k"\nhost = "127.0.0.1"\nport = 5591\n[device.options]\nemergency_stop_commands = [":STOP"]\n' > conform.toml
+          core/build/install/core/bin/core -c conform.toml > core.log 2>&1 &
+          status=0; wait $CONFORM || status=$?
+          cat conform.log
+          kill %1 %3 2>/dev/null || true
+          if [ $status -ne 0 ]; then tail -50 core.log; fi
+          exit $status
+      - name: Setup scripts (sh and PowerShell) parse and pass shellcheck
+        run: |
+          sh -n scripts/benchlink-android-setup.sh
+          shellcheck scripts/benchlink-android-setup.sh
+          pwsh -NoProfile -Command '$e = $null; [System.Management.Automation.Language.Parser]::ParseFile("scripts/benchlink-android-setup.ps1", [ref]$null, [ref]$e) | Out-Null; if ($e) { $e; exit 1 }'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchlink-agent-debug.apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+  android-emulator:
+    name: Android app on an emulator (Android 7.1, as the MHO900; local Worker, simulated scope)
+    needs: android
+    runs-on: ubuntu-latest
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      CI: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: benchlink-agent-debug.apk
+      - name: Install
+        run: |
+          (cd worker && npm ci)
+          python -m venv agent/.venv
+          agent/.venv/bin/pip install -r agent/requirements.txt
+          cp e2e/dev.vars.e2e worker/.dev.vars
+          (cd worker && npx wrangler d1 migrations apply benchlink --local)
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Start wrangler dev
+        run: |
+          cd worker
+          npx wrangler dev --ip 127.0.0.1 --port 8787 --var GITHUB_OAUTH_BASE:http://127.0.0.1:8790 --var GITHUB_API_BASE:http://127.0.0.1:8790/api > ../wrangler-android.log 2>&1 &
+          for i in $(seq 60); do curl -sf http://127.0.0.1:8787/healthz && break; sleep 1; done
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 25
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: agent/.venv/bin/python e2e/android_check.py app-debug.apk
+      - name: wrangler logs
+        if: failure()
+        run: tail -n 80 wrangler-android.log
+
+  publish-android:
+    # One fixed download link for the newest app, next to its setup scripts:
+    # https://github.com/<owner>/<repo>/releases/download/android-latest/benchlink-agent.apk
+    # Signed with the key in the repository secrets ANDROID_KEYSTORE_BASE64 and
+    # ANDROID_KEYSTORE_PASSWORD (docs/ANDROID_AGENT.md, "Signing and releases"); without them
+    # nothing is published.
+    name: Publish the Android app (release android-latest)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [android, android-emulator]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      BENCHLINK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Signing key present?
+        id: key
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$BENCHLINK_KEYSTORE_PASSWORD" ]; then echo "ok=1" >> "$GITHUB_OUTPUT"
+          else echo "::notice::No Android signing key in the repository secrets: the app is not published (see docs/ANDROID_AGENT.md)."; fi
+      - uses: actions/setup-java@v4
+        if: steps.key.outputs.ok
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.key.outputs.ok
+      - name: Build and sign
+        if: steps.key.outputs.ok
+        working-directory: android
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/benchlink.jks"
+          export BENCHLINK_KEYSTORE="$RUNNER_TEMP/benchlink.jks"
+          export BENCHLINK_VERSION_CODE=$GITHUB_RUN_NUMBER
+          export BENCHLINK_VERSION_NAME="0.1.$GITHUB_RUN_NUMBER"
+          ./gradlew --no-daemon :app:assembleRelease
+          rm -f "$BENCHLINK_KEYSTORE"
+          cp app/build/outputs/apk/release/app-release.apk benchlink-agent.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs benchlink-agent.apk | head -3
+      - name: Update the android-latest release
+        if: steps.key.outputs.ok
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="benchlink app for Android instruments (e.g. the Rigol MHO900). Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d), version 0.1.$GITHUB_RUN_NUMBER.
+          Install and configure it over ADB with the setup script for your computer (Linux/macOS: .sh, Windows: .ps1). See android/README.md."
+          if gh release view android-latest > /dev/null 2>&1; then
+            gh release edit android-latest --notes "$notes"
+          else
+            gh release create android-latest --title "benchlink Android app (latest)" --notes "$notes" --target "$GITHUB_SHA"
+          fi
+          gh release upload android-latest android/benchlink-agent.apk android/scripts/benchlink-android-setup.sh android/scripts/benchlink-android-setup.ps1 --clobber
+
   publish-agent:
     # One fixed download link for the newest single-file agent:
     # https://github.com/<owner>/<repo>/releases/download/agent-latest/benchlink-agent.pyzw
