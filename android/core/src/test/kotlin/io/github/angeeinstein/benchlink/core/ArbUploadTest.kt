@@ -42,6 +42,13 @@ class ArbUploadTest {
         assertTrue(driver(true).manifest().toString().contains("upload_arb"))
     }
 
+    @Test fun onlyForTheInstrumentItRunsOn() {
+        val e = assertFailsWith<ConfigException> {
+            Drivers.create(DeviceConfig("scope", "k", "rigol_mho", buildJsonObject { put("host", "192.0.2.10"); put("arb_upload", true) }))
+        }
+        assertTrue("127.0.0.1" in e.message!!, e.message)
+    }
+
     @Test fun writesANewFileAndNeverOverwrites() = runBlocking {
         val d = driver(true)
         val out = d.handle("upload_arb", args("""{"name":"heart-1","values":[0,0.5,1,-1.25,3]}"""))[0]["data"] as JsonObject

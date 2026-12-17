@@ -116,8 +116,15 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
                 put("additionalProperties", false)
             },
         )) { a -> getWaveform(a) }
-        // ARB upload: off unless switched on in the device's config (arb_upload = true)
+        // ARB upload: off unless switched on in the device's config (arb_upload = true). This driver
+        // writes the file itself, so only for the instrument it runs on (the app on the scope).
         if (config.raw.bool("arb_upload") == true) {
+            if (host !in LOCAL_HOSTS) {
+                throw ConfigException(
+                    "device '$deviceId': arb_upload writes the file on this machine, so the instrument must be this one " +
+                        "(host = \"127.0.0.1\", the app on the scope); for a scope elsewhere use the PC agent (adb_serial)",
+                )
+            }
             action(ActionSpec(
                 "upload_arb",
                 "Write an arbitrary waveform for the built-in generator as a new file on the scope: values is " +
@@ -478,6 +485,7 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         // ARB upload: a plain list of numbers, written as a new file into the instrument's user folder,
         // which :SOURce<n>:LOAD:ARBitrary reads as C:/.
         const val ARB_DIR = "/data/UserData"
+        private val LOCAL_HOSTS = setOf("127.0.0.1", "localhost", "::1")
         @Volatile var arbDir = ARB_DIR // tests only
         private val ARB_NAME_RE = Regex("^[a-z0-9][a-z0-9_-]{0,39}$")
         const val ARB_MAX_POINTS = 16384 // verified on the MHO934

@@ -22,7 +22,8 @@ interface. Off unless switched on.
 The action `upload_arb` then writes a list of numbers as a new file `benchlink_<name>.txt` into the
 scope's `/data/UserData` (never overwriting); load it with the `scpi` tool (`load_with` in the
 result). Whether Android lets the app write there is checked on the first instrument; if not, the
-action says so and the PC agent can upload instead (it pushes the file with adb).
+action says so and the PC agent can upload instead (it pushes the file with adb). The app writes
+only for the scope it runs on: with `arb_upload` the device's `host` must be `127.0.0.1`.
 
 ## Install and configure
 
