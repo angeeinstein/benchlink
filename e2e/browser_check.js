@@ -202,15 +202,16 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.click("text=New bench");
     await page.waitForURL(/\/benches\/[A-Za-z0-9_-]+\?edit=1$/);
     const benchUrl = page.url().replace("?edit=1", "");
-    check("browser: a new bench opens empty in edit mode", (await page.locator(".bench.editing .bench-empty").count()) === 1 && (await page.isVisible("#addBtn")));
-    await page.click("#addBtn");
-    await page.locator(`#picker [data-add="${psu}|power_output|power_output"]`).click();
-    await page.click("#addBtn");
-    await page.locator(`#picker [data-add="${psu}|readouts|readouts"]`).click();
-    await page.click("#addBtn");
-    await page.locator(`#picker [data-add="${psu}|action|get_limits"]`).click();
+    check("browser: a new bench opens empty in edit mode, with the library open", (await page.locator(".bench.editing .bench-empty").count()) === 1 && (await page.isVisible("#library")));
+    const lib = (k) => page.locator(`#library [data-add="${k}"]`);
+    check("browser: the library shows every element with a preview, slider and knob separately",
+      (await lib(`${psu}|power_setpoint|out1:voltage_v|slider`).locator(".pv").count()) === 1 && (await lib(`${psu}|power_setpoint|out1:voltage_v|knob`).count()) === 1 &&
+      (await lib(`${psu}|power_switch|out1`).count()) === 1 && (await lib(`${psu}|value|out1.v`).count()) === 1);
+    await lib(`${psu}|power_output|power_output`).click();
+    await lib(`${psu}|readouts|readouts`).click();
+    await lib(`${psu}|action|get_limits`).click();
     const saved = async () => until(async () => (await page.textContent("#saveState")) === "saved");
-    check("browser: panels added from the picker are saved", (await page.locator(".tile").count()) === 3 && await saved());
+    check("browser: elements clicked in the library are added and saved", (await page.locator(".tile").count()) === 3 && await saved());
     // drag the readouts tile to the right of the power panel
     const ro = page.locator('.tile[data-panel-type="readouts"]');
     const head = ro.locator(".tile-head");
@@ -229,6 +230,33 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await saved();
     tl = await layoutNow();
     check("browser: the size buttons change a tile's width", tl.find((t) => t.type === "readouts").w === rt.w + 1, JSON.stringify(tl));
+    // drag a knob from the library onto the right half of the bench
+    const gb2 = await page.locator("#bench").boundingBox();
+    await lib(`${psu}|power_setpoint|out1:current_a|knob`).dragTo(page.locator("#bench"), { targetPosition: { x: gb2.width * 0.8, y: 30 } });
+    await saved();
+    tl = await layoutNow();
+    const kn = tl.find((t) => t.type === "power_setpoint");
+    check("browser: a library element dragged onto the bench lands where it was dropped, as a knob", kn && kn.x >= 8 && kn.opts && kn.opts.style === "knob", JSON.stringify(kn));
+    check("browser: a bench knob has no slider/knob switch", !(await page.locator('.tile[data-panel-type="power_setpoint"] .sp-style').isVisible()));
+    // a frame around a value element: moving the frame moves the element
+    await page.evaluate(() => { window.prompt = () => "Supply"; }); // the frame's label
+    await page.click("#frameBtn");
+    await lib(`${psu}|value|out1.v`).click();
+    await saved();
+    const layoutAll = async () => page.evaluate(async (u) => { const h = await (await fetch(u)).text(); return JSON.parse(h.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1]).layout; }, benchUrl);
+    let la = await layoutAll();
+    const f0 = la.frames[0], v0 = la.tiles.find((t) => t.type === "value");
+    const fl = page.locator(".frame .fl");
+    const fb = await fl.boundingBox();
+    await page.mouse.move(fb.x + 10, fb.y + fb.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(fb.x + 10, fb.y + fb.height / 2 + 36 * 3, { steps: 6 });
+    await page.mouse.up();
+    await saved();
+    la = await layoutAll();
+    const f1 = la.frames[0], v1 = la.tiles.find((t) => t.type === "value");
+    check("browser: a frame is saved with its label and takes the elements inside it along when moved",
+      f0 && f0.label === "Supply" && v0 && f1.y === f0.y + 3 && v1.y - v0.y === f1.y - f0.y, JSON.stringify({ f0, f1, v0, v1 }));
     await page.fill("#benchName", "browser bench 2");
     await saved();
     await page.click("#editBtn"); // done
@@ -251,7 +279,13 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.unroute("**/dashboard/api/call");
     check("browser: a single-action panel runs its action and shows the result", await until(async () => (await page.locator('.tile[data-panel-type="action"] .actres').textContent()).includes("v_max")));
     check("browser: the live values panel shows the supply's channels", await until(async () => (await page.locator('.tile [data-panel="readouts"]').textContent()).includes("Voltage")));
-    check("browser: the bench keeps its name and three panels after a reload", (await page.textContent("#benchTitle")) === "browser bench 2" && (await page.locator(".tile").count()) === 3);
+    check("browser: the bench keeps its name, five elements and the frame after a reload", (await page.textContent("#benchTitle")) === "browser bench 2" && (await page.locator(".tile").count()) === 5 && (await page.locator(".frame").count()) === 1);
+    // the knob element sets the current limit (keyboard on the knob: arrow up = one step, after a short pause)
+    const knob = page.locator('.tile[data-panel-type="power_setpoint"] .knob svg');
+    const before = (await status()).i_set;
+    await knob.focus(); await knob.press("ArrowUp"); await knob.press("ArrowUp");
+    // two steps of the device's declared step for current_a (0.001 A for the simulated supply)
+    check("browser: the knob element changes the supply's current limit by two steps", await until(async () => Math.abs((await status()).i_set - (before + 0.002)) < 1e-9), before + " -> " + (await status()).i_set);
     // narrow screen: panels stack, and edit mode can still be left
     await page.setViewportSize({ width: 760, height: 900 });
     await page.click("#editBtn");

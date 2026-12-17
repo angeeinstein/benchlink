@@ -8,7 +8,7 @@ const tile = (over: Record<string, unknown> = {}) => ({ id: "t1", device: "psu1"
 describe("validateLayout", () => {
   it("accepts a normal layout and drops unknown fields", () => {
     const v = validateLayout({ tiles: [tile({ extra: 1 }), tile({ id: "t2", device: "cam", type: "picture", key: "capture:front", x: 5, w: 8 })], other: true });
-    expect(v).toEqual({ tiles: [tile(), tile({ id: "t2", device: "cam", type: "picture", key: "capture:front", x: 5, w: 8 })] });
+    expect(v).toEqual({ tiles: [tile(), tile({ id: "t2", device: "cam", type: "picture", key: "capture:front", x: 5, w: 8 })], frames: [] });
   });
 
   it("refuses what does not fit or is not a tile", () => {
@@ -33,12 +33,29 @@ describe("validateLayout", () => {
 
   it("accepts every tile stacked at full height (whatever the page's layout rules produce)", () => {
     const tiles = Array.from({ length: 64 }, (_, i) => tile({ id: "t" + i, x: 1, w: 12, y: 1 + i * 80, h: 80 }));
-    expect(validateLayout({ tiles })).toEqual({ tiles });
+    expect(validateLayout({ tiles })).toEqual({ tiles, frames: [] });
+  });
+
+  it("keeps simple per-tile options and refuses anything else", () => {
+    expect(validateLayout({ tiles: [tile({ opts: { style: "knob", n: 2, b: true } })] })).toEqual({ tiles: [tile({ opts: { style: "knob", n: 2, b: true } })], frames: [] });
+    expect(validateLayout({ tiles: [tile({ opts: {} })] })).toEqual({ tiles: [tile()], frames: [] });
+    for (const opts of [[], { style: { x: 1 } }, { Bad: 1 }, { s: "x".repeat(41) }, { s: "a\nb" }, Object.fromEntries(Array.from({ length: 9 }, (_, i) => ["k" + i, 1]))])
+      expect(validateLayout({ tiles: [tile({ opts })] })).toMatch(/tile 0: /);
+  });
+
+  it("frames: labelled rectangles within the grid", () => {
+    const f = { id: "f1", label: "Power supply", x: 1, y: 1, w: 6, h: 10 };
+    expect(validateLayout({ tiles: [], frames: [f] })).toEqual({ tiles: [], frames: [f] });
+    expect(validateLayout({ tiles: [] })).toEqual({ tiles: [], frames: [] });
+    expect(validateLayout({ tiles: [], frames: [{ ...f, x: 8 }] })).toContain("12 columns");
+    expect(validateLayout({ tiles: [], frames: [f, f] })).toContain("duplicate");
+    expect(validateLayout({ tiles: [], frames: [{ ...f, label: "x".repeat(61) }] })).toContain("label");
+    expect(validateLayout({ tiles: [], frames: {} })).toContain("list");
   });
 
   it("parseLayout falls back to an empty bench for broken stored JSON", () => {
-    expect(parseLayout("not json")).toEqual({ tiles: [] });
-    expect(parseLayout(JSON.stringify({ tiles: [tile({ w: 99 })] }))).toEqual({ tiles: [] });
+    expect(parseLayout("not json")).toEqual({ tiles: [], frames: [] });
+    expect(parseLayout(JSON.stringify({ tiles: [tile({ w: 99 })] }))).toEqual({ tiles: [], frames: [] });
   });
 
   it("cleanName trims, keeps one line and refuses empty names", () => {
@@ -62,6 +79,18 @@ describe("panels on the bench and on the device page", () => {
     expect(BLP.panelsFor(scope, "bench").map((p) => p.type + ":" + p.key)).toEqual(["picture:screenshot", "action:run"]);
     expect(BLP.panelsFor(scope, "device")).toEqual([]);
     expect(BLP.panelsFor({ ...scope, telemetry: [{ name: "x" }] }, "bench").map((p) => p.type)).toContain("readouts");
+  });
+
+  it("a power supply offers the whole panel and its parts: switch, each setpoint as slider and as knob, each value", () => {
+    const psu = {
+      traits: ["power_output/1"],
+      telemetry: [{ name: "out1.v", unit: "V" }, { name: "out1.on" }],
+      actions: [{ name: "get_status" }, { name: "set_output", mutating: true, input_schema: { properties: { voltage_v: {}, current_a: {} } } }],
+    };
+    const got = BLP.panelsFor(psu, "bench").map((p) => p.type + ":" + p.key + ((p as { opts?: { style?: string } }).opts?.style ? ":" + (p as { opts?: { style?: string } }).opts?.style : ""));
+    expect(got).toEqual(expect.arrayContaining(["power_output:power_output", "power_switch:out1", "power_setpoint:out1:voltage_v:slider", "power_setpoint:out1:voltage_v:knob",
+      "power_setpoint:out1:current_a:slider", "power_setpoint:out1:current_a:knob", "value:out1.v", "value:out1.on", "readouts:readouts"]));
+    expect(BLP.panelsFor(psu, "device").map((p) => p.type)).toEqual(["power_output"]);
   });
 
   it("a camera with several cameras offers one picture panel each; capture is not a single action", () => {

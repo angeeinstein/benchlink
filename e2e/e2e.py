@@ -417,12 +417,14 @@ def bench_check(admin: "Browser", csrf: str) -> None:
     api = lambda body, h=None: admin.request("POST", f"{HUB}/dashboard/api/benches/{bid}", json.dumps(body),  # noqa: E731
                                              dict({"Content-Type": "application/json", "Origin": HUB, "X-CSRF-Token": csrf}, **(h or {})))
     tiles = [{"id": "a1", "device": "mho934", "type": "picture", "key": "screenshot", "x": 1, "y": 1, "w": 6, "h": 12},
-             {"id": "a2", "device": "mho934", "type": "action", "key": "run", "x": 7, "y": 1, "w": 3, "h": 4}]
-    st, _, b = api({"layout": {"tiles": tiles}})
+             {"id": "a2", "device": "mho934", "type": "action", "key": "run", "x": 7, "y": 1, "w": 3, "h": 4, "opts": {"style": "knob"}}]
+    frames = [{"id": "f1", "label": "Scope", "x": 1, "y": 1, "w": 9, "h": 12}]
+    st, _, b = api({"layout": {"tiles": tiles, "frames": frames}})
     check("bench: a layout is saved", st == 200 and json.loads(b)["ok"], b.decode()[:200])
     page = admin.follow("GET", f"{HUB}/benches/{bid}")[2].decode()
     data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
-    check("bench: the saved layout comes back", data["layout"]["tiles"] == tiles and data["edit"] is False, json.dumps(data["layout"])[:200])
+    check("bench: the saved layout comes back, with tile options and frames",
+          data["layout"]["tiles"] == tiles and data["layout"]["frames"] == frames and data["edit"] is False, json.dumps(data["layout"])[:200])
     st, _, b = api({"layout": {"tiles": [dict(tiles[0], x=10)]}})
     check("bench: a tile outside the 12 columns is refused", st == 400 and "12 columns" in json.loads(b)["error"], b.decode()[:200])
     st, _, b = api({"layout": {"tiles": tiles}}, {"X-CSRF-Token": "wrong"})
