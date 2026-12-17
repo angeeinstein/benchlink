@@ -116,3 +116,14 @@ describe("power supply outputs in the library", () => {
     expect(sw(multi({ type: "string" }))).toEqual([]);
   });
 });
+
+describe("setpoint element keys", () => {
+  const BLP = new Function(`${PANELS_JS}; return BLP;`)() as { panelsFor(dev: unknown, where?: string): { type: string; key: string }[] };
+  it("output ids with a colon keep it: the argument is after the last colon", () => {
+    const dev = { traits: ["power_output/1"], telemetry: [], actions: [{ name: "get_status" }, { name: "set_output", input_schema: { properties: { id: { enum: ["rack:ch1"] }, voltage_v: {} } } }] };
+    const keys = BLP.panelsFor(dev, "bench").filter((p) => p.type === "power_setpoint").map((p) => p.key);
+    expect(keys).toEqual(["rack:ch1:voltage_v", "rack:ch1:voltage_v"]);
+    const k = keys[0], cut = k.lastIndexOf(":");
+    expect([k.slice(0, cut), k.slice(cut + 1)]).toEqual(["rack:ch1", "voltage_v"]);
+  });
+});

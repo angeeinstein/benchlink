@@ -414,7 +414,13 @@ const BLP = (() => {
         try { s.fn(m); } catch (err) { console.error(err); }
       }
     }
-    m.subscribe = (fn, owner) => { subs.add({ fn, owner }); fn(m); };
+    // A control that appears (rendered, or added to a bench again later) reads the supply's state
+    // afresh; controls appearing together share one request.
+    let lastRefresh = 0, refreshTimer = null;
+    m.subscribe = (fn, owner) => {
+      subs.add({ fn, owner }); fn(m);
+      if (owner) { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { if (Date.now() - lastRefresh > 1000) m.refresh(); }, 50); }
+    };
     // the ids changed (e.g. the first status of a supply with several outputs and no telemetry)
     m.onIds = (fn) => { let last = m.ids().join(","); subs.add({ fn: () => { const now = m.ids().join(","); if (now !== last) { last = now; fn(); } } }); };
     m.lock = () => {
@@ -456,6 +462,7 @@ const BLP = (() => {
     }
     m.refresh = async () => {
       if (!dev.online) return;
+      lastRefresh = Date.now();
       const res = await call(dev, "get_status", {}, { history: false });
       if (res.ok) { applyStatus(jsonOf(res)); holdUntil = Date.now() + 7000; m.error = ""; } else m.error = res.error;
       if (m.limits.v_max == null && A.get_limits && (A.get_limits.access || "normal") !== "none") {
@@ -617,7 +624,9 @@ const BLP = (() => {
     },
     preview: (dev, p) => (p.opts && p.opts.style === "knob" ? pv.knob() : pv.slider()),
     render(dev, p, ctx) {
-      const m = powerModel(dev), [id, key] = p.key.split(":");
+      // the key is <output id>:<argument>; output ids may contain ":" themselves
+      const cut = p.key.lastIndexOf(":"), id = p.key.slice(0, cut), key = p.key.slice(cut + 1);
+      const m = powerModel(dev);
       if (!SETPOINTS.some((x) => x[0] === key)) return el("div", { class: "panel" }, "unknown setpoint " + p.key);
       // a bench element is either a slider or a knob (two entries in the library), no switch between them
       const q = setpointFor(m, id, key, { style: (p.opts && p.opts.style) || "slider", fixedStyle: true, log: ctx.log });
