@@ -131,13 +131,17 @@ function Picture({ id, spec, online, lastImage, onAccess, onKept }: { id: string
   const busy = useRef(false);
   const access = accessOf(spec);
   const off = access === "none";
+  // the auto refresh loop reads the current camera and mode (they can change while it runs)
+  const now = useRef({ access, cam });
+  now.current = { access, cam };
   async function shoot(keep: boolean) {
     if (busy.current) return null;
     busy.current = true;
     if (keep) setState("loading…");
     try {
       // a person pressed the button or started the refresh: that is the explicit request
-      const res = await api.call(id, spec.name, cam ? { camera: cam } : {}, { history: keep, confirmed: access === "explicit" });
+      const { access: a, cam: c } = now.current;
+      const res = await api.call(id, spec.name, c ? { camera: c } : {}, { history: keep, confirmed: a === "explicit" });
       const img = (res.content ?? []).find((c) => c.type === "image");
       if (img) { setSrc(`data:${img.mime_type};base64,${img.data}`); setState(new Date().toLocaleTimeString() + " · " + (res.duration_ms ?? 0) + " ms"); if (keep) onKept(); }
       else setState("Error: " + (res.error ?? "no image"));
@@ -152,7 +156,7 @@ function Picture({ id, spec, online, lastImage, onAccess, onKept }: { id: string
       while (!stop) {
         const t0 = Date.now();
         let wait = 1000;
-        if (document.visibilityState === "visible") {
+        if (document.visibilityState === "visible" && now.current.access !== "none") {
           const res = await shoot(false);
           if (res?.auth) { setAuto("0"); break; }
           const period = auto === "live" ? 0 : Number(auto) * 1000;
@@ -284,7 +288,12 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
   const props = Object.entries(a.input_schema?.properties ?? {});
   const req = new Set(a.input_schema?.required ?? []);
   const fields: Field[] = props.map(([name, spec]) => ({ name, spec, required: req.has(name) }));
-  const [vals, setVals] = useState<Record<string, string | boolean | undefined>>(() => Object.fromEntries(fields.map((f) => [f.name, f.spec.default === undefined ? undefined : Array.isArray(f.spec.enum) ? JSON.stringify(f.spec.default) : (f.spec.default as string)])));
+  // start values: the schema's default; a required choice without one starts at the option it shows
+  const [vals, setVals] = useState<Record<string, string | boolean | undefined>>(() => Object.fromEntries(fields.map((f) => {
+    const e = f.spec.enum;
+    if (Array.isArray(e)) return [f.name, f.spec.default !== undefined ? JSON.stringify(f.spec.default) : f.required && e.length ? JSON.stringify(e[0]) : undefined];
+    return [f.name, f.spec.default === undefined ? undefined : (f.spec.default as string)];
+  })));
   const [busy, setBusy] = useState(false);
   const [inline, setInline] = useState<CallResult | null>(null);
   const access = accessOf(a);
