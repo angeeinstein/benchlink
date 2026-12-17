@@ -297,8 +297,11 @@ Ideas, roughly in order:
    - done: the device page (picture with camera modes, controls from the shared panel library,
      live values and charts, actions, SCPI console, measurement history, recent requests); the
      benchlink icon (favicon, home-screen icon, web app manifest), the logo leads home;
-   - next: the bench (view and editor) in the app; then device management (keys, access table,
-     delete, adding devices) and the login page; then `/` opens the app and the classic pages go.
+   - done: the bench in the app (view and editor: library with previews as a sheet on phones and a
+     side panel on wide screens, tap or drag to add, move and resize, frames that carry their
+     elements, STOP bench, reading order on phones);
+   - next: device management (keys, access table, delete, adding devices) and the login page;
+     then `/` opens the app and the classic pages go.
 
 The dashboard has grown to the point where a client-side app is worth it: see item 8.
 

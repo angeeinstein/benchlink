@@ -466,7 +466,14 @@ def app_check(admin: "Browser", csrf: str) -> None:
     lst = json.loads(admin.request("GET", HUB + "/dashboard/api/benches")[2])
     check("app: a bench created through the API is listed", st == 200 and any(x["id"] == bid and x["name"] == "app bench" and x["panels"] == 0 for x in lst), b.decode()[:200])
     if bid:
-        dash_post(admin, "/dashboard/benches/delete", csrf, bench_id=bid)
+        det = json.loads(admin.request("GET", f"{HUB}/dashboard/api/benches/{bid}")[2])
+        check("app: the bench API gives the bench, its layout, the limits and every device's panel data",
+              det["bench"]["name"] == "app bench" and det["layout"] == {"tiles": [], "frames": []} and det["limits"]["columns"] == 12
+              and any(d["id"] == "mho934" and any(a["name"] == "screenshot" for a in d["actions"]) for d in det["devices"]) and "layout" not in det["bench"], str(det)[:200])
+        st, _, b = post(f"/dashboard/api/benches/{bid}/delete", {}, {"X-CSRF-Token": "wrong"})
+        st2, _, b2 = post(f"/dashboard/api/benches/{bid}/delete", {})
+        st3, _, _ = admin.request("GET", f"{HUB}/dashboard/api/benches/{bid}")
+        check("app: deleting a bench needs the CSRF token; then it is gone", st == 403 and st2 == 200 and st3 == 404, f"{st} {st2} {st3}")
     st, hdrs, b = Browser().request("GET", HUB + "/app/icon.svg")
     st2, hdrs2, _ = Browser().request("GET", HUB + "/favicon.ico")
     st3, _, man = Browser().request("GET", HUB + "/app/manifest.webmanifest")

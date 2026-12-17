@@ -473,6 +473,30 @@ app.get("/dashboard/api/benches", async (c) => {
   );
 });
 
+/** One bench for the app: name, layout, the limits, and every device with what its panels need. */
+app.get("/dashboard/api/benches/:id", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
+  const id = c.req.param("id");
+  const bench = benches.BENCH_ID_RE.test(id) ? await benches.getBench(c.env.DB, id).catch(() => null) : null;
+  if (!bench) return noStoreJson({ error: "unknown bench" }, 404);
+  const { layout: raw, ...meta } = bench;
+  return noStoreJson({
+    bench: meta,
+    layout: benches.parseLayout(raw),
+    devices: await listPanelDevices(c.env),
+    limits: { columns: benches.GRID_COLUMNS, max_tiles: benches.MAX_TILES, max_tile_rows: benches.MAX_TILE_ROWS, max_rows: benches.MAX_ROWS, max_frames: benches.MAX_FRAMES },
+  });
+});
+
+app.post("/dashboard/api/benches/:id/delete", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const id = c.req.param("id");
+  if (!benches.BENCH_ID_RE.test(id) || !(await benches.getBench(c.env.DB, id))) return noStoreJson({ ok: false, error: "unknown bench" }, 404);
+  await benches.deleteBench(c.env.DB, id);
+  return noStoreJson({ ok: true });
+});
+
 app.post("/dashboard/api/benches", async (c) => {
   const s = await jsonPost(c);
   if (s instanceof Response) return s;
