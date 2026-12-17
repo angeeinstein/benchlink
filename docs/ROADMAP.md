@@ -220,6 +220,22 @@ agent (instruments on the LAN, SCPI or other protocols) or its own firmware spea
 They pick the traits that fit (`telemetry/1` covers most loggers and meters) and add free actions
 for everything else. `can-lab` (CAN tool on the Franke FM850) can move here the same way.
 
+## 7a. Cameras (`camera/1`)
+
+So Claude can look at things while it works, e.g. what a screen shows after each change while it
+debugs. A camera is a device whose `capture` returns a picture (`docs/traits/README.md`).
+
+- Done: the convention, the picture mode (only on request / free / off, set per camera in the
+  dashboard; generally: the owner sets the access level of any action within the device's
+  `access_min`), the camera view on the device page, and the `camera` driver of the Python agent
+  (webcams on Windows, Linux and macOS via ffmpeg, Raspberry Pi cameras, any command, simulated).
+- Next: a camera module in the Android app, so an old phone becomes a camera (as many Android
+  versions as reasonable; newer ones need a foreground service for the camera), and a camera module
+  in the ESP32 library (ESP32-CAM, ESP32-S3 camera boards; the library already sends large
+  pictures in chunks without copying).
+- Maybe: a light (phone flash, LED), zoom and focus where a camera has them (`set_light` is in
+  the convention already).
+
 ## 8. Dashboard
 
 Ideas, roughly in order:

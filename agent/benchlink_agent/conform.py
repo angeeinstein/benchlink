@@ -401,6 +401,7 @@ class Conformance:
         self._accepting = True
         self._tested_id: str | None = None
         self._open: list[Arrival] = []
+        self._answers: dict[str, Pending] = {}  # first answer of each read-only action
 
     # -- server side --------------------------------------------------------------------------
     async def _handler(self, ws) -> None:
@@ -687,6 +688,7 @@ class Conformance:
         await self._estop_check(s, manifest, durations)
         await self._ping_check(s)
         await self._telemetry_checks(s, manifest)
+        self._trait_checks(manifest)
         self._message_checks(s)
 
     def _report(self, check: str, p: Pending, ok: str) -> None:
@@ -722,6 +724,7 @@ class Conformance:
             p = await self._call(s, a["name"], check)
             if p is None:
                 continue
+            self._answers[a["name"]] = p
             if p.ok:
                 durations[a["name"]] = p.duration
             else:
@@ -823,6 +826,42 @@ class Conformance:
             r.add("pass", "keepalive: device pings", f"{len(s.pings)} pings, at most {gap:.1f} s apart (welcome asked for {interval:g} s)")
         if s.inexact_pings:
             r.add("note", "keepalive: ping format", f"send pings byte for byte as {PING_FRAME} so the hub answers without waking up; got {s.inexact_pings[0]}")
+
+    def _trait_checks(self, manifest: dict) -> None:
+        """Conventions the device declares (docs/traits/README.md); for now camera/1."""
+        if "camera/1" not in manifest.get("traits", []):
+            return
+        r = self.report
+        acts = {a["name"]: a for a in manifest["actions"]}
+        findings: list[rules.Finding] = []
+        for name in ("capture", "get_info"):
+            if name not in acts:
+                findings.append(("fail", f"camera/1 needs the action '{name}'"))
+            elif acts[name]["mutating"]:
+                findings.append(("note", f"'{name}' should not be mutating (taking a picture changes nothing)"))
+        cap = acts.get("capture")
+        if cap and cap.get("access", "normal") != "explicit":
+            findings.append(("note", f"capture has access {json.dumps(cap.get('access', 'normal'))}; camera/1 uses \"explicit\" with access_min \"normal\", so the owner chooses the picture mode"))
+        elif cap and cap.get("access_min") != "normal":
+            findings.append(("note", "capture has no access_min \"normal\": the owner cannot switch the camera to free mode"))
+        p = self._answers.get("capture")
+        if cap and p is None and "capture" not in self.skip:
+            findings.append(("note", "capture was not called (it needs arguments?)"))
+        elif p is not None and p.ok:
+            images = [i for i in p.content if isinstance(i, dict) and i.get("type") == "image"]
+            if len(images) != 1:
+                findings.append(("fail", f"capture returned {len(images)} images; camera/1 returns exactly one"))
+            elif images[0].get("mime_type") not in ("image/jpeg", "image/png"):
+                findings.append(("fail", f"capture returned {json.dumps(images[0].get('mime_type'))}; camera/1 returns image/jpeg or image/png"))
+            meta = next((i.get("data") for i in p.content if isinstance(i, dict) and i.get("type") == "json"), None)
+            if not (isinstance(meta, dict) and "width" in meta and "height" in meta):
+                findings.append(("note", "capture should also return a json item with width and height"))
+        size = ""
+        if p is not None and p.ok:
+            meta = next((i.get("data") for i in p.content if isinstance(i, dict) and i.get("type") == "json"), None)
+            if isinstance(meta, dict):
+                size = f": a {meta.get('width')}x{meta.get('height')} picture"
+        r.findings("trait camera/1", findings, f"capture and get_info as agreed{size}")
 
     async def _telemetry_checks(self, s: Session, manifest: dict) -> None:
         r = self.report

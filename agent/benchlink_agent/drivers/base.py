@@ -24,6 +24,7 @@ class ActionSpec:
     access: str = "normal"
     confirm: bool = False
     ui: dict | None = None
+    access_min: str | None = None
 
     def manifest_entry(self) -> dict:
         entry = {
@@ -35,6 +36,8 @@ class ActionSpec:
         # Optional fields only when set, so manifests of existing drivers stay as they were.
         if self.access != "normal":
             entry["access"] = self.access
+        if self.access_min:
+            entry["access_min"] = self.access_min
         if self.confirm:
             entry["confirm"] = True
         if self.ui:
@@ -53,6 +56,7 @@ def action(
     access: str = "normal",
     confirm: bool = False,
     ui: dict | None = None,
+    access_min: str | None = None,
 ):
     """Decorator marking a driver method as a manifest action.
 
@@ -63,9 +67,13 @@ def action(
     confirm: true, which it may only do when the user asked for exactly this), "dashboard" (only a
     person in the dashboard) or "none" (listed only). confirm: the dashboard asks before running it.
     ui: optional dashboard hints, e.g. {"group": "Output", "widget": "slider", "unit": "V"}.
+    access_min: the loosest level the owner may choose in the dashboard (e.g. a camera's capture:
+    access "explicit", access_min "normal" for its free mode).
     """
     if access not in ACCESS_LEVELS:
         raise ValueError(f"action {name}: access must be one of {ACCESS_LEVELS}")
+    if access_min is not None and (access_min not in ACCESS_LEVELS or ACCESS_LEVELS.index(access_min) >= ACCESS_LEVELS.index(access)):
+        raise ValueError(f"action {name}: access_min must be a level looser than access")
 
     def deco(fn: Callable[..., Awaitable[Any]]):
         fn._benchlink_action = ActionSpec(
@@ -77,6 +85,7 @@ def action(
             access=access,
             confirm=confirm,
             ui=ui,
+            access_min=access_min,
         )
         return fn
 

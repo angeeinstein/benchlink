@@ -38,6 +38,9 @@ describe("shared manifest cases", () => {
         const access = Object.fromEntries(m.actions.filter((a) => a.access).map((a) => [a.name, a.access]));
         expect(access).toEqual(e.access);
       }
+      if ("access_min" in e) {
+        expect(Object.fromEntries(m.actions.filter((a) => a.access_min).map((a) => [a.name, a.access_min]))).toEqual(e.access_min);
+      }
       if ("mutating" in e) expect(Object.fromEntries(m.actions.map((a) => [a.name, a.mutating]))).toEqual(e.mutating);
       if ("schemas" in e) {
         for (const [name, schema] of Object.entries(e.schemas as Record<string, unknown>)) {

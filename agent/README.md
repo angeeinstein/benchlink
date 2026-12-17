@@ -93,17 +93,51 @@ run the agent with it. All checks and options: [`docs/DEVICE_SDK.md`](../docs/DE
 | `scpi_raw` | `scpi` (reserved), `identify`, `emergency_stop` (configurable command list) |
 | `rigol_mho` | the above plus `screenshot`, `get_settings`, `get_waveform`, `measure`, `run`, `stop`, `single` |
 | `sim_psu` | simulated power supply, nothing real connected: `get_status`, `set_output`, `get_limits`, `set_limits` (access `explicit`), `reset_protection` (`dashboard`), `calibrate` (`none`), `set_load`, `emergency_stop`; telemetry and events |
+| `camera` | trait `camera/1`: `capture` (a picture; access `explicit`, the dashboard can switch it to free mode), `get_info`. Backends: `ffmpeg` (webcams on Windows, Linux, macOS), `rpicam` (Raspberry Pi camera), `command` (any program that prints a JPEG or PNG), `sim` (test picture) |
 
 A new driver is a subclass of `Driver` (or `ScpiRawDriver`) with methods decorated with
 `@action(...)`, registered in `benchlink_agent/drivers/__init__.py`. Optional, see
 `drivers/sim_psu.py` for an example of each:
 
-- `@action(..., access="explicit" | "dashboard" | "none", confirm=True, ui={...})`: who may run it
-  and dashboard hints (`docs/PROTOCOL.md` section 3.1);
+- `@action(..., access="explicit" | "dashboard" | "none", confirm=True, ui={...}, access_min=...)`:
+  who may run it, dashboard hints, and how far the owner may loosen the access in the dashboard
+  (`docs/PROTOCOL.md` section 3.1);
 - `traits = [...]` and `telemetry_channels = [...]` on the class, and `async def read_telemetry()`
   returning the current values: the agent samples every `telemetry_period_s` and sends batches when
   the hub supports telemetry;
 - `self.emit_event(name, data, level="warning")`: sent to the hub as soon as connected.
+
+## Cameras
+
+The `camera` driver turns a webcam or a Raspberry Pi camera into a benchlink device, e.g. so Claude
+can look at a screen while it debugs something.
+
+1. Install the capture tool: **ffmpeg** for webcams (Windows: `winget install ffmpeg`; Linux:
+   `apt install ffmpeg`; macOS: `brew install ffmpeg`), or nothing on a Raspberry Pi with a camera
+   module (`rpicam-still` is preinstalled).
+2. `benchlink-agent cameras` (or `python benchlink-agent.pyzw cameras`) lists the cameras and the
+   `device` value for each.
+3. In the dashboard create a device (e.g. `cam1`), choose *Camera* for the device file, or add:
+
+   ```toml
+   [[device]]
+   id = "cam1"
+   driver = "camera"
+   key = "..."
+   [device.options]
+   backend = "auto"              # ffmpeg, rpicam, command or sim
+   device = "Integrated Camera"  # from `benchlink-agent cameras` (Linux: /dev/video0)
+   width = 1280                  # largest size; the aspect ratio is kept
+   height = 720
+   quality = 80
+   ```
+
+   In the agent window, *Test* takes one picture without the hub.
+
+**Picture mode.** Claude may take a picture only when you ask for one ("take a picture of the
+screen"), until you switch the camera to **Free** on its device page in the dashboard, e.g. for a
+long debugging session; **Off** blocks it. Every picture and every change of the mode is in the
+audit log, and pictures are kept in the device's history.
 
 ## Simulator and tests
 

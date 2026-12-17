@@ -23,7 +23,7 @@ import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries } from "./devices";
 import type { Env } from "./env";
 import { HISTORY_MAX_ENTRIES } from "./hub";
-import { CLOSE, DEVICE_ID_RE } from "./protocol";
+import { CLOSE, DEVICE_ID_RE, type Access } from "./protocol";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -271,6 +271,27 @@ app.post("/dashboard/devices/readonly", async (c) => {
   await db.setReadOnly(c.env.DB, id, ro);
   return back(c.env, r.s, r.form, id, { kind: "info", text: `${id} is now ${ro ? "read-only" : "read/write"}.` });
 });
+
+// Who may run an action (e.g. a camera's picture mode), within what the device allows.
+app.post("/dashboard/devices/access", async (c) => {
+  const r = await dashboardPost(c);
+  if (r instanceof Response) return r;
+  const id = String(r.form.get("device_id") ?? "");
+  if (!(await db.getDevice(c.env.DB, id))) return renderHome(c.env, r.s, { kind: "error", text: `Unknown device '${id}'.` }, 404);
+  const action = String(r.form.get("action") ?? "");
+  const raw = String(r.form.get("access") ?? "");
+  const access = raw === "default" ? null : (raw as Access);
+  const res = await hub(c.env, id).setAccess(id, action, access, `dashboard:${r.s.login}`);
+  if (!res.ok) return back(c.env, r.s, r.form, id, { kind: "error", text: res.error ?? "could not change the access level" }, 400);
+  return back(c.env, r.s, r.form, id, { kind: "info", text: `'${action}' on ${id}: ${ACCESS_TEXT[res.access ?? "normal"]}.` });
+});
+
+const ACCESS_TEXT: Record<Access, string> = {
+  normal: "Claude may run it freely",
+  explicit: "Claude may run it only when you explicitly ask",
+  dashboard: "only a person in the dashboard may run it",
+  none: "nobody may run it through benchlink",
+};
 
 app.post("/dashboard/devices/delete", async (c) => {
   const r = await dashboardPost(c);

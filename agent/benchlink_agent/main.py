@@ -5,6 +5,7 @@
     benchlink-agent -c agent.toml local <device> <action> ['{"json": "args"}'] [--allow-mutating]
         run one driver action directly against the instrument, without the hub
     benchlink-agent gui [-c agent.toml]                open the window (settings, start/stop, log)
+    benchlink-agent cameras                            list the cameras on this computer (driver camera)
     benchlink-agent conform [--port 8799] [...]        test a device: a local hub that checks it
                                                        (options: benchlink-agent conform --help)
 """
@@ -148,6 +149,11 @@ async def run_local(cfg: config.Config, device_id: str, action: str, args: dict,
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ["cameras"]:  # no agent.toml needed
+        from .drivers.camera import list_cameras
+
+        print("\n".join(list_cameras()))
+        return 0
     if args[:1] == ["conform"]:  # its own options, no agent.toml
         from .conform import main as conform_main
 
@@ -165,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     gp.add_argument("--autostart", action="store_true", default=None, help="start the agent when the window opens")
     gp.add_argument("--selftest", type=float, metavar="SECONDS", help=argparse.SUPPRESS)
     gp.add_argument("--expect-connected", action="store_true", help=argparse.SUPPRESS)
+    sub.add_parser("cameras", help="list the cameras on this computer, for the camera driver")
     sub.add_parser("conform", help="test a device: a local hub that checks the protocol (see conform --help)")
     sub.add_parser("check", help="validate the config and print the device manifests", parents=[common])
     lp = sub.add_parser("local", help="run one action directly against an instrument (no hub)", parents=[common])

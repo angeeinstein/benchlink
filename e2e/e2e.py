@@ -391,6 +391,56 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
 
 
 # -- main --------------------------------------------------------------------------------------------
+class CameraAgent(AgentProc):
+    """Agent with one simulated camera (driver camera, backend sim)."""
+
+    def __init__(self, key: str):
+        super().__init__(key, 0)
+        ws = HUB.replace("http://", "ws://").replace("https://", "wss://")
+        with open(self.cfg, "w") as f:
+            f.write(f'[hub]\nurl = "{ws}"\n[logging]\nfile = "{self.dir}/agent.log"\nlevel = "INFO"\n'
+                    f'[[device]]\nid = "cam-sim"\ndriver = "camera"\nkey = "{key}"\n[device.options]\nbackend = "sim"\n')
+
+
+def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
+    """camera/1 and the picture mode: explicit by default, free and off set in the dashboard."""
+    page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="cam-sim", label="simulated camera")
+    key = html.unescape(re.search(r'<div class="key">([^<]+)</div>', page).group(1))
+    agent = CameraAgent(key)
+    agent.start()
+    try:
+        check("camera: simulated camera connects", wait_for(lambda: (device(mcp, "cam-sim") or {}).get("online"), 20) is not None, agent.log()[-500:])
+        desc = json.loads(text_of(mcp.tool("describe_device", device_id="cam-sim")))
+        cap = next(a for a in desc["actions"] if a["name"] == "capture")
+        check("camera: capture is explicit by default and may be loosened to normal",
+              "camera/1" in desc.get("traits", []) and cap.get("access") == "explicit" and cap.get("access_min") == "normal"
+              and any("This is a camera" in n for n in desc.get("notes", [])), json.dumps(cap)[:200])
+        shoot = lambda **kw: mcp.tool("call", device_id="cam-sim", action="capture", **kw)  # noqa: E731
+        has_image = lambda r: any(c.get("type") == "image" for c in r.get("content", []))  # noqa: E731
+        r = shoot()
+        check("camera: Claude without confirm is refused (only when you ask)", r.get("isError") and "explicit" in text_of(r), text_of(r)[:200])
+        r = shoot(confirm=True)
+        check("camera: Claude with confirm gets a picture", not r.get("isError") and has_image(r), text_of(r)[:200])
+        page = dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="capture", access="normal", return_to="device")
+        check("camera: dashboard switches to free mode", "Claude may run it freely" in page and "<h2>Camera</h2>" in page, page[:300])
+        r = shoot()
+        check("camera: in free mode Claude takes pictures without confirm", not r.get("isError") and has_image(r), text_of(r)[:200])
+        dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="capture", access="none", return_to="device")
+        r = shoot(confirm=True)
+        check("camera: off: nobody can take pictures", r.get("isError") and "cannot be run" in text_of(r), text_of(r)[:200])
+        bad = dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="emergency_stop", access="none", return_to="device")
+        check("camera: emergency_stop cannot be restricted", "always allowed" in bad, bad[:300])
+        dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="capture", access="default", return_to="device")
+        r = shoot()
+        check("camera: back to the default (explicit)", r.get("isError") and "explicit" in text_of(r), text_of(r)[:200])
+        audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="cam-sim", limit=20)))
+        sets = [a for a in audit if a["action"] == "set_access"]
+        check("camera: mode changes are in the audit log", len(sets) >= 3 and any('"normal"' in a["args"] for a in sets), json.dumps(sets)[:300])
+    finally:
+        agent.stop()
+        dash_post(admin, "/dashboard/devices/delete", csrf, device_id="cam-sim")
+
+
 def main() -> int:
     gh = http.server.ThreadingHTTPServer(("127.0.0.1", FAKE_GH_PORT), FakeGitHub)
     threading.Thread(target=gh.serve_forever, daemon=True).start()
@@ -405,7 +455,7 @@ def main() -> int:
     page = dashboard_login(admin, "alice")
     check("dashboard login with allowed GitHub user", "Add device" in page)
     csrf = csrf_of(page)
-    for leftover in ("mho934", "esp32-test", "psu-sim"):  # from an earlier run
+    for leftover in ("mho934", "esp32-test", "psu-sim", "cam-sim"):  # from an earlier run
         if f'data-device="{leftover}"' in page:
             dash_post(admin, "/dashboard/devices/delete", csrf, device_id=leftover)
     check("dashboard refuses disallowed user", "not allowed" in dashboard_login(Browser(), "mallory"))
@@ -623,6 +673,7 @@ def main() -> int:
 
     # simulated power supply: access levels, hard limits, events, telemetry
     psu_check(admin, csrf, mcp)
+    camera_check(admin, csrf, mcp)
 
     # 10 audit log
     audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="mho934", limit=100)))

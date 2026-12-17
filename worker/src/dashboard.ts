@@ -96,7 +96,7 @@ const AGENT_CFG_SCRIPT = String.raw`
   for (const box of document.querySelectorAll("[data-agentcfg]")) {
     const d = JSON.parse(box.dataset.agentcfg);
     const sel = box.querySelector("select"), a = box.querySelector("a");
-    sel.value = /psu|supply/.test(d.id) ? "sim_psu" : /sim/.test(d.id) ? "rigol_sim" : "rigol_mho";
+    sel.value = /cam/.test(d.id) ? "camera" : /psu|supply/.test(d.id) ? "sim_psu" : /sim/.test(d.id) ? "rigol_sim" : "rigol_mho";
     const build = () => {
       const t = sel.value;
       const L = [
@@ -116,6 +116,7 @@ const AGENT_CFG_SCRIPT = String.raw`
       if (t === "rigol_mho" || t === "scpi_raw") L.push('host = ""            # the instrument IP address: fill in here or in the agent window', "port = 5555");
       if (t === "rigol_sim") L.push("simulate = true      # built-in simulated scope, no instrument needed");
       if (t === "sim_psu") L.push("", "[device.options]", "v_limit = 25", "i_limit = 5");
+      if (t === "camera") L.push("", "[device.options]", 'backend = "auto"      # webcam via ffmpeg, Raspberry Pi camera via rpicam, or "sim"', 'device = ""           # which camera: see  benchlink-agent cameras', "width = 1280", "height = 720");
       a.href = "data:application/toml;charset=utf-8," + encodeURIComponent(L.join("\n") + "\n");
     };
     sel.addEventListener("change", build);
@@ -137,6 +138,7 @@ ${
 <option value="rigol_sim">Simulated Rigol scope (built into the agent)</option>
 <option value="scpi_raw">Other SCPI instrument</option>
 <option value="sim_psu">Simulated power supply</option>
+<option value="camera">Camera (webcam, Raspberry Pi camera)</option>
 </select></label>
 <a class="btn primary" download="benchlink-${e(flash.device_id)}.toml" href="#">Download agent config</a>
 <span class="mut">Then use <b>Import device file…</b> in the benchlink agent window. The file contains the key: delete it after importing.</span>
