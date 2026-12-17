@@ -1,6 +1,6 @@
 // One telemetry channel over a time window: a line, and for long windows the min/max band.
 import { fmtNum } from "../util";
-import { runs } from "./runs";
+import { gapFor, runs } from "./runs";
 
 export interface Pt { t: number; v: number | null; lo?: number | null; hi?: number | null }
 
@@ -23,7 +23,8 @@ export function TeleChart({ title, pts, from: windowFrom, to, onOff = false }: {
   const x = (t: number) => L + ((t - from) / (to - from || 1)) * (W - L - R);
   const y = (v: number) => H - B - ((v - vmin) / (vmax - vmin)) * (H - B - TP);
   // a gap longer than 30 s (or 1/200 of the window) breaks the line
-  const gap = Math.max(30000, (to - from) / 200);
+  // (of the selected window, not of the cropped range: its buckets are as wide as the window says)
+  const gap = gapFor(windowFrom, to);
   const fin = (v: number | null | undefined): v is number => v != null && isFinite(v);
   // on/off channels are drawn as steps: the state holds until the next sample
   const segs = runs(pts, (p) => fin(p.v), gap).map((r) => r.flatMap((p, i) => {

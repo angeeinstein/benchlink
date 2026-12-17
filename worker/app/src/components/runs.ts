@@ -11,3 +11,7 @@ export function runs<T extends { t: number }>(pts: T[], ok: (p: T) => boolean, g
   if (cur.length) out.push(cur);
   return out;
 }
+
+/** The longest step that still counts as continuous data, for a chart of the window [from, to]:
+ *  30 s, or 1/200 of the window (the hub aggregates long windows into ~600 buckets). */
+export const gapFor = (from: number, to: number) => Math.max(30000, (to - from) / 200);
