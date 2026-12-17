@@ -135,6 +135,12 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await panel.locator(".sp").first().locator(".sp-step", { hasText: "+" }).click();
     await panel.locator(".sp").first().locator(".sp-step", { hasText: "+" }).click();
     check("browser: two clicks on + send 9.02 V once the clicks pause", await until(async () => (await status()).v_set === 9.02));
+    // typing right after a + click: the pending + must not send the unfinished typed value
+    await panel.locator(".sp").first().locator(".sp-step", { hasText: "+" }).click();
+    await vNum.fill("1");
+    await page.waitForTimeout(1200);
+    check("browser: typing after + waits for Enter (the + timer does not send it)", (await status()).v_set === 9.02 && (await panel.locator(".sp.pending").count()) === 1, JSON.stringify(await status()));
+    await vNum.press("Escape");
     await panel.locator(".sp").nth(1).locator(".sp-range").evaluate((r) => { r.value = "2.5"; r.dispatchEvent(new Event("input")); r.dispatchEvent(new Event("change")); });
     check("browser: releasing the current slider sends it", await until(async () => (await status()).i_set === 2.5));
     await vNum.fill("80");
@@ -154,6 +160,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
 
     const devPage = await ctx.newPage();
     devPage.on("pageerror", (e) => errors.push(String(e)));
+    devPage.on("dialog", (d) => d.accept());
     await devPage.goto(`${HUB}/devices/${psu}`);
     await page.goto(`${HUB}/`);
     await api("set_output", { enabled: true });
@@ -163,6 +170,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     let seen = false;
     for (let i = 0; i < 24 && !seen; i++) { await page.waitForTimeout(500); seen = (await alert.count()) > 0 && (await devAlert.count()) > 0; }
     check("browser: a new alarm appears on the open home page and device page without reload", seen);
+    const devPanel = devPage.locator('[data-panel="power_output"]');
+    let tripped = false;
+    for (let i = 0; i < 20 && !tripped; i++) { await devPage.waitForTimeout(500); tripped = (await devPanel.textContent()).includes("protection tripped"); }
+    check("browser: the power panel shows the tripped protection without reload", tripped && (await devPanel.locator("button", { hasText: "Reset protection" }).count()) === 1, (await devPanel.textContent()).slice(0, 200));
+    await api("set_load", { ohms: 10 });
+    await devPanel.locator("button", { hasText: "Reset protection" }).click(); // confirm: true -> dialog, accepted
+    let cleared = false;
+    for (let i = 0; i < 20 && !cleared; i++) { await devPage.waitForTimeout(300); cleared = !(await devPanel.textContent()).includes("protection tripped"); }
+    check("browser: Reset protection in the panel clears it", cleared && (await api("get_status")).content[0].data.protection === null);
     await devPage.close();
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));

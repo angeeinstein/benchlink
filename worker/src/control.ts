@@ -676,7 +676,7 @@ export function devicePage(d: DevicePageData): string {
   const lastImage = d.history.find((h) => h.kind === "image");
   const data = {
     id: dev.id, csrf: d.csrf, online: dev.online, read_only: dev.read_only, actions, history: d.history,
-    telemetry: m?.telemetry ?? [], telemetry_latest: d.telemetry_latest, traits: m?.traits ?? [], view,
+    telemetry: m?.telemetry ?? [], telemetry_latest: d.telemetry_latest, last_alert: d.last_alert, traits: m?.traits ?? [], view,
   };
   const hasTelemetry = !!(m?.telemetry?.length || d.telemetry_latest);
   const activeKeys = d.keys.filter((k) => !k.revoked_at).length;

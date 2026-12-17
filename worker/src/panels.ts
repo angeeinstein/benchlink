@@ -8,7 +8,8 @@
 //   covers    actions the panel already offers (the device page folds their generic forms away)
 //   match(dev)            -> [{ key, title, params }] (empty: the panel does not fit this device)
 //   render(dev, p, ctx)   -> HTMLElement
-// `dev` is { id, csrf, online, read_only, actions, traits, telemetry }, `ctx` is { log(action, args, res) }.
+// `dev` is { id, csrf, online, read_only, actions, traits, telemetry, telemetry_latest?, last_alert? },
+// `ctx` is { log(action, args, res) }.
 //
 // Everything goes through /dashboard/api/call: the same queue, access levels, read-only mode and
 // audit log as Claude's calls. A normal action applies directly; the dashboard asks first only when
@@ -242,7 +243,8 @@ const BLP = (() => {
     }
     range.addEventListener("input", () => change(Number(range.value), -1));
     range.addEventListener("change", () => schedule(0));
-    num.addEventListener("input", () => { if (num.value !== "") { local = round(Number(num.value)); dirty = true; range.value = String(local); kn.set(local); node.classList.toggle("pending", local !== applied); } });
+    // typing switches to manual entry: a pending -/+ or wheel change must not send the unfinished value
+    num.addEventListener("input", () => { clearTimeout(timer); if (num.value !== "") { local = round(Number(num.value)); dirty = true; range.value = String(local); kn.set(local); node.classList.toggle("pending", local !== applied); } });
     num.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") { ev.preventDefault(); if (num.value !== "") { change(Number(num.value), 0); num.value = fmt(local, dec); } }
       else if (ev.key === "Escape") { local = applied; dirty = false; num.blur(); show(); }
@@ -311,7 +313,9 @@ const BLP = (() => {
       const blocks = new Map();
       // holdUntil: right after the device answered a change, the hub's newest telemetry may still be
       // from before it (devices send samples every few seconds); it is not shown for a moment.
-      let limits = {}, lastSample = 0, lastTele = "", holdUntil = 0;
+      const keyOf = (a) => (a ? a.ts + " " + a.name : "");
+      // alertKey: the newest warning/alarm the panel has seen (from the page data, then from the poll)
+      let limits = {}, lastSample = 0, lastTele = "", holdUntil = 0, alertKey = "last_alert" in dev ? keyOf(dev.last_alert) : undefined;
       const say = (text, bad) => { msg.textContent = text || ""; msg.className = "pmsg " + (bad ? "bad" : "mut"); };
       const lock = () => {
         const s = A.set_output.access || "normal";
@@ -322,7 +326,7 @@ const BLP = (() => {
         const full = multi ? { id, ...args } : args;
         const res = await run(dev, "set_output", full, { what: "set_output" });
         if (res.cancelled) throw new Error("cancelled");
-        if (!res.ok) { say(res.error, true); if (ctx.log) ctx.log("set_output", full, res); throw new Error(res.error); }
+        if (!res.ok) { say(res.error, true); if (ctx.log) ctx.log("set_output", full, res); refresh(); throw new Error(res.error); }
         say("");
         applyStatus(jsonOf(res));
         holdUntil = Date.now() + 7000;
@@ -428,7 +432,10 @@ const BLP = (() => {
         const was = dev.online;
         dev.online = d.online; applyLock();
         if (d.telemetry_latest) applyTelemetry(d.telemetry_latest);
-        if (d.online && !was) refresh();
+        // a new warning or alarm (e.g. a tripped protection, which telemetry does not carry): read the status again
+        const k = keyOf(d.last_alert);
+        if ((d.online && !was) || (alertKey !== undefined && k !== alertKey)) refresh();
+        alertKey = k;
         showAge();
       });
       applyLock();
