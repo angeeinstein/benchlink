@@ -300,8 +300,9 @@ Ideas, roughly in order:
    - done: the bench in the app (view and editor: library with previews as a sheet on phones and a
      side panel on wide screens, tap or drag to add, move and resize, frames that carry their
      elements, STOP bench, reading order on phones);
-   - next: device management (keys, access table, delete, adding devices) and the login page;
-     then `/` opens the app and the classic pages go.
+   - done: device management in the app (add a device with its key and agent config download,
+     new key, revoke, read-only, who may run what, delete);
+   - next: the login page; then `/` opens the app and the classic pages go.
 
 The dashboard has grown to the point where a client-side app is worth it: see item 8.
 

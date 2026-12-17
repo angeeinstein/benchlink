@@ -38,7 +38,10 @@ export interface DeviceDetail {
   last_image_id: number | null;
   events: { ts: string; name: string; level?: string; data: unknown }[];
   audit: AuditRow[];
+  keys: KeyRow[];
 }
+export interface KeyRow { id: string; device_id: string; key_prefix: string; created_at: string; created_by: string; revoked_at: string | null; last_used_at: string | null }
+export interface NewKeyResult { ok: boolean; error?: string; device_id: string; label: string; key: string; hub_url: string }
 export interface HistoryEntry { id: number; ts: string; action: string; args: string; caller: string; kind: string; preview: string }
 export interface TelemetryResult { from: string; to: string; channels: Record<string, { t_s?: number[]; v?: (number | null)[]; t0_s?: number; bucket_s?: number; v_mean?: (number | null)[]; v_min?: (number | null)[]; v_max?: (number | null)[] }>; latest?: { t: string; values: Record<string, number | null> } | null }
 
@@ -91,6 +94,12 @@ export const api = {
   setAccess: (device: string, action: string, access: Access | null) =>
     post<{ ok: boolean; error?: string; access?: Access }>("/dashboard/api/device/" + encodeURIComponent(device) + "/access", { action, access }),
   csrf: () => csrf,
+  /** Adds a device and creates its first key (the key is in this answer only). */
+  addDevice: (device_id: string, label: string) => post<NewKeyResult>("/dashboard/api/devices", { device_id, label }),
+  newKey: (device: string) => post<NewKeyResult>("/dashboard/api/device/" + encodeURIComponent(device) + "/keys", {}),
+  revokeKey: (keyId: string) => post<{ ok: boolean; error?: string; disconnected?: boolean }>("/dashboard/api/keys/" + encodeURIComponent(keyId) + "/revoke", {}),
+  setReadOnly: (device: string, read_only: boolean) => post<{ ok: boolean; error?: string }>("/dashboard/api/device/" + encodeURIComponent(device) + "/readonly", { read_only }),
+  deleteDevice: (device: string) => post<{ ok: boolean; error?: string }>("/dashboard/api/device/" + encodeURIComponent(device) + "/delete", {}),
   benches: () => get<BenchSummary[]>("/dashboard/api/benches"),
   bench: (id: string) => get<BenchDetail>("/dashboard/api/benches/" + encodeURIComponent(id)),
   saveBench: (id: string, body: { name?: string; layout?: unknown }) => post<{ ok: boolean; error?: string }>("/dashboard/api/benches/" + encodeURIComponent(id), body),

@@ -474,6 +474,38 @@ def app_check(admin: "Browser", csrf: str) -> None:
         st2, _, b2 = post(f"/dashboard/api/benches/{bid}/delete", {})
         st3, _, _ = admin.request("GET", f"{HUB}/dashboard/api/benches/{bid}")
         check("app: deleting a bench needs the CSRF token; then it is gone", st == 403 and st2 == 200 and st3 == 404, f"{st} {st2} {st3}")
+    # device management through the app's API: add, keys, read-only, delete
+    dev = "app-mgmt"
+    post(f"/dashboard/api/device/{dev}/delete", {})  # left over from an interrupted run
+    st, _, _ = post("/dashboard/api/devices", {"device_id": dev, "label": "via the app"}, {"X-CSRF-Token": "wrong"})
+    st2, _, b2 = post("/dashboard/api/devices", {"device_id": dev, "label": "via the app"})
+    added = json.loads(b2)
+    st3, _, b3 = post("/dashboard/api/devices", {"device_id": dev})
+    st4, _, _ = post("/dashboard/api/devices", {"device_id": "Bad Id"})
+    check("app: adding a device needs the CSRF token, gives the key once, refuses a duplicate and a bad id",
+          st == 403 and st2 == 200 and len(added.get("key", "")) > 20
+          and added.get("hub_url", "").startswith("ws") and st3 == 409 and st4 == 400, f"{st} {st2} {st3} {st4} {b2[:80]}")
+    det = json.loads(admin.request("GET", f"{HUB}/dashboard/api/device/{dev}")[2])
+    k1 = [k for k in det["keys"] if not k["revoked_at"]]
+    check("app: the device API lists its keys without the secret", len(k1) == 1 and "key" not in k1[0] and added["key"].startswith(k1[0]["key_prefix"]), str(det["keys"])[:200])
+    st, _, b = post(f"/dashboard/api/device/{dev}/keys", {})
+    k2 = json.loads(b)
+    det = json.loads(admin.request("GET", f"{HUB}/dashboard/api/device/{dev}")[2])
+    active = [k for k in det["keys"] if not k["revoked_at"]]
+    check("app: a new key is added next to the old one", st == 200 and k2.get("key") and k2["key"] != added["key"] and len(active) == 2, str(active)[:200])
+    old = next(k for k in active if added["key"].startswith(k["key_prefix"]))
+    st, _, b = post(f"/dashboard/api/keys/{old['id']}/revoke", {})
+    st2, _, _ = post(f"/dashboard/api/keys/{old['id']}/revoke", {})
+    det = json.loads(admin.request("GET", f"{HUB}/dashboard/api/device/{dev}")[2])
+    check("app: revoking a key works once", st == 200 and st2 == 404 and [k["id"] for k in det["keys"] if not k["revoked_at"]] == [k for k in [x["id"] for x in active] if k != old["id"]], f"{st} {st2}")
+    st, _, _ = post(f"/dashboard/api/device/{dev}/readonly", {"read_only": True})
+    st2, _, _ = post(f"/dashboard/api/device/{dev}/readonly", {"read_only": "yes"})
+    det = json.loads(admin.request("GET", f"{HUB}/dashboard/api/device/{dev}")[2])
+    check("app: read-only can be switched (a boolean only)", st == 200 and st2 == 400 and det["device"]["read_only"] is True, f"{st} {st2}")
+    st, _, _ = post(f"/dashboard/api/device/{dev}/delete", {}, {"X-CSRF-Token": "wrong"})
+    st2, _, _ = post(f"/dashboard/api/device/{dev}/delete", {})
+    st3, _, _ = admin.request("GET", f"{HUB}/dashboard/api/device/{dev}")
+    check("app: deleting a device needs the CSRF token; then it is gone", st == 403 and st2 == 200 and st3 == 404, f"{st} {st2} {st3}")
     st, hdrs, b = Browser().request("GET", HUB + "/app/icon.svg")
     st2, hdrs2, _ = Browser().request("GET", HUB + "/favicon.ico")
     st3, _, man = Browser().request("GET", HUB + "/app/manifest.webmanifest")

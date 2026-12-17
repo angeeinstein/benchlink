@@ -433,7 +433,68 @@ app.get("/dashboard/api/device/:id", async (c) => {
     last_image_id: st.last_image_id,
     events,
     audit,
+    keys: await db.listDeviceKeys(c.env.DB, id),
   });
+});
+
+// -- device management from the app (same rules as the classic forms above) -------------------------
+
+/** Adds a device and creates its first key: the key is in this answer only. */
+app.post("/dashboard/api/devices", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const body = (await c.req.json().catch(() => ({}))) as { device_id?: unknown; label?: unknown };
+  const id = typeof body.device_id === "string" ? body.device_id.trim() : "";
+  const label = typeof body.label === "string" ? body.label.trim().slice(0, 100) : "";
+  if (!DEVICE_ID_RE.test(id)) return noStoreJson({ ok: false, error: "Invalid device id: use lowercase letters, digits, '-' and '_' (start with a letter or digit)." }, 400);
+  if (await db.getDevice(c.env.DB, id)) return noStoreJson({ ok: false, error: `Device '${id}' already exists. Open it to create another key.` }, 409);
+  await db.createDevice(c.env.DB, id, label, s.login);
+  const k = await db.createKey(c.env.DB, id, s.login);
+  return noStoreJson({ ok: true, device_id: id, label, key: k.key, hub_url: hubUrl(c.req.url) });
+});
+
+/** Another key for a device (the older ones keep working until revoked). */
+app.post("/dashboard/api/device/:id/keys", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const id = c.req.param("id");
+  const row = DEVICE_ID_RE.test(id) ? await db.getDevice(c.env.DB, id) : null;
+  if (!row) return noStoreJson({ ok: false, error: `unknown device '${id}'` }, 404);
+  const k = await db.createKey(c.env.DB, id, s.login);
+  return noStoreJson({ ok: true, device_id: id, label: row.label, key: k.key, hub_url: hubUrl(c.req.url) });
+});
+
+/** Revokes a key; a device connected with it is disconnected at once. */
+app.post("/dashboard/api/keys/:key/revoke", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const keyId = c.req.param("key").slice(0, 100);
+  const row = await db.revokeKey(c.env.DB, keyId);
+  if (!row) return noStoreJson({ ok: false, error: "Key not found or already revoked." }, 404);
+  const n = await hub(c.env, row.device_id).disconnect(keyId, CLOSE.REVOKED, "key revoked");
+  return noStoreJson({ ok: true, device_id: row.device_id, disconnected: n > 0 });
+});
+
+app.post("/dashboard/api/device/:id/readonly", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const id = c.req.param("id");
+  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return noStoreJson({ ok: false, error: `unknown device '${id}'` }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as { read_only?: unknown };
+  if (typeof body.read_only !== "boolean") return noStoreJson({ ok: false, error: "give read_only: true or false" }, 400);
+  await db.setReadOnly(c.env.DB, id, body.read_only);
+  return noStoreJson({ ok: true, read_only: body.read_only });
+});
+
+/** Deletes a device, its keys and its measurement history (the audit log is kept). */
+app.post("/dashboard/api/device/:id/delete", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const id = c.req.param("id");
+  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return noStoreJson({ ok: false, error: `unknown device '${id}'` }, 404);
+  await hub(c.env, id).reset();
+  await db.deleteDevice(c.env.DB, id);
+  return noStoreJson({ ok: true });
 });
 
 /** Who may run an action (the owner's override, within what the device allows); null: the device's level. */

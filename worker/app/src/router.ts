@@ -13,9 +13,10 @@ window.addEventListener("popstate", () => { for (const l of listeners) l(); });
 // same-origin links into the app are handled here; everything else (classic pages) loads normally
 document.addEventListener("click", (ev) => {
   const a = (ev.target as Element | null)?.closest?.("a");
-  if (!a || ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || a.target) return;
+  if (!a || ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || a.target || a.hasAttribute("download")) return;
   const url = new URL(a.href, location.href);
   if (url.origin !== location.origin || !(url.pathname === BASE || url.pathname.startsWith(BASE + "/"))) return;
+  if (url.hash && url.pathname + url.search === location.pathname + location.search) return; // a jump within the page
   ev.preventDefault();
   navigate(url.pathname + url.search);
 });
