@@ -306,6 +306,29 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.waitForLoadState();
     check("browser: the bench can be deleted", (await page.textContent("body")).includes("was deleted"));
 
+    // the new app (worker/app) at phone size: bottom navigation, device cards, the stop button
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const ap = await phone.newPage();
+    ap.on("pageerror", (e) => errors.push("app: " + e));
+    await ap.goto(`${HUB}/login`); await ap.waitForURL(`${HUB}/`);
+    await api("set_output", { voltage_v: 2, enabled: true });
+    await ap.goto(`${HUB}/app/devices`);
+    const card = ap.locator(`.card.dev[data-device="${psu}"]`);
+    check("browser: the app shows the device cards and the bottom navigation on a phone", await until(async () => (await card.count()) === 1) && (await ap.locator(".tabs").isVisible()) && !(await ap.locator(".top nav").isVisible()));
+    check("browser: the app's device card shows live values", await until(async () => (await card.locator('[data-ch="out1.v"]').count()) === 1));
+    await card.locator("button.stop").tap();
+    check("browser: the app's STOP on a card stops that device", await until(async () => (await status()).enabled === false) && await until(async () => (await card.textContent()).includes("stopped")));
+    await ap.locator(".tabs a", { hasText: "Activity" }).tap();
+    check("browser: the app's activity page lists the stop", await until(async () => (await ap.locator(".entry", { hasText: psu }).filter({ hasText: "emergency_stop" }).count()) > 0));
+    await ap.locator(".tabs a", { hasText: "Benches" }).tap();
+    await ap.fill('input[aria-label="Name of the new bench"]', "app phone bench");
+    await ap.locator("button", { hasText: "Create" }).tap();
+    await ap.waitForURL(/\/benches\/[A-Za-z0-9_-]+\?edit=1$/);
+    check("browser: a bench created in the app opens in edit mode", (await ap.textContent("#benchName").catch(() => "")) !== null && (await ap.locator("#benchName").inputValue()) === "app phone bench");
+    await ap.click("text=Manage bench"); ap.on("dialog", (d) => d.accept());
+    await ap.locator("button", { hasText: "Delete bench" }).click();
+    await phone.close();
+
     const devPage = await ctx.newPage();
     devPage.on("pageerror", (e) => errors.push(String(e)));
     devPage.on("dialog", (d) => d.accept());

@@ -1,0 +1,70 @@
+// Shell: top bar (brand, page title, emergency stop for everything), the pages, and the bottom
+// navigation on phones (in the top bar on wide screens).
+import { useEffect, useState } from "preact/hooks";
+import { api, NotLoggedIn, type Me } from "./api";
+import { useRoute } from "./router";
+import { ActivityPage } from "./pages/Activity";
+import { BenchesPage } from "./pages/Benches";
+import { DevicesPage } from "./pages/Devices";
+
+const icons = {
+  devices: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></svg>,
+  benches: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5" /><rect x="13" y="3" width="8" height="5" rx="1.5" /><rect x="13" y="10" width="8" height="11" rx="1.5" /><rect x="3" y="13" width="8" height="8" rx="1.5" /></svg>,
+  activity: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>,
+};
+const TABS = [
+  { path: "/devices", label: "Devices", icon: icons.devices },
+  { path: "/benches", label: "Benches", icon: icons.benches },
+  { path: "/activity", label: "Activity", icon: icons.activity },
+] as const;
+
+export function App() {
+  const { path, query } = useRoute();
+  const [me, setMe] = useState<Me | null>(null);
+  const [error, setError] = useState("");
+  const [stopMsg, setStopMsg] = useState("");
+  useEffect(() => {
+    api.me().then(setMe, (err) => {
+      if (err instanceof NotLoggedIn) location.href = "/login";
+      else setError(String(err));
+    });
+  }, []);
+  const tab = TABS.find((t) => path === t.path || path.startsWith(t.path + "/")) ?? (path === "/" ? TABS[0] : null);
+
+  async function stopAll() {
+    if (!confirm("Emergency stop ALL devices?")) return;
+    setStopMsg("Stopping all devices…");
+    const r = await api.estop("all");
+    if (!r.ok && !("results" in r && r.results)) { setStopMsg("Emergency stop failed: " + (r.error ?? "unknown error")); return; }
+    const res = ("results" in r && r.results) || {};
+    const failed = Object.entries(res).filter(([, x]) => !x.ok);
+    setStopMsg(failed.length ? "Emergency stop FAILED for " + failed.map(([id, x]) => id + " (" + x.error + ")").join(", ") : "Emergency stop sent to " + (Object.keys(res).length || "no") + " devices.");
+  }
+
+  let page;
+  if (!me) page = error ? <div class="notice err">{error}</div> : <p class="mut">Loading…</p>;
+  else if (tab?.path === "/benches") page = <BenchesPage />;
+  else if (tab?.path === "/activity") page = <ActivityPage query={query} />;
+  else if (tab) page = <DevicesPage />;
+  else page = <div class="notice">Page not found. <a href="/app/devices">Devices</a></div>;
+
+  return (
+    <>
+      <div class="preview-banner">New app (preview): phone first. <a href="/">Back to the classic dashboard</a></div>
+      <header class="top">
+        <a class="brand" href="/app/devices">benchlink</a>
+        <nav aria-label="Main">{TABS.map((t) => <a href={"/app" + t.path} class={tab === t ? "cur" : ""}>{t.label}</a>)}</nav>
+        <span class="grow" />
+        {me && <span class="user mut">{me.login}</span>}
+        <button class="stop stopall" onClick={stopAll} title="Emergency stop for every device">STOP ALL</button>
+      </header>
+      <main>
+        {stopMsg && <div class={"notice" + (stopMsg.includes("FAILED") || stopMsg.includes("failed") ? " err" : "")} role="status">{stopMsg} <button onClick={() => setStopMsg("")} style="min-height:28px;padding:2px 8px">✕</button></div>}
+        {page}
+      </main>
+      <nav class="tabs" aria-label="Main">
+        {TABS.map((t) => <a href={"/app" + t.path} class={tab === t ? "cur" : ""} aria-current={tab === t ? "page" : undefined}>{t.icon}<span>{t.label}</span></a>)}
+      </nav>
+    </>
+  );
+}

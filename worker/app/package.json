@@ -1,0 +1,17 @@
+{
+  "name": "benchlink-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "benchlink dashboard app (Preact + TypeScript), built into ../public/app and served by the Worker",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "type-check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "preact": "^11.3.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.4"
+  }
+}

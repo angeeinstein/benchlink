@@ -42,6 +42,10 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npx vitest run
+      # the dashboard app (worker/app): type check and build
+      - run: npm --prefix app ci --no-audit --no-fund
+      - run: npm --prefix app run type-check
+      - run: npm --prefix app run build
 
   firmware:
     name: Device library on the PC (unit tests, examples against the test tool)

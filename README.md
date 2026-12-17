@@ -52,6 +52,8 @@ At `/`, behind the same login as the MCP endpoint (GitHub or Cloudflare Access):
 - **Benches**: pages you arrange yourself from panels of several devices, like a lab bench (e.g.
   a camera picture in the middle, a power supply's controls and an instrument's buttons next to
   it), with one emergency stop for everything on the bench.
+- **New app (preview)** at `/app`: the dashboard as a phone-first app (bottom navigation, STOP ALL
+  always in reach). Devices, Activity and the benches list so far; see `docs/ROADMAP.md` section 8.
 - **Activity**: the audit log with filters (device, caller, errors only) and device events.
 
 ## MCP tools
