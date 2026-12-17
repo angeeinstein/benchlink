@@ -345,6 +345,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     } else check("browser: the device page offers the get_status readout", false);
     await ap.locator(".top .brand").tap();
     check("browser: the benchlink logo leads back to the devices", await until(async () => ap.url() === `${HUB}/app/devices`));
+    // the device page's controls have left: their supply is no longer polled or asked for its state
+    let afterLeave = 0;
+    const leftUrls = [];
+    const countLeft = (r) => { if (r.url().includes("/dashboard/api/devices?id=") || (r.url().includes("/dashboard/api/call") && (r.postData() || "").includes('"get_status"'))) { afterLeave++; leftUrls.push(r.url() + " " + (r.postData() || "")); } };
+    await ap.waitForTimeout(2500); // one poll may still be under way when the page changes
+    ap.on("request", countLeft);
+    await ap.waitForTimeout(5000);
+    ap.off("request", countLeft);
+    check("browser: after leaving a device page its controls stop polling the device", afterLeave === 0, leftUrls.join(" ; "));
     await ap.locator(".tabs a", { hasText: "Activity" }).tap();
     check("browser: the app's activity page lists the stop", await until(async () => (await ap.locator(".entry", { hasText: psu }).filter({ hasText: "emergency_stop" }).count()) > 0));
     await ap.locator(".tabs a", { hasText: "Benches" }).tap();
