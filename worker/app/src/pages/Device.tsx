@@ -275,7 +275,7 @@ function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string
         return (
           <details class="group" open={!inPanel}>
             <summary>{g} <span class="mut">({list.length}){inPanel ? " · also in Controls" : ""}</span></summary>
-            {list.map((a) => <ActionForm id={id} a={a} online={online} readOnly={readOnly} onRun={onRun} />)}
+            {list.map((a) => <ActionForm key={a.name + " " + JSON.stringify(a.input_schema ?? {})} id={id} a={a} online={online} readOnly={readOnly} onRun={onRun} />)}
           </details>
         );
       })}
@@ -298,6 +298,7 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
   const req = new Set(a.input_schema?.required ?? []);
   const fields: Field[] = props.map(([name, spec]) => ({ name, spec, required: req.has(name) }));
   // start values: the schema's default; a required choice without one starts at the option it shows
+  // (the form is keyed by its schema: a changed schema starts a fresh form)
   const [vals, setVals] = useState<Record<string, string | boolean | undefined>>(() => Object.fromEntries(fields.map((f) => {
     const e = f.spec.enum;
     if (Array.isArray(e)) return [f.name, f.spec.default !== undefined ? JSON.stringify(f.spec.default) : f.required && e.length ? JSON.stringify(e[0]) : undefined];
