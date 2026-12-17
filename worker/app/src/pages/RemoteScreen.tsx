@@ -37,6 +37,7 @@ export function RemoteScreenPage({ id }: { id: string }) {
     let ts = 0;
     let frames = 0, bytes = 0, lastStats = performance.now();
     let ended = false;
+    let needKey = true; // after dropping data, only a key picture can start the stream again
     const end = (text: string) => {
       if (ended) return;
       ended = true;
@@ -48,7 +49,8 @@ export function RemoteScreenPage({ id }: { id: string }) {
       decoder = new VideoDecoder({
         output: (frame) => {
           const cv = canvas.current;
-          if (cv) {
+          // behind: decode every picture (later ones build on it), draw only the newest
+          if (cv && decoder && decoder.decodeQueueSize <= 1) {
             if (cv.width !== frame.displayWidth || cv.height !== frame.displayHeight) {
               cv.width = frame.displayWidth;
               cv.height = frame.displayHeight;
@@ -80,7 +82,11 @@ export function RemoteScreenPage({ id }: { id: string }) {
       for (const pic of builder.push(new Uint8Array(ev.data as ArrayBuffer))) {
         if (pic.key && pic.codec && (!decoder || pic.codec !== codec)) makeDecoder(pic.codec);
         if (!decoder || decoder.state !== "configured") continue;
-        if (!pic.key && decoder.decodeQueueSize > 8) continue; // falling behind: skip to keep up
+        // far behind: drop pictures, then wait for a key picture (a delta picture without the
+        // ones before it would show a corrupted screen)
+        if (!pic.key && decoder.decodeQueueSize > 30) needKey = true;
+        if (pic.key) needKey = false;
+        else if (needKey) continue;
         ts += 33_333;
         try {
           decoder.decode(new EncodedVideoChunk({ type: pic.key ? "key" : "delta", timestamp: ts, data: pic.data }));
