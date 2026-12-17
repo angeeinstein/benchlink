@@ -286,6 +286,12 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await knob.focus(); await knob.press("ArrowUp"); await knob.press("ArrowUp");
     // two steps of the device's declared step for current_a (0.001 A for the simulated supply)
     check("browser: the knob element changes the supply's current limit by two steps", await until(async () => Math.abs((await status()).i_set - (before + 0.002)) < 1e-9), before + " -> " + (await status()).i_set);
+    // a refused setpoint shows its error on the element
+    await page.route("**/dashboard/api/call", (route) => (route.request().postData() || "").includes('"set_output"')
+      ? route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: false, error: "test: refused", content: [], duration_ms: 1 }) }) : route.continue());
+    await knob.press("ArrowUp");
+    check("browser: a standalone setpoint shows a refused change", await until(async () => (await page.locator('.tile[data-panel-type="power_setpoint"] .pmsg').textContent()).includes("test: refused")));
+    await page.unroute("**/dashboard/api/call");
     // narrow screen: panels stack, and edit mode can still be left
     await page.setViewportSize({ width: 760, height: 900 });
     await page.click("#editBtn");

@@ -464,7 +464,8 @@ const BLP = (() => {
       if (!dev.online) return;
       lastRefresh = Date.now();
       const res = await call(dev, "get_status", {}, { history: false });
-      if (res.ok) { applyStatus(jsonOf(res)); holdUntil = Date.now() + 7000; m.error = ""; } else m.error = res.error;
+      // a successful read keeps the error of a refused change visible; the next successful change clears it
+      if (res.ok) { applyStatus(jsonOf(res)); holdUntil = Date.now() + 7000; } else m.error = res.error;
       if (m.limits.v_max == null && A.get_limits && (A.get_limits.access || "normal") !== "none") {
         const r = await call(dev, "get_limits", {}, { history: false });
         if (r.ok) { const l = jsonOf(r); if (l) m.limits = l; }
@@ -630,8 +631,10 @@ const BLP = (() => {
       if (!SETPOINTS.some((x) => x[0] === key)) return el("div", { class: "panel" }, "unknown setpoint " + p.key);
       // a bench element is either a slider or a knob (two entries in the library), no switch between them
       const q = setpointFor(m, id, key, { style: (p.opts && p.opts.style) || "slider", fixedStyle: true, log: ctx.log });
-      const box = el("div", { class: "panel pwsp", "data-panel": "power_setpoint" }, q.sp.node);
-      m.subscribe(q.update, box);
+      // errors (a refused setpoint, a failed status read) as on the switch and the combined panel
+      const msg = el("div", { class: "pmsg bad" });
+      const box = el("div", { class: "panel pwsp", "data-panel": "power_setpoint" }, q.sp.node, msg);
+      m.subscribe(() => { q.update(); msg.textContent = m.error || ""; }, box);
       return box;
     },
   });
