@@ -10,7 +10,13 @@ export function ActivityPage({ query }: { query: URLSearchParams }) {
   const [devices, setDevices] = useState<DeviceSummary[]>([]);
   const [err, setErr] = useState("");
   useEffect(() => { api.devices().then(setDevices, () => {}); }, []);
-  useEffect(() => { setData(null); api.activity({ device, errors }).then(setData, (e) => setErr(String(e))); }, [device, errors]);
+  // only the answer for the current filters is shown, even when an older one arrives later
+  useEffect(() => {
+    let current = true;
+    setData(null); setErr("");
+    api.activity({ device, errors }).then((d) => { if (current) setData(d); }, (e) => { if (current) setErr(String(e)); });
+    return () => { current = false; };
+  }, [device, errors]);
   const set = (k: string, v: string) => { const q = new URLSearchParams(query); if (v) q.set(k, v); else q.delete(k); navigate("/app/activity" + (q.toString() ? "?" + q : "")); };
 
   return (

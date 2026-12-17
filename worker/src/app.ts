@@ -391,8 +391,14 @@ async function serveApp(c: { env: Env; req: { raw: Request; url: string } }): Pr
   if (!c.env.ASSETS) return html(messagePage("benchlink", "The app is not built: run npm run build in worker/app (wrangler dev and deploy do it)."), 503);
   const url = new URL(c.req.url);
   const isAsset = url.pathname.startsWith("/app/assets/");
-  const target = new URL(isAsset ? url.pathname : "/app/index.html", url.origin);
-  const r = await c.env.ASSETS.fetch(new Request(target, { headers: { Accept: "*/*" } }));
+  // The shell is asked for as /app/ (its canonical URL): asking for /app/index.html would get a
+  // redirect from the assets' HTML handling, and forwarding that would loop.
+  const target = new URL(isAsset ? url.pathname : "/app/", url.origin);
+  const r = await c.env.ASSETS.fetch(new Request(target, { headers: { Accept: isAsset ? "*/*" : "text/html" } }));
+  if (r.status >= 300 && r.status < 400) {
+    console.error(`serveApp: assets answered ${r.status} for ${target.pathname}`);
+    return html(messagePage("benchlink", "The app could not be loaded (unexpected redirect)."), 502);
+  }
   const h = new Headers(r.headers);
   h.set("Content-Security-Policy", APP_CSP);
   h.set("X-Content-Type-Options", "nosniff");
