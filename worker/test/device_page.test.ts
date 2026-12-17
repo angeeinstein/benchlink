@@ -1,6 +1,7 @@
 // The device page for a camera: camera view, picture mode, access table, and a script that parses.
 import { describe, expect, it } from "vitest";
 import { devicePage, type DevicePageData } from "../src/control";
+import { PANELS_JS } from "../src/panels";
 import { manifestWithOverrides, validateManifest } from "../src/protocol";
 
 const raw = {
@@ -117,5 +118,21 @@ describe("device page for a power supply: panels", () => {
 
   it("the dashboard asks before an action only when the device marks it confirm or explicit", () => {
     expect(html).toContain(`} else if (a.confirm && !confirm(`);
+  });
+});
+
+describe("panel library", () => {
+  // the library only touches the DOM when a panel is rendered
+  const BLP = new Function(`${PANELS_JS}; return BLP;`)() as { decimals(step: number): number; panelsFor(dev: unknown): { type: string }[] };
+
+  it("keeps every decimal place of a declared step", () => {
+    expect([0.25, 0.05, 0.01, 0.001, 0.1, 1, 1.5, 2, 1e-7, 2.5e-3].map((s) => BLP.decimals(s))).toEqual([2, 2, 2, 3, 1, 0, 1, 0, 7, 4]);
+  });
+
+  it("offers the power panel only to devices with power_output/1, get_status and set_output", () => {
+    const actions = [{ name: "get_status" }, { name: "set_output" }];
+    expect(BLP.panelsFor({ traits: ["power_output/1"], actions }).map((p) => p.type)).toEqual(["power_output"]);
+    expect(BLP.panelsFor({ traits: [], actions })).toEqual([]);
+    expect(BLP.panelsFor({ traits: ["power_output/1"], actions: [{ name: "get_status" }] })).toEqual([]);
   });
 });

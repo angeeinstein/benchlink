@@ -76,7 +76,14 @@ const BLP = (() => {
   };
   const svgEl = (tag, attrs = {}) => { const n = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) n.setAttribute(k, attrs[k]); return n; };
   const byName = (dev) => Object.fromEntries((dev.actions || []).map((a) => [a.name, a]));
-  const decimals = (step) => (!step || step >= 1 ? 0 : Math.min(6, Math.ceil(-Math.log10(step) - 1e-9)));
+  // decimal places of a step as written (0.25 -> 2, 0.05 -> 2, 1.5 -> 1, 1e-7 -> 7), so rounding to
+  // the step keeps every value the device declared
+  const decimals = (step) => {
+    if (!step || !isFinite(step)) return 0;
+    const [mant, exp] = String(step).toLowerCase().split("e");
+    const frac = (mant.split(".")[1] || "").length;
+    return Math.min(12, Math.max(0, frac - (exp ? Number(exp) : 0)));
+  };
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   const fmt = (v, dec) => (v == null || !isFinite(v) ? "–" : Number(v).toFixed(dec));
 
@@ -138,10 +145,12 @@ const BLP = (() => {
       node.setAttribute("aria-checked", value ? "true" : "false");
       node.querySelector(".sw-t").textContent = value == null ? "?" : value ? "ON" : "OFF";
       node.classList.toggle("busy", busy);
-      node.disabled = disabled;
+      // state not known yet (no answer from the device): nothing to switch from
+      node.disabled = disabled || value == null;
+      if (!disabled) node.title = value == null ? "waiting for the device's state" : o.title || "";
     };
     node.addEventListener("click", async () => {
-      if (busy || disabled) return;
+      if (busy || disabled || value == null) return;
       busy = true; show();
       try { await o.onChange(!value); } finally { busy = false; show(); }
     });
@@ -435,7 +444,9 @@ const BLP = (() => {
       const stop = live(dev.id, (d) => {
         if (!box.isConnected) { stop(); return; }
         const was = dev.online;
-        dev.online = d.online; applyLock();
+        dev.online = d.online;
+        if (typeof d.read_only === "boolean") dev.read_only = d.read_only; // switched in another tab
+        applyLock();
         if (d.telemetry_latest) applyTelemetry(d.telemetry_latest);
         // a new warning or alarm (e.g. a tripped protection, which telemetry does not carry): read the status again
         const k = keyOf(d.last_alert);
@@ -449,6 +460,6 @@ const BLP = (() => {
     },
   });
 
-  return { register, panelsFor, render, covers, call, run, live, widgets: { onOff, setpoint, knob, readout }, el };
+  return { register, panelsFor, render, covers, call, run, live, widgets: { onOff, setpoint, knob, readout }, el, decimals };
 })();
 `;
