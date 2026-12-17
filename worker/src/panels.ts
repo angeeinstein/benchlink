@@ -150,17 +150,26 @@ const BLP = (() => {
       const ids = [...subs.keys()];
       const r = await fetch("/dashboard/api/devices" + (ids.length === 1 ? "?id=" + encodeURIComponent(ids[0]) : ""));
       if (!r.ok) return;
-      for (const d of await r.json()) for (const cb of subs.get(d.id) || []) { try { cb(d); } catch (err) { console.error(err); } }
+      for (const d of await r.json()) {
+        for (const s of [...(subs.get(d.id) || [])]) {
+          // a subscription tied to an element ends once the element has left the page
+          if (s.owner && !s.owner.isConnected) { subs.get(d.id).delete(s); continue; }
+          try { s.cb(d); } catch (err) { console.error(err); }
+        }
+        if (subs.get(d.id) && !subs.get(d.id).size) subs.delete(d.id);
+      }
     } catch {}
   }
-  function live(id, cb) {
+  // cb(device summary) every 2 s while the tab is visible; owner: an element whose removal ends it
+  function live(id, cb, owner) {
     if (!subs.has(id)) subs.set(id, new Set());
-    subs.get(id).add(cb);
+    const s = { cb, owner };
+    subs.get(id).add(s);
     if (!pollTimer) {
       pollTimer = setInterval(poll, 2000);
       document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") poll(); });
     }
-    return () => subs.get(id).delete(cb);
+    return () => { if (subs.has(id)) subs.get(id).delete(s); };
   }
 
   // -- widgets ----------------------------------------------------------------------------------
@@ -474,8 +483,7 @@ const BLP = (() => {
       for (const c of dev.telemetry || []) { const m = /^(.+)\.(v|on)$/.exec(c.name); if (m) block(m[1]); }
       if (!blocks.size && !multi) block("out1");
       if (dev.telemetry_latest) applyTelemetry(dev.telemetry_latest);
-      const stop = live(dev.id, (d) => {
-        if (!box.isConnected) { stop(); return; }
+      live(dev.id, (d) => {
         const was = dev.online;
         dev.online = d.online;
         if (typeof d.read_only === "boolean") dev.read_only = d.read_only; // switched in another tab
@@ -486,7 +494,7 @@ const BLP = (() => {
         if ((d.online && !was) || (alertKey !== undefined && k !== alertKey)) refresh();
         alertKey = k;
         showAge();
-      });
+      }, box);
       applyLock();
       refresh();
       return box;
@@ -553,7 +561,7 @@ const BLP = (() => {
       }
       auto.addEventListener("change", () => { token++; if (auto.value !== "0") loop(token); });
       const lock = () => { take.disabled = locked(); auto.disabled = !dev.online; take.title = !dev.online ? "the device is offline" : (spec.access || "normal") === "none" ? "pictures are switched off for this device" : ""; };
-      live(dev.id, (d) => { dev.online = d.online; lock(); });
+      live(dev.id, (d) => { dev.online = d.online; lock(); }, box);
       lock();
       return box;
     },
@@ -577,7 +585,7 @@ const BLP = (() => {
         age.textContent = "newest sample " + new Date(latest.t).toLocaleTimeString();
       };
       show(dev.telemetry_latest);
-      live(dev.id, (d) => show(d.telemetry_latest));
+      live(dev.id, (d) => show(d.telemetry_latest), box);
       return box;
     },
   });
@@ -644,22 +652,24 @@ const BLP = (() => {
         a && a.description ? el("p", { class: "mut desc", title: a.description }, a.description) : null,
         fields.length ? el("div", { class: "fields" }, ...fields.map((f) => f.label)) : null,
         el("div", { class: "picbar" }, btn, access !== "normal" ? el("span", { class: "badge" + (access === "explicit" ? " warn" : "") }, access === "explicit" ? "asks first" : access) : null), out);
+      let running = false; // the device poll must not re-enable the button while a request runs
       const lock = () => {
         const why = !a ? "the device no longer has this action" : !dev.online ? "the device is offline" : a.mutating && dev.read_only ? "the device is read-only" : "";
-        btn.disabled = !!why; btn.title = why;
+        btn.disabled = running || !!why; btn.title = running ? "running…" : why;
       };
       btn.addEventListener("click", async () => {
+        if (running) return;
         let args = {};
         try { for (const f of fields) { const v = f.input.read(); if (v !== undefined) args[f.input.dataset.name] = v; } }
         catch { out.textContent = ""; out.append(el("div", { class: "bad" }, "invalid JSON in a field")); return; }
-        btn.disabled = true; btn.textContent = "Running…";
+        running = true; btn.textContent = "Running…"; lock();
         try {
           const res = await run(dev, p.key, args, { what: p.key });
           if (res.cancelled) return;
           out.textContent = ""; out.append(resultNode(res));
-        } finally { btn.textContent = label; lock(); }
+        } finally { running = false; btn.textContent = label; lock(); }
       });
-      live(dev.id, (d) => { dev.online = d.online; if (typeof d.read_only === "boolean") dev.read_only = d.read_only; lock(); });
+      live(dev.id, (d) => { dev.online = d.online; if (typeof d.read_only === "boolean") dev.read_only = d.read_only; lock(); }, box);
       lock();
       return box;
     },

@@ -12,8 +12,9 @@ import { DEVICE_ID_RE, type ActionSpec, type TelemetryChannel } from "./protocol
 
 export const GRID_COLUMNS = 12;
 export const MAX_TILES = 64;
-export const MAX_ROWS = 400;
 export const MAX_TILE_ROWS = 80;
+// Room for every tile stacked at full height: whatever the page's layout rules produce fits.
+export const MAX_ROWS = MAX_TILES * MAX_TILE_ROWS + 1;
 export const MAX_NAME = 80;
 export const BENCH_ID_RE = /^[A-Za-z0-9_-]{8,24}$/;
 
@@ -186,7 +187,7 @@ main{max-width:none}
 
 export function benchPage(d: { login: string; csrf: string; bench: BenchRow; devices: PanelDevice[]; edit: boolean; flash?: Flash }): string {
   const lay = parseLayout(d.bench.layout);
-  const data = { id: d.bench.id, name: d.bench.name, csrf: d.csrf, layout: lay, devices: d.devices, edit: d.edit, columns: GRID_COLUMNS };
+  const data = { id: d.bench.id, name: d.bench.name, csrf: d.csrf, layout: lay, devices: d.devices, edit: d.edit, columns: GRID_COLUMNS, maxTiles: MAX_TILES, maxTileRows: MAX_TILE_ROWS, maxRows: MAX_ROWS };
   const csrf = `<input type="hidden" name="csrf" value="${e(d.csrf)}">`;
   const body = `<style>${PANELS_CSS}${BENCH_CSS}</style>
 <p style="margin:0 0 12px"><a href="/benches">← All benches</a></p>
@@ -250,15 +251,17 @@ function tileNode(t) {
   head.addEventListener("pointerdown", (ev) => startDrag(ev, t, "move"));
   n.querySelector(".resize").addEventListener("pointerdown", (ev) => startDrag(ev, t, "resize"));
   // keep the online dot of the tile current (the panels poll the same request)
-  if (dev) BLP.live(dev.id, (d) => { const dot = head.querySelector(".dot"); if (dot) dot.classList.toggle("on", d.online); });
+  if (dev) BLP.live(dev.id, (d) => head.querySelector(".dot").classList.toggle("on", d.online), head);
   place(n, t);
   return n;
 }
+const emptyNote = el("div", { class: "bench-empty" }, "This bench is empty. Press “Edit layout”, then “+ Add panel”.");
+function showEmpty() { if (!tiles.length) grid.append(emptyNote); else emptyNote.remove(); }
 function renderAll() {
   grid.textContent = "";
   nodes.clear();
-  if (!tiles.length) grid.append(el("div", { class: "bench-empty" }, "This bench is empty. Press “Edit layout”, then “+ Add panel”."));
   for (const t of tiles) { const n = tileNode(t); nodes.set(t.id, n); grid.append(n); }
+  showEmpty();
 }
 function relayout() { for (const t of tiles) { const n = nodes.get(t.id); if (n) place(n, t); } }
 
@@ -280,9 +283,10 @@ function settle(first) {
     while (t.y > 1) { t.y--; if (tiles.some((o) => o !== t && overlaps(o, t))) { t.y++; break; } }
   }
 }
-const clampTile = (t) => { t.w = Math.max(1, Math.min(COLS, t.w)); t.x = Math.max(1, Math.min(COLS - t.w + 1, t.x)); t.h = Math.max(1, Math.min(80, t.h)); t.y = Math.max(1, Math.min(400, t.y)); };
+const clampTile = (t) => { t.w = Math.max(1, Math.min(COLS, t.w)); t.x = Math.max(1, Math.min(COLS - t.w + 1, t.x)); t.h = Math.max(1, Math.min(B.maxTileRows, t.h)); t.y = Math.max(1, Math.min(B.maxRows, t.y)); };
 function resizeBy(t, dw, dh) { t.w += dw; t.h += dh; clampTile(t); settle(t); relayout(); save(); }
-function remove(t) { tiles = tiles.filter((x) => x !== t); renderAll(); setEditing(true); save(); }
+// only the tile concerned is added or removed: the others keep their state (e.g. a running auto refresh)
+function remove(t) { tiles = tiles.filter((x) => x !== t); nodes.get(t.id)?.remove(); nodes.delete(t.id); settle(null); relayout(); showEmpty(); save(); }
 
 // drag the header to move, the corner to resize; positions snap to the grid
 function startDrag(ev, t, mode) {
@@ -364,12 +368,14 @@ $("#addBtn").addEventListener("click", () => {
 });
 $("#pickerClose").addEventListener("click", () => picker.close());
 function add(dev, p) {
+  if (tiles.length >= B.maxTiles) { picker.close(); state.textContent = "a bench holds at most " + B.maxTiles + " panels"; state.className = "bad"; return; }
   const [w, h] = SIZE[p.type] || [4, 6];
   const id = Math.random().toString(36).slice(2, 10);
   const t = { id, device: dev.id, type: p.type, key: p.key, x: 1, y: tiles.reduce((m, o) => Math.max(m, o.y + o.h), 1), w, h };
   tiles.push(t); settle(t);
   picker.close();
-  renderAll(); setEditing(true); save();
+  const n = tileNode(t); nodes.set(id, n); grid.append(n);
+  relayout(); showEmpty(); save();
   nodes.get(id).scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 

@@ -20,6 +20,7 @@ describe("validateLayout", () => {
       [{ tiles: [tile({ w: 1.5 })] }, "12 columns"],
       [{ tiles: [tile({ h: 0 })] }, "y or h"],
       [{ tiles: [tile({ y: 100000 })] }, "y or h"],
+      [{ tiles: [tile({ h: 81 })] }, "y or h"],
       [{ tiles: [tile({ device: "Bad Id" })] }, "device"],
       [{ tiles: [tile({ type: "<script>" })] }, "panel type"],
       [{ tiles: [tile({ key: "a\nb" })] }, "panel key"],
@@ -28,6 +29,11 @@ describe("validateLayout", () => {
       [{ tiles: Array.from({ length: 65 }, (_, i) => tile({ id: "t" + i })) }, "at most"],
     ];
     for (const [raw, msg] of bad) expect(validateLayout(raw)).toContain(msg);
+  });
+
+  it("accepts every tile stacked at full height (whatever the page's layout rules produce)", () => {
+    const tiles = Array.from({ length: 64 }, (_, i) => tile({ id: "t" + i, x: 1, w: 12, y: 1 + i * 80, h: 80 }));
+    expect(validateLayout({ tiles })).toEqual({ tiles });
   });
 
   it("parseLayout falls back to an empty bench for broken stored JSON", () => {

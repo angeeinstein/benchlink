@@ -238,7 +238,17 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await until(async () => (await bp.locator(".sw").isEnabled()));
     await bp.locator(".sw").click();
     check("browser: the bench's power panel switches the output on", await until(async () => (await status()).enabled === true));
-    await page.locator('.tile[data-panel-type="action"] button', { hasText: "Get limits" }).click();
+    // a slow action: the 2 s device poll must not re-enable its button while it runs
+    await page.route("**/dashboard/api/call", async (route) => {
+      if ((route.request().postData() || "").includes('"get_limits"')) await new Promise((r) => setTimeout(r, 3500));
+      await route.continue().catch(() => {});
+    });
+    const actBtn = page.locator('.tile[data-panel-type="action"] .picbar button');
+    await actBtn.click();
+    await page.waitForTimeout(2800);
+    check("browser: an action's button stays disabled while it runs, even across a device poll", await actBtn.isDisabled());
+    await until(async () => !(await actBtn.isDisabled())); // the slow request has finished
+    await page.unroute("**/dashboard/api/call");
     check("browser: a single-action panel runs its action and shows the result", await until(async () => (await page.locator('.tile[data-panel-type="action"] .actres').textContent()).includes("v_max")));
     check("browser: the live values panel shows the supply's channels", await until(async () => (await page.locator('.tile [data-panel="readouts"]').textContent()).includes("Voltage")));
     check("browser: the bench keeps its name and three panels after a reload", (await page.textContent("#benchTitle")) === "browser bench 2" && (await page.locator(".tile").count()) === 3);
