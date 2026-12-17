@@ -400,7 +400,13 @@ const BLP = (() => {
     // holdUntil: right after the device answered, the hub's newest telemetry may still be from before
     // the change (devices send samples every few seconds); it is not applied for a moment.
     let holdUntil = 0, lastTele = "", alertKey = "last_alert" in dev ? keyOf(dev.last_alert) : undefined, wasOnline = dev.online;
-    const out = (id) => { if (!m.outputs.has(id)) m.outputs.set(id, { id }); return m.outputs.get(id); };
+    // A supply without an "id" argument has one output: every id (status, telemetry, element key) is
+    // that output. With several outputs each id is its own record.
+    const out = (id) => {
+      if (!m.multi) { if (!m.outputs.size) m.outputs.set(id, { id }); return m.outputs.values().next().value; }
+      if (!m.outputs.has(id)) m.outputs.set(id, { id }); return m.outputs.get(id);
+    };
+    m.get = (id) => (m.multi ? m.outputs.get(id) : m.outputs.values().next().value) || {};
     function emit() {
       for (const s of [...subs]) {
         // a subscription tied to an element ends once that element was on the page and has left it
@@ -409,6 +415,8 @@ const BLP = (() => {
       }
     }
     m.subscribe = (fn, owner) => { subs.add({ fn, owner }); fn(m); };
+    // the ids changed (e.g. the first status of a supply with several outputs and no telemetry)
+    m.onIds = (fn) => { let last = m.ids().join(","); subs.add({ fn: () => { const now = m.ids().join(","); if (now !== last) { last = now; fn(); } } }); };
     m.lock = () => {
       const s = (A.set_output && A.set_output.access) || "normal";
       return !dev.online ? "the device is offline" : dev.read_only ? "the device is read-only" : s === "none" ? "only on the device itself" : "";
@@ -475,7 +483,7 @@ const BLP = (() => {
     };
     m.canReset = () => !!(A.reset_protection && (A.reset_protection.access || "normal") !== "none");
     // until the first answer: outputs and last values from the telemetry the page was rendered with
-    for (const c of dev.telemetry || []) { const r = /^(.+)\.(v|on)$/.exec(c.name); if (r) out(r[1]); }
+    for (const id of declaredIds(dev)) out(id);
     if (!m.outputs.size && !m.multi) out("out1");
     if (dev.telemetry_latest) applyTelemetry(dev.telemetry_latest);
     live(dev.id, (d) => {
@@ -495,10 +503,21 @@ const BLP = (() => {
   }
   const isPower = (dev) => { const A = byName(dev); return (dev.traits || []).includes("power_output/1") && A.get_status && A.set_output; };
   const ageText = (t) => { if (!t) return ""; const s = Math.round((Date.now() - t) / 1000); return "measured " + (s < 2 ? "just now" : s < 120 ? s + " s ago" : Math.round(s / 60) + " min ago"); };
-  // output ids a supply offers before the page has asked it: from its telemetry channels
+  // Output ids known before asking the device: the enum of set_output's "id" argument, else the
+  // telemetry channels (<id>.v, <id>.on).
+  function declaredIds(dev) {
+    const A = byName(dev), idSpec = A.set_output && A.set_output.input_schema && A.set_output.input_schema.properties && A.set_output.input_schema.properties.id;
+    if (idSpec && Array.isArray(idSpec.enum) && idSpec.enum.length) return idSpec.enum.map(String);
+    return [...new Set((dev.telemetry || []).map((c) => /^(.+)\.(v|on)$/.exec(c.name)).filter(Boolean).map((r) => r[1]))];
+  }
+  // The outputs a supply's elements are offered for: one element set for a single-output supply;
+  // with several outputs, the declared ids, else those the page's model has learnt from get_status.
   function powerIds(dev) {
-    const ids = [...new Set((dev.telemetry || []).map((c) => /^(.+)\.(v|on)$/.exec(c.name)).filter(Boolean).map((r) => r[1]))];
-    return ids.length ? ids : ["out1"];
+    const A = byName(dev), multi = !!(A.set_output && A.set_output.input_schema && A.set_output.input_schema.properties && A.set_output.input_schema.properties.id);
+    const ids = declaredIds(dev);
+    if (!multi) return [ids[0] || "out1"];
+    if (ids.length) return ids;
+    return powerModels.has(dev.id) ? powerModels.get(dev.id).ids() : [];
   }
   const SETPOINTS = [["voltage_v", "Voltage setpoint", "V", "v_set", "v_max", 60], ["current_a", "Current limit", "A", "i_set", "i_max", 10]];
   function setpointFor(m, id, key, extra) {
@@ -506,14 +525,14 @@ const BLP = (() => {
     const spec = m.props[key] || {}, ui = spec.ui || {};
     const sp = setpoint({ label: (m.multi ? id + " · " : "") + label, unit: ui.unit || unit, min: spec.minimum ?? 0, max: spec.maximum ?? dflt,
       step: ui.step || (spec.type === "integer" ? 1 : 0.01), onCommit: (v) => m.setOutput(id, { [key]: v }, extra.log), ...extra });
-    return { sp, update: () => { const x = m.outputs.get(id) || {}; sp.set(x[field]); if (m.limits[limit] != null) sp.setLimit(m.limits[limit]); const why = m.lock(); sp.disable(!!why, why); } };
+    return { sp, update: () => { const x = m.get(id); sp.set(x[field]); if (m.limits[limit] != null) sp.setLimit(m.limits[limit]); const why = m.lock(); sp.disable(!!why, why); } };
   }
   function switchFor(m, id, log) {
     // the device's answer arrives while the switch is still busy: show it once the click is done
     const sw = onOff({ title: "Switch " + id + " on or off", onChange: (v) => m.setOutput(id, { enabled: v }, log).catch(() => {}).finally(() => setTimeout(update, 0)) });
     const mode = el("span", { class: "mode" }, "–");
     function update() {
-      const x = m.outputs.get(id) || {}, why = m.lock();
+      const x = m.get(id), why = m.lock();
       if (!sw.busy) sw.set(x.enabled);
       sw.disable(!!why, why);
       mode.textContent = x.mode || "–"; mode.className = "mode " + (x.mode || "");
@@ -554,7 +573,7 @@ const BLP = (() => {
         const node = el("div", { class: "pw-out", "data-output": id }, title,
           el("div", { class: "pw-top" }, s.sw.node, s.mode, el("div", { class: "pw-meas" }, v.node, i.node, pw.node)),
           el("div", { class: "sps" }, ...sps.map((x) => x.sp.node)));
-        const b = { update: () => { const x = m.outputs.get(id) || {}; s.update(); v.set(x.v); i.set(x.i); pw.set(x.p); i.hot(x.mode === "CC"); for (const q of sps) q.update(); } };
+        const b = { update: () => { const x = m.get(id); s.update(); v.set(x.v); i.set(x.i); pw.set(x.p); i.hot(x.mode === "CC"); for (const q of sps) q.update(); } };
         outsBox.append(node); blocks.set(id, b);
         return b;
       }
@@ -816,6 +835,6 @@ const BLP = (() => {
     },
   });
 
-  return { register, panelsFor, render, preview, covers, call, run, live, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap };
+  return { register, panelsFor, render, preview, covers, call, run, live, powerModel, isPower, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap };
 })();
 `;

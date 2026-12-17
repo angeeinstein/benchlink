@@ -97,3 +97,22 @@ describe("panels on the bench and on the device page", () => {
     expect(BLP.panelsFor(camera, "bench").map((p) => p.type + ":" + p.key)).toEqual(["picture:capture:front", "picture:capture:desk", "action:get_info"]);
   });
 });
+
+describe("power supply outputs in the library", () => {
+  const BLP = new Function(`${PANELS_JS}; return BLP;`)() as { panelsFor(dev: unknown, where?: string): { type: string; key: string }[] };
+  const sw = (dev: unknown) => BLP.panelsFor(dev, "bench").filter((p) => p.type === "power_switch").map((p) => p.key);
+  const base = { traits: ["power_output/1"], telemetry: [] };
+  const single = { ...base, actions: [{ name: "get_status" }, { name: "set_output", input_schema: { properties: { voltage_v: {} } } }] };
+  const multi = (id: unknown) => ({ ...base, actions: [{ name: "get_status" }, { name: "set_output", input_schema: { properties: { id, voltage_v: {} } } }] });
+
+  it("a single-output supply gets one set of elements, named after its telemetry output if it has one", () => {
+    expect(sw(single)).toEqual(["out1"]);
+    expect(sw({ ...single, telemetry: [{ name: "main.v" }] })).toEqual(["main"]);
+  });
+
+  it("a supply with several outputs: the declared ids, else the telemetry ids, else none until its status is known", () => {
+    expect(sw(multi({ type: "string", enum: ["ch1", "ch2"] }))).toEqual(["ch1", "ch2"]);
+    expect(sw({ ...multi({ type: "string" }), telemetry: [{ name: "ch1.v" }, { name: "ch2.on" }] })).toEqual(["ch1", "ch2"]);
+    expect(sw(multi({ type: "string" }))).toEqual([]);
+  });
+});

@@ -321,8 +321,12 @@ const headTitle = (p) => p.title.replace(/ \((slider|knob)\)$/, "");
 function panelFor(t) {
   const dev = devs.get(t.device);
   if (!dev) return { dev: null, p: null };
-  const p = BLP.panelsFor(dev, "bench").find((q) => q.type === t.type && q.key === t.key && (!q.opts || !q.opts.style || (t.opts && t.opts.style) === q.opts.style)) ||
+  let p = BLP.panelsFor(dev, "bench").find((q) => q.type === t.type && q.key === t.key && (!q.opts || !q.opts.style || (t.opts && t.opts.style) === q.opts.style)) ||
     BLP.panelsFor(dev, "bench").find((q) => q.type === t.type && q.key === t.key);
+  // a supply with several outputs and no declared ids learns them from its first status: until then
+  // its saved elements are shown for the output they name
+  if (!p && BLP.isPower(dev) && (t.type === "power_switch" || t.type === "power_setpoint"))
+    p = { type: t.type, key: t.key, title: t.type === "power_switch" ? "Output switch " + t.key : "Setpoint " + t.key.replace(":", " ") };
   return { dev, p: p ? { ...p, opts: { ...(p.opts || {}), ...(t.opts || {}) } } : null };
 }
 function tileNode(t) {
@@ -478,7 +482,13 @@ $("#addBtn").addEventListener("click", () => { lib.hidden = !lib.hidden; if (!li
 $("#libClose").addEventListener("click", () => { lib.hidden = true; });
 $("#libSearch").addEventListener("input", () => fillLibrary());
 const GROUPS = [["Panels", ["power_output", "picture", "readouts"]], ["Controls", ["power_switch", "power_setpoint"]], ["Values", ["value"]], ["Actions", ["action"]]];
+const watched = new Set();
 function fillLibrary() {
+  // power supplies: the page's model learns their outputs; the library follows when they change
+  for (const dev of devs.values()) if (BLP.isPower(dev) && !watched.has(dev.id)) {
+    watched.add(dev.id);
+    BLP.powerModel({ ...dev }).onIds(() => { if (!lib.hidden) fillLibrary(); });
+  }
   const list = $("#libList"), q = $("#libSearch").value.trim().toLowerCase();
   list.textContent = "";
   for (const dev of devs.values()) {
