@@ -801,6 +801,18 @@ def main() -> int:
         check("exact ping gets the auto-response pong", c.recv(timeout=5) == '{"type":"pong"}')
         c.send('{"type":"brand_new"}')
         check("unknown message type answered with error", json.loads(c.recv(timeout=5)).get("code") == "unknown_type")
+    # binary frames carry remote-screen data only; a device that offers no remote screen is closed for one
+    with wsc.connect(ws_url + "?device_id=esp32-test", proxy=None) as c:
+        c.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "esp32-test", "agent_version": "esp", "key": key2, "manifest": manifest}))
+        welcome = json.loads(c.recv(timeout=5))
+        c.send(bytes([1, 0, 1]) + b"\x00\x00\x00\x01\x65")
+        try:
+            while True:
+                c.recv(timeout=5)
+        except Exception:
+            pass
+        check("a device without a remote screen is closed for a binary frame (4400); the hub offers the feature",
+              c.close_code == 4400 and "remote_screen" in welcome.get("features", []), f"{c.close_code} {welcome.get('features')}")
 
     kid = next(k["id"] for k in device_detail(admin, "mho934")["keys"] if not k["revoked_at"])
     st, r = jpost(admin, f"/dashboard/api/keys/{kid}/revoke", csrf)

@@ -17,8 +17,10 @@
   files.
 - Real instrument: read-only queries are always fine. Before the first time anything changes the
   scope's settings beyond the waveform export settings (`:WAV:SOUR/MODE/FORM/POIN/STAR/STOP`), tell
-  the owner. benchlink relays SCPI only and must never expose other services of a device (ADB, SSH,
-  web control, ...).
+  the owner. benchlink relays SCPI, and a device's screen only through the remote screen
+  (docs/PROTOCOL.md section 3.11): opt-in per device in its agent's configuration, dashboard only
+  (never MCP), and only the web control's screen stream and taps (`/ws/display`, `/ws/control`).
+  It must never expose other services of a device (ADB, SSH, the rest of its web interface, ...).
 - Ask before anything that needs the owner's accounts (GitHub OAuth app, Cloudflare dashboard,
   secrets).
 - Non-secret Worker settings go into `vars` in `worker/wrangler.jsonc`: plain variables set only

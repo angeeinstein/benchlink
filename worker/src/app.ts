@@ -288,6 +288,7 @@ app.post("/dashboard/api/device/:id/readonly", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { read_only?: unknown };
   if (typeof body.read_only !== "boolean") return noStoreJson({ ok: false, error: "give read_only: true or false" }, 400);
   await db.setReadOnly(c.env.DB, id, body.read_only);
+  await hub(c.env, id).setReadOnly(body.read_only); // a remote screen open now follows it at once
   return noStoreJson({ ok: true, read_only: body.read_only });
 });
 
@@ -541,6 +542,23 @@ app.post("/dashboard/api/call", async (c) => {
 });
 
 // -- devices ------------------------------------------------------------------------------------
+
+/** A device's remote screen (PROTOCOL.md section 3.11) for the dashboard only (MCP has no way to it):
+ *  a logged-in session, the same origin (browsers send Origin on WebSocket upgrades) and the CSRF
+ *  token as a query parameter (a browser WebSocket cannot carry headers). */
+app.get("/dashboard/api/device/:id/screen", async (c) => {
+  const req = c.req.raw;
+  if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("WebSocket upgrade required", { status: 426 });
+  const s = await readSession(c.env, req);
+  if (!s) return new Response("not logged in", { status: 401 });
+  if (req.headers.get("Origin") !== new URL(req.url).origin) return new Response("cross-origin request refused", { status: 403 });
+  if (c.req.query("csrf") !== s.csrf) return new Response("invalid CSRF token, reload the page", { status: 403 });
+  const id = c.req.param("id");
+  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return new Response("unknown device", { status: 404 });
+  // Only these headers reach the Durable Object; nothing the browser sent is trusted there.
+  const inner = new Request(new URL("/viewer", req.url), { headers: { Upgrade: "websocket", "X-Benchlink-Device": id, "X-Benchlink-Viewer": s.login } });
+  return hub(c.env, id).fetch(inner);
+});
 
 app.get("/device/connect", async (c) => {
   const req = c.req.raw;

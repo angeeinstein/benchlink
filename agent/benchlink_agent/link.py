@@ -13,6 +13,7 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 from . import AGENT_VERSION, protocol
 from .config import Config, DeviceConfig
 from .drivers import ActionError, Driver
+from .remote_screen import ScreenRelay
 from .scpi import _reason
 
 STABLE_AFTER_S = 30.0
@@ -236,6 +237,14 @@ class DeviceLink:
                     last_send = time.monotonic()
                 await asyncio.sleep(max(0.0, period - (time.monotonic() - t0)))
 
+        # the remote screen, if the owner switched it on and the hub understands it (PROTOCOL.md 3.11)
+        relay = None
+        if self.driver.remote_screen_url and "remote_screen" in self.features:
+            async def send_text(m: dict) -> None:
+                await ws.send(protocol.dumps(m))
+
+            relay = ScreenRelay(self.driver.remote_screen_url, send_text, ws.send, self.max_frame_bytes, self.log)
+
         worker_task = asyncio.ensure_future(worker())
         pinger_task = asyncio.ensure_future(pinger())
         extra = [asyncio.ensure_future(event_sender())]
@@ -270,6 +279,21 @@ class DeviceLink:
                     remaining = [m for m in _drain(queue) if m.get("id") != msg.get("id")]
                     for m in remaining:
                         queue.put_nowait(m)
+                elif t in ("screen_open", "screen_input", "screen_close"):
+                    sid = msg.get("sid")
+                    if not isinstance(sid, int) or not 0 < sid < 65536:
+                        await ws.send(protocol.dumps(protocol.error("bad_message", "screen messages need a sid 1-65535")))
+                    elif relay is None:
+                        if t == "screen_open":
+                            await ws.send(protocol.dumps({"type": "screen_closed", "sid": sid, "reason": "the remote screen is not switched on for this device (remote_screen = true in agent.toml)"}))
+                    elif t == "screen_open":
+                        await relay.open(sid)
+                    elif t == "screen_close":
+                        await relay.close(sid)
+                    else:
+                        x, y = msg.get("x"), msg.get("y")
+                        if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+                            relay.input(sid, str(msg.get("event")), x, y)
                 elif t == "ping":
                     await ws.send(protocol.PONG_FRAME)
                 elif t in ("pong", "welcome"):
@@ -281,6 +305,8 @@ class DeviceLink:
         except ConnectionClosed:
             pass
         finally:
+            if relay is not None:
+                await relay.close(None)
             for task in (worker_task, pinger_task, *extra, *side_tasks):
                 task.cancel()
             cur = state["current"]

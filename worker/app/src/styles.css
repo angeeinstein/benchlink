@@ -200,3 +200,16 @@ button.danger{border-color:var(--bad);color:var(--bad)}
 
 /* long words without spaces (e.g. an error listing ["CHAN1","CHAN2",…]) wrap instead of widening the page */
 .entry,.logentry,.result,.notice{overflow-wrap:anywhere;min-width:0}
+
+/* device header buttons; the remote screen */
+.headbtns{display:flex;flex-direction:column;gap:8px;align-items:stretch}
+.rscreen{display:flex;flex-direction:column;gap:10px}
+.rhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rhead h1{margin:0}
+.rhead .grow{flex:1}
+/* as wide as fits, and never taller than the window (below the top bar and the heading) */
+.rstage{position:relative;width:min(100%, calc((100dvh - 190px) * var(--ar, 1.7)));margin:0 auto;background:#000;border-radius:10px;overflow:hidden}
+.rstage canvas{display:block;width:100%;height:100%;touch-action:none;cursor:pointer}
+.rstage:fullscreen{max-width:none;border-radius:0;display:flex;align-items:center;justify-content:center}
+.rstage:fullscreen canvas{width:auto;height:auto;max-width:100vw;max-height:100vh;aspect-ratio:auto}
+.rover{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:20px;text-align:center;color:#fff;background:rgba(0,0,0,.6)}

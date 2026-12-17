@@ -23,6 +23,9 @@ host = "192.0.2.10"            # the scope's IP address (port 5555 = SCPI)
 port = 5555
 timeout_s = 5
 # description = "Rigol MHO934 on the bench"   # optional, shown to the model
+# remote_screen = true         # the scope's own screen in the dashboard, operated by tapping (its web
+#                              # control: only ws://host/ws/display and /ws/control; dashboard only)
+# remote_screen_url = "ws://192.0.2.10"   # optional, if the web control is elsewhere (default ws://<host>)
 
 [device.options]
 channels = 4

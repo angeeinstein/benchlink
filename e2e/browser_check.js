@@ -478,6 +478,83 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: Reset protection in the panel clears it", cleared && (await api("get_status")).content[0].data.protection === null);
     await devPage.close();
   }
+  // remote screen (PROTOCOL.md section 3.11): a simulated scope whose agent relays the stand-in web control
+  const scr = process.env.BENCHLINK_SCREEN_DEVICE;
+  if (scr) {
+    const wait = async (fn, ms = 10000) => { for (let t = 0; t < ms; t += 200) { if (await fn()) return true; await page.waitForTimeout(200); } return false; };
+    const japi = (path, body) => page.evaluate(async ([path, body]) => {
+      const { csrf } = await (await fetch("/dashboard/api/me")).json();
+      return (await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify(body) })).json();
+    }, [path, body]);
+    await wait(async () => (await (await ctx.request.get(`${HUB}/dashboard/api/devices?id=${scr}`)).json())[0]?.online, 20000);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`${HUB}/app/devices/${scr}`);
+    const rsBtn = page.locator("[data-remote-screen]");
+    check("browser: a device with a remote screen offers it on its page", await wait(async () => await rsBtn.isVisible()));
+    await rsBtn.click();
+    await page.waitForURL(`${HUB}/app/devices/${scr}/screen`);
+    const pixel = async (p = page) => p.evaluate(() => { const c = document.querySelector(".rstage canvas"); if (!c) return [0, 0, 0]; const d = c.getContext("2d").getImageData(c.width / 2, c.height / 2, 1, 1).data; return [d[0], d[1], d[2]]; }).catch(() => [0, 0, 0]);
+    const isRed = ([r, g, b]) => r > 180 && g < 80 && b < 80, isBlue = ([r, g, b]) => b > 180 && r < 80 && g < 80;
+    check("browser: the remote screen shows the instrument's picture (H.264 decoded in the browser)", await wait(async () => isRed(await pixel()) || isBlue(await pixel())), JSON.stringify(await pixel()));
+    check("browser: the remote screen shows its frame rate and data rate", await wait(async () => /[1-9]\d* fps/.test((await page.locator("[data-stats]").textContent().catch(() => "")) || "")));
+    const before = isRed(await pixel()) ? "red" : "blue";
+    const box = await page.locator(".rstage canvas").boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    check("browser: a tap on the remote screen reaches the instrument (its picture changes)", await wait(async () => (before === "red" ? isBlue : isRed)(await pixel())));
+    // read-only: the screen can be watched, taps are refused
+    await japi(`/dashboard/api/device/${scr}/readonly`, { read_only: true });
+    await page.goto(`${HUB}/app/devices/${scr}/screen`);
+    await wait(async () => isRed(await pixel()) || isBlue(await pixel()));
+    const colour = isRed(await pixel()) ? "red" : "blue";
+    check("browser: a read-only device's remote screen is marked watch only", await wait(async () => await page.locator(".rhead .badge", { hasText: "watch only" }).isVisible()));
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    check("browser: ...and a tap is refused, the instrument is not touched", await wait(async () => (await page.locator(".rscreen .notice").textContent().catch(() => "")).includes("read-only")) && (colour === "red" ? isRed : isBlue)(await pixel()));
+    // every input event is checked, not only the start of a touch: a release without a press (the
+    // stand-in web control switches colour on release) must not reach the instrument either
+    const sent = await page.evaluate(async (id) => {
+      const { csrf } = await (await fetch("/dashboard/api/me")).json();
+      const w = new WebSocket(`${location.origin.replace("http", "ws")}/dashboard/api/device/${id}/screen?csrf=${encodeURIComponent(csrf)}`);
+      w.binaryType = "arraybuffer";
+      await new Promise((res, rej) => { w.onmessage = (e) => { if (typeof e.data === "string" && JSON.parse(e.data).type === "ready") res(); }; w.onerror = rej; });
+      for (const event of ["move", "up", "up"]) w.send(JSON.stringify({ type: "input", event, x: 500, y: 300 }));
+      await new Promise((r) => setTimeout(r, 1500));
+      w.close();
+      return true;
+    }, scr).catch((e) => String(e));
+    await page.goto(`${HUB}/app/devices/${scr}/screen`);
+    await wait(async () => isRed(await pixel()) || isBlue(await pixel()));
+    check("browser: ...and neither is a release or a move without a press", sent === true && (colour === "red" ? isRed : isBlue)(await pixel()), `${sent} expected ${colour} ${JSON.stringify(await pixel())}`);
+    await japi(`/dashboard/api/device/${scr}/readonly`, { read_only: false });
+    // a connection to the device's address that never authenticates must not end the session
+    await page.evaluate((id) => new Promise((res) => {
+      const w = new WebSocket(`${location.origin.replace("http", "ws")}/device/connect?device_id=${id}`);
+      w.onopen = () => { w.close(); setTimeout(res, 300); }; w.onerror = () => res();
+    }), scr);
+    await page.waitForTimeout(1500);
+    check("browser: an unauthenticated connection to the device's address does not end the remote screen",
+      !(await page.locator(".rover").textContent().catch(() => "")).includes("disconnected") && (isRed(await pixel()) || isBlue(await pixel())), await page.locator(".rover").textContent().catch(() => ""));
+    // one viewer at a time: a second one takes over
+    const other = await ctx.newPage();
+    await other.goto(`${HUB}/app/devices/${scr}/screen`);
+    check("browser: a second viewer takes over the remote screen; the first is told", await wait(async () => (await page.locator(".rover").textContent().catch(() => "")).includes("opened somewhere else")) && await wait(async () => isRed(await pixel(other)) || isBlue(await pixel(other))));
+    await other.close();
+    const audit = (await (await ctx.request.get(`${HUB}/dashboard/api/activity?device=${scr}&limit=50`)).json()).audit.filter((a) => a.action === "remote_screen");
+    check("browser: remote screen sessions are in the audit log (opened and closed)", audit.some((a) => a.args.includes('"open"')) && audit.some((a) => a.args.includes('"close"')), JSON.stringify(audit.slice(0, 3)));
+    // a device without one: no button, and the screen address says so
+    if (psu) {
+      await page.goto(`${HUB}/app/devices/${psu}`);
+      await page.locator(".devhead").waitFor();
+      check("browser: a device without a remote screen offers none", (await page.locator("[data-remote-screen]").count()) === 0);
+      await page.goto(`${HUB}/app/devices/${psu}/screen`);
+      check("browser: ...and its screen address explains why", await wait(async () => (await page.locator(".rover").textContent().catch(() => "")).includes("offers no remote screen")));
+    }
+    // the hub's WebSocket needs the CSRF token
+    const refused = await page.evaluate((id) => new Promise((res) => {
+      const w = new WebSocket(`${location.origin.replace("http", "ws")}/dashboard/api/device/${id}/screen?csrf=wrong`);
+      w.onopen = () => res(false); w.onerror = () => res(true);
+    }), scr);
+    check("browser: the remote screen refuses a connection without the CSRF token", refused);
+  }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 
   await browser.close();

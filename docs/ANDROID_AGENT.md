@@ -14,8 +14,11 @@ PC. This is the design (status at the end); `PROTOCOL.md` is the contract it imp
   (Settings changed on the instrument over SCPI stay as they were set: that is normal operation.)
 - **Generic.** Works on any Android instrument with a local SCPI interface. Instrument knowledge
   sits in profiles and modules, not in the app core.
-- **SCPI only.** The app relays SCPI to the hosts it is configured for and nothing else: no ADB,
-  shell, file access or other services of the instrument are ever reachable through benchlink.
+- **SCPI, and the screen if switched on.** The app relays SCPI to the hosts it is configured for
+  and, if the owner switches the remote screen on (docs/PROTOCOL.md section 3.11), the screen stream
+  and taps of the instrument's own web control (on the MHO900 `ws://127.0.0.1/ws/display` and
+  `/ws/control`), for the dashboard only. Nothing else: no ADB, shell, file access, the rest of the
+  web interface or other services of the instrument are ever reachable through benchlink.
 - **No user interface needed on the instrument.** Setup and updates from a PC over ADB; the state
   is visible in the benchlink dashboard.
 

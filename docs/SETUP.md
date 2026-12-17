@@ -262,6 +262,65 @@ steps that change the scope's state.
 
 ---
 
+## 10. Remote screen (optional)
+
+The Rigol MHO900's web control shows the scope's screen in a browser and takes clicks on it.
+benchlink can relay exactly that part to the dashboard: **Remote screen** on the device page shows
+the live screen, and a tap or click on it is a touch on the scope. It is for you in the dashboard
+only; Claude cannot open it.
+
+1. In the agent window, tick **Remote screen in the dashboard** for the scope (or add
+   `remote_screen = true` to its `[[device]]` in `agent.toml`). The agent then connects to the
+   scope's web control at `ws://<host>` (option `remote_screen_url` for another address), and only
+   to its screen stream (`/ws/display`) and taps (`/ws/control`): nothing else of the scope's web
+   interface, such as its network settings, is reachable through benchlink.
+2. Restart the agent. The device page shows **Remote screen** while the scope is online.
+
+What to expect:
+
+- One viewer at a time: opening it on another device ends the first one. A session ends after
+  30 minutes; **Open again** starts a new one. Every session is in **Activity** (`remote_screen`).
+- Changes made on the remote screen bypass benchlink's per-action settings (as on the scope
+  itself). A **read-only** device can be watched but not operated.
+- The stream is H.264, about 2–5 Mbit/s while the picture moves (roughly 1–2 GB per hour, worth
+  knowing on a phone hotspot). It runs in Chrome, Edge, Safari 16.4 or newer and Firefox 130 or
+  newer.
+- On Cloudflare's free plan a few hours of remote screen a day fit within the Durable Object
+  limits (the agent bundles the video into about 10 messages a second).
+
+Because the remote screen makes the scope operable from anywhere you are logged in, consider
+putting Cloudflare Access in front of the dashboard (next section).
+
+---
+
+## Extra protection: Cloudflare Access in front of the dashboard
+
+With the GitHub login (the default), you can add Cloudflare Access as a second login in front of
+the dashboard, without changing benchlink: Access then asks for your Zero Trust login before the
+dashboard, its API and the remote screen can even be reached. Claude's MCP connection and the
+devices keep working, because their paths are let through (they have their own login: GitHub
+OAuth for Claude, device keys for the devices). Zero Trust is free for up to 50 users.
+
+1. Zero Trust → **Access controls** → **Applications** → **Add an application** → **Self-hosted**:
+   domain `bench.<your-domain>` (no path), policy **Allow** with your email.
+2. One more **Self-hosted** application per path below, each with a policy of action **Bypass**,
+   include **Everyone** (the more specific path wins over step 1):
+
+   | Path | Used by |
+   |---|---|
+   | `mcp` | Claude's MCP requests |
+   | `authorize`, `token`, `register`, `.well-known` | the OAuth flow of MCP clients |
+   | `callback` | GitHub's answer to that flow (also covers `callback/dashboard`, the dashboard login's own GitHub answer; harmless, since it only completes a login that started behind Access) |
+   | `device/connect` | the agents and devices |
+
+3. Nothing to change in the Worker (`AUTH_MODE` stays `github`). Open the dashboard: you see the
+   Access login first, then GitHub's. In claude.ai nothing changes.
+
+Check afterwards: the dashboard asks for the Access login in a private window, Claude can still
+list your devices, and the agent stays online.
+
+---
+
 ## Alternative: Cloudflare Access
 
 Use your existing Cloudflare Zero Trust login instead of GitHub. Access does the login for the

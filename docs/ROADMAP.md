@@ -308,6 +308,11 @@ Ideas, roughly in order:
      requests in a row folded into one line, "Show more"; the device page's jump bar; on/off
      channels shown as ON/OFF (also in charts, as steps); charts start at the first sample and are
      easier to read; a notice while benchlink cannot be reached; long texts wrap on phones;
+   - done: **remote screen** (docs/PROTOCOL.md section 3.11): a device's own screen, live and
+     operated by tapping, e.g. the MHO900's web control (H.264, decoded in the browser with
+     WebCodecs); opt-in in the agent, dashboard only, one viewer, audited, 30-minute sessions,
+     watch only on read-only devices. The Python agent relays it; the Android agent on the scope
+     itself is next (docs/ANDROID_AGENT.md);
    - next: the panel library (`worker/src/panels.ts`, plain JavaScript shared with the earlier
      pages) as TypeScript components of the app.
 

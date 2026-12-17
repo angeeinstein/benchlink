@@ -27,7 +27,9 @@ In the window:
 - **Devices**: or add one per instrument by hand. Device id and key come from the dashboard
   (*Add device*, or *New key* on the device page). Pick the driver; for a scope enter its IP address, or tick
   **Built-in simulated scope** to test without hardware (no second program needed). The
-  simulated power supply (`sim_psu`) needs no instrument at all.
+  simulated power supply (`sim_psu`) needs no instrument at all. **Remote screen in the
+  dashboard** relays the scope's own screen (its web control: only the screen stream and taps) to
+  the dashboard's **Remote screen** page; the simulated scope has a stand-in for it.
 - **Test instrument** asks the selected instrument for its identity (read-only, without the hub).
 - **Start agent** connects all enabled devices; the list shows each one's state (connected, or
   why not, e.g. "key rejected"). Tick **Start the agent when this window opens** for everyday use.

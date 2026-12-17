@@ -69,6 +69,7 @@ def save_gui_settings(s: dict) -> None:
 # (key, label, type, default). Top-level fields of [[device]] and fields of [device.options].
 
 SIMULATE = ("simulate", "Use the built-in simulated scope", "bool", False)
+REMOTE_SCREEN = ("remote_screen", "Remote screen in the dashboard", "bool", False)
 HOST = ("host", "Instrument IP address", "str", "")
 PORT = ("port", "SCPI port", "int", 5555)
 TIMEOUT = ("timeout_s", "Timeout (s)", "float", 5.0)
@@ -76,7 +77,7 @@ TIMEOUT = ("timeout_s", "Timeout (s)", "float", 5.0)
 DRIVER_FORMS: dict[str, dict] = {
     "rigol_mho": {
         "title": "Rigol MHO900 oscilloscope",
-        "fields": [SIMULATE, HOST, PORT, TIMEOUT],
+        "fields": [SIMULATE, HOST, PORT, TIMEOUT, REMOTE_SCREEN],
         "options": [("channels", "Channels", "int", 4)],
     },
     "scpi_raw": {
@@ -627,6 +628,9 @@ class AgentApp:
             if key == "simulate":
                 row += 1
                 self._note("Starts a simulated Rigol MHO934 inside this agent: no instrument and no address needed.", row)
+            elif key == "remote_screen":
+                row += 1
+                self._note("Relays the scope's own screen (its web control) to the benchlink dashboard, where you can operate it by tapping. Only the dashboard can open it, never Claude.", row)
         else:
             self._label(text, row)
             v = tk.StringVar(value="" if target.get(key) is None else str(target.get(key)))
