@@ -24,12 +24,21 @@ describe("h264", () => {
     // the MHO900's own SPS: Baseline, level 3.1
     expect(codecFromSps(new Uint8Array([0, 0, 0, 1, 0x27, 0x42, 0x00, 0x1f]))).toBe("avc1.42001f");
   });
-  it("builds one picture per slice, parameter sets in front of the key picture", () => {
+  it("builds one picture per single-slice frame, parameter sets in front of the key picture", () => {
     const pics = new PictureBuilder().push(stream);
     expect(pics.map((p) => p.key)).toEqual([true, false, false]);
     expect(pics[0].codec).toBe("avc1.42c01f");
     expect(splitNals(pics[0].data).map(nalType)).toEqual([7, 8, 6, 5]);
     expect([...pics[1].data]).toEqual(p1);
+  });
+  it("keeps the slices of one picture together (first_mb_in_slice > 0 continues a picture)", () => {
+    const idr2 = [...SC4, 0x65, 0x40, 0x11]; // first_mb_in_slice = 1: same picture
+    const p1b = [...SC3, 0x41, 0x40, 0x22];
+    const pics = new PictureBuilder().push(new Uint8Array([...sps, ...pps, ...idr, ...idr2, ...p1, ...p1b, ...p2]));
+    expect(pics.map((p) => p.key)).toEqual([true, false, false]);
+    expect(splitNals(pics[0].data).map(nalType)).toEqual([7, 8, 5, 5]);
+    expect([...pics[1].data]).toEqual([...p1, ...p1b]);
+    expect([...pics[2].data]).toEqual(p2);
   });
   it("keeps parameter sets that arrived in an earlier message", () => {
     const b = new PictureBuilder();

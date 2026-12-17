@@ -32,32 +32,50 @@ export interface Picture {
   codec?: string;
 }
 
-/** Collects NAL units into pictures: SPS (7), PPS (8) and SEI (6) go with the next picture,
- *  every slice (1 or 5) ends one. Other NAL units are dropped. */
+/** Collects NAL units into pictures (one WebCodecs chunk each). SPS (7), PPS (8) and SEI (6) go
+ *  with the next picture; the slices (1 or 5) of one picture stay together: a slice whose
+ *  first_mb_in_slice is 0 starts a new picture, and so do parameter sets, an access unit delimiter
+ *  (9) and the end of a message (the relay sends whole access units). Other NAL units are dropped. */
 export class PictureBuilder {
   private pending: Uint8Array[] = [];
   private codec: string | undefined;
 
   push(buf: Uint8Array): Picture[] {
     const out: Picture[] = [];
+    let slices: Uint8Array[] = [];
+    let key = false;
+    const emit = () => {
+      if (!slices.length) return;
+      const data = new Uint8Array(slices.reduce((n, p) => n + p.length, 0));
+      let o = 0;
+      for (const p of slices) {
+        data.set(p, o);
+        o += p.length;
+      }
+      out.push(key ? { key: true, data, codec: this.codec } : { key: false, data });
+      slices = [];
+      key = false;
+    };
     for (const nal of splitNals(buf)) {
       const t = nalType(nal);
-      if (t === 7) {
-        this.codec = codecFromSps(nal);
+      if (t === 7 || t === 8 || t === 6) {
+        emit();
+        if (t === 7) this.codec = codecFromSps(nal);
         this.pending.push(nal);
-      } else if (t === 8 || t === 6) this.pending.push(nal);
+      } else if (t === 9) emit();
       else if (t === 1 || t === 5) {
-        const parts = [...this.pending, nal];
-        this.pending = [];
-        const data = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-        let o = 0;
-        for (const p of parts) {
-          data.set(p, o);
-          o += p.length;
+        // first_mb_in_slice is ue(v): it is 0 exactly when the first bit after the header is 1
+        const firstSlice = (nal[headerAt(nal) + 1] & 0x80) !== 0;
+        if (firstSlice) emit();
+        if (!slices.length) {
+          slices = this.pending;
+          this.pending = [];
         }
-        out.push(t === 5 ? { key: true, data, codec: this.codec } : { key: false, data });
+        slices.push(nal);
+        if (t === 5) key = true;
       }
     }
+    emit();
     return out;
   }
 }
