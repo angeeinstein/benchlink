@@ -301,7 +301,9 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
   const [vals, setVals] = useState<Record<string, string | boolean | undefined>>(() => Object.fromEntries(fields.map((f) => {
     const e = f.spec.enum;
     if (Array.isArray(e)) return [f.name, f.spec.default !== undefined ? JSON.stringify(f.spec.default) : f.required && e.length ? JSON.stringify(e[0]) : undefined];
-    return [f.name, f.spec.default === undefined ? undefined : (f.spec.default as string)];
+    const d = f.spec.default;
+    // objects and arrays are edited as JSON text; other defaults are kept as they are
+    return [f.name, d === undefined ? undefined : typeof d === "object" && d !== null ? JSON.stringify(d) : (d as string)];
   })));
   const [busy, setBusy] = useState(false);
   const [inline, setInline] = useState<CallResult | null>(null);
