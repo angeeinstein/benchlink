@@ -6,7 +6,7 @@ import logging
 import unittest
 
 from benchlink_agent.drivers import create_driver
-from benchlink_agent.remote_screen import SCREEN_DATA, ScreenRelay
+from benchlink_agent.remote_screen import SCREEN_DATA, ScreenRelay, has_key_picture
 from benchlink_agent.sim.fake_webcontrol import FakeWebControl, access_units
 
 
@@ -138,6 +138,43 @@ class RemoteScreenTest(unittest.IsolatedAsyncioTestCase):
             rs.RETRIES, rs.STABLE_S = old
             await relay.close(None)
             server.close()
+
+    async def test_after_a_dropped_picture_the_stream_waits_for_a_key_picture(self):
+        from websockets.asyncio.server import serve
+
+        delta = lambda tag: b"\x00\x00\x00\x01\x41" + tag  # noqa: E731  (NAL type 1)
+        key = b"\x00\x00\x00\x01\x67sps\x00\x00\x00\x01\x68pps\x00\x00\x00\x01\x65KEY"  # SPS, PPS, IDR
+
+        async def display(ws):
+            await ws.recv()  # SET_ENCODER
+            for m in (delta(b"A"), delta(b"B" * 5000), delta(b"C"), key, delta(b"D")):
+                await ws.send(m)
+                await asyncio.sleep(0.15)  # one relayed frame each
+            await asyncio.sleep(5)
+
+        server = await serve(display, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        frames = []
+
+        async def send_bytes(b):
+            frames.append(b[3:])
+
+        async def send_text(m):
+            self.texts.append(m)
+
+        relay = ScreenRelay(f"ws://127.0.0.1:{port}", send_text, send_bytes, 1024, logging.getLogger("test"))
+        try:
+            await relay.open(3)
+            self.assertTrue(await until(lambda: b"D" in b"".join(frames), 5))
+        finally:
+            await relay.close(None)
+            server.close()
+        data = b"".join(frames)
+        self.assertIn(delta(b"A"), data)
+        self.assertNotIn(b"BBBB", data)
+        self.assertNotIn(delta(b"C"), data, "a picture after the dropped one must not be relayed")
+        self.assertIn(key, data)
+        self.assertTrue(has_key_picture(key) and not has_key_picture(delta(b"x")))
 
     def test_access_units_group_parameter_sets_with_the_picture(self):
         units = self.web.clips["red"]

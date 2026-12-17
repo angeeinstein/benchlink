@@ -26,6 +26,17 @@ STABLE_S = 10.0  # a stream that delivered pictures this long starts the failure
 EVENT_TYPES = {"down": "onmousedown", "move": "onmousemove", "up": "onmouseup"}
 
 
+def has_key_picture(data: bytes) -> bool:
+    """True if H.264 Annex B data holds a key picture (IDR slice, NAL type 5) or a sequence
+    parameter set (NAL type 7, which comes right before one)."""
+    i = data.find(b"\x00\x00\x01")
+    while 0 <= i < len(data) - 3:
+        if data[i + 3] & 0x1F in (5, 7):
+            return True
+        i = data.find(b"\x00\x00\x01", i + 3)
+    return False
+
+
 def _connect_kwargs() -> dict:
     kwargs = dict(compression=None, max_size=4 * 1024 * 1024, open_timeout=10, close_timeout=2, ping_interval=20)
     # the instrument is on the local network: never through a proxy (the option exists from websockets 15)
@@ -127,6 +138,7 @@ class ScreenRelay:
             await disp.send(json.dumps({"type": "SET_ENCODER", "size": None, "rate": None}))
             buf = bytearray()
             last = time.monotonic()
+            resync = False
 
             async def flush():
                 nonlocal last
@@ -154,8 +166,14 @@ class ScreenRelay:
                 if len(buf) + len(msg) > self.max_payload:
                     await flush()
                 if len(msg) > self.max_payload:
-                    self.log.warning("remote screen: %d-byte frame from the instrument is too large to relay; skipped", len(msg))
+                    # dropped: the pictures after it build on it, so wait for the next key picture
+                    self.log.warning("remote screen: %d-byte frame from the instrument is too large to relay; skipped until the next key picture", len(msg))
+                    resync = True
                     continue
+                if resync:
+                    if not has_key_picture(msg):
+                        continue
+                    resync = False
                 buf += msg
                 if time.monotonic() - last >= FLUSH_S:
                     await flush()
