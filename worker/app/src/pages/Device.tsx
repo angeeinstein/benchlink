@@ -27,7 +27,10 @@ export function DevicePage({ id }: { id: string }) {
   const [err, setErr] = useState("");
   const [log, setLog] = useState<{ action: string; args: unknown; res: CallResult; at: string }[]>([]);
   const [histKey, setHistKey] = useState(0);
-  const load = () => api.device(id).then((x) => { setD(x); setErr(""); }, (e) => setErr(String(e)));
+  // answers for another device (the page moved on) are dropped
+  const current = useRef(id);
+  current.current = id;
+  const load = () => { const want = id; return api.device(want).then((x) => { if (current.current === want) { setD(x); setErr(""); } }, (e) => { if (current.current === want) setErr(String(e)); }); };
   useEffect(() => { setD(null); load(); }, [id]);
   // state, newest values and alert every 3 s while the tab is visible
   useEffect(() => every(3000, () => fetch("/dashboard/api/devices?id=" + encodeURIComponent(id)).then((r) => r.json()).then((x: DeviceSummary[]) => x[0] && setLive(x[0])).catch(() => {})), [id]);

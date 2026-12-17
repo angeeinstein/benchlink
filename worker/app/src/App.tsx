@@ -46,7 +46,8 @@ export function App() {
   if (!me) page = error ? <div class="notice err">{error}</div> : <p class="mut">Loading…</p>;
   else if (tab?.path === "/benches") page = <BenchesPage />;
   else if (tab?.path === "/activity") page = <ActivityPage query={query} />;
-  else if (path.startsWith("/devices/")) page = <DevicePage id={decodeURIComponent(path.slice("/devices/".length))} />;
+  // keyed by id: another device gets a fresh page (no state or late answers of the previous one)
+  else if (path.startsWith("/devices/")) { const id = decodeURIComponent(path.slice("/devices/".length)); page = <DevicePage key={id} id={id} />; }
   else if (tab) page = <DevicesPage />;
   else page = <div class="notice">Page not found. <a href="/app/devices">Devices</a></div>;
 
