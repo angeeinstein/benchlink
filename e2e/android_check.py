@@ -147,7 +147,7 @@ try:
     nodriver = cfg + ".nodriver"
     with open(cfg) as f, open(nodriver, "w") as g:
         g.write(f.read().replace('driver = "rigol_mho"', 'driver = "no_such_driver"'))
-    bad = script(nodriver)
+    bad = script("-a", APK, nodriver)
     check("a configuration the app cannot run (unknown driver) is refused too; the old one keeps running",
           bad.returncode != 0 and "no_such_driver" in bad.stdout + bad.stderr and wait_for(online, 20), bad.stdout[-300:])
 
@@ -161,9 +161,9 @@ try:
     time.sleep(5)
     adb("wait-for-device", timeout=300)
     wait_for(lambda: adb("shell", "getprop", "sys.boot_completed").strip() == "1", 300)
-    check("after a reboot the agent comes back by itself", wait_for(online, 180))
-    res = call("identify")
-    check("...and works", res.get("ok") is True, json.dumps(res)[:300])
+    # the hub may still show the old connection for a moment: wait for an answer from the new one
+    check("after a reboot the agent comes back by itself and works", wait_for(lambda: call("identify").get("ok") is True, 180),
+          json.dumps(call("identify"))[:300])
 finally:
     sim.terminate()
     print(adb("logcat", "-d", "-s", "benchlink:*")[-4000:])
