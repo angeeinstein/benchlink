@@ -219,11 +219,13 @@ const BLP = (() => {
       hiLbl.textContent = fmt(top, dec) + " " + unit + (o.limit != null && o.limit < o.max ? " (limit)" : "");
       hiLbl.title = o.limit != null && o.limit < o.max ? "hard limit set in the device; the device refuses anything above it" : "";
     }
-    // value changed by the person: wait "delay" ms (or -1: until Enter / Set) before sending
+    // value changed by the person: send after "delay" ms, or with -1 only on release, Enter or Set
     function change(x, delay) {
       if (disabled || x == null || !isFinite(x)) return;
       local = round(x); dirty = true; show();
-      if (delay >= 0) schedule(delay);
+      // -1 (slider or knob held, value typed): a pending -/+ or wheel change must not send it early
+      // (nor a resend queued while an earlier value was on its way)
+      if (delay >= 0) schedule(delay); else { clearTimeout(timer); again = false; }
     }
     function schedule(delay) { clearTimeout(timer); timer = setTimeout(commit, delay); }
     async function commit() {
@@ -244,7 +246,7 @@ const BLP = (() => {
     range.addEventListener("input", () => change(Number(range.value), -1));
     range.addEventListener("change", () => schedule(0));
     // typing switches to manual entry: a pending -/+ or wheel change must not send the unfinished value
-    num.addEventListener("input", () => { clearTimeout(timer); if (num.value !== "") { local = round(Number(num.value)); dirty = true; range.value = String(local); kn.set(local); node.classList.toggle("pending", local !== applied); } });
+    num.addEventListener("input", () => { clearTimeout(timer); again = false; if (num.value !== "") { local = round(Number(num.value)); dirty = true; range.value = String(local); kn.set(local); node.classList.toggle("pending", local !== applied); } });
     num.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") { ev.preventDefault(); if (num.value !== "") { change(Number(num.value), 0); num.value = fmt(local, dec); } }
       else if (ev.key === "Escape") { local = applied; dirty = false; num.blur(); show(); }

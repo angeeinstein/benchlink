@@ -141,6 +141,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.waitForTimeout(1200);
     check("browser: typing after + waits for Enter (the + timer does not send it)", (await status()).v_set === 9.02 && (await panel.locator(".sp.pending").count()) === 1, JSON.stringify(await status()));
     await vNum.press("Escape");
+    // dragging the slider right after a + click: nothing is sent until the slider is released
+    await panel.locator(".sp").first().locator(".sp-step", { hasText: "+" }).click();
+    await panel.locator(".sp").first().locator(".sp-range").evaluate((r) => { r.value = "20"; r.dispatchEvent(new Event("input")); });
+    await page.waitForTimeout(1200);
+    check("browser: a held slider after + is not sent before release", (await status()).v_set === 9.02, JSON.stringify(await status()));
+    await panel.locator(".sp").first().locator(".sp-range").evaluate((r) => r.dispatchEvent(new Event("change")));
+    check("browser: ...and is sent on release", await until(async () => (await status()).v_set === 20));
+    await vNum.fill("9.02"); await vNum.press("Enter");
+    await until(async () => (await status()).v_set === 9.02);
     await panel.locator(".sp").nth(1).locator(".sp-range").evaluate((r) => { r.value = "2.5"; r.dispatchEvent(new Event("input")); r.dispatchEvent(new Event("change")); });
     check("browser: releasing the current slider sends it", await until(async () => (await status()).i_set === 2.5));
     await vNum.fill("80");
