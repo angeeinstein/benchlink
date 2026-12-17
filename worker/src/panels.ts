@@ -390,12 +390,16 @@ const BLP = (() => {
   // same state, and the page asks the device once (get_status, get_limits) instead of once per element.
   const keyOf = (a) => (a ? a.ts + " " + a.name : "");
   const powerModels = new Map();
+  // what the model is built from: the device's actions (access levels and arguments)
+  const actionsSig = (dev) => JSON.stringify((dev.actions || []).map((a) => [a.name, a.access || "normal", a.input_schema]));
   function powerModel(devIn) {
-    if (powerModels.has(devIn.id)) return powerModels.get(devIn.id);
+    const cached = powerModels.get(devIn.id);
+    if (cached && cached.sig === actionsSig(devIn)) return cached;
+    if (cached) cached.dispose(); // the device's actions changed (e.g. another access level): a fresh model
     const dev = { ...devIn }; // the model's own copy of the device state
     const A = byName(dev);
     const props = (A.set_output && A.set_output.input_schema && A.set_output.input_schema.properties) || {};
-    const m = { dev, A, props, multi: !!props.id, outputs: new Map(), limits: {}, protection: null, lastSample: 0, error: "" };
+    const m = { dev, A, props, sig: actionsSig(dev), multi: !!props.id, outputs: new Map(), limits: {}, protection: null, lastSample: 0, error: "" };
     const subs = new Set();
     // holdUntil: right after the device answered, the hub's newest telemetry may still be from before
     // the change (devices send samples every few seconds); it is not applied for a moment.
@@ -425,6 +429,7 @@ const BLP = (() => {
       subs.clear();
       if (powerModels.get(dev.id) === m) powerModels.delete(dev.id);
     }
+    m.dispose = dispose;
     function emit() {
       prune();
       for (const s of [...subs]) { try { s.fn(m); } catch (err) { console.error(err); } }

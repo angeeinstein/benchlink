@@ -354,6 +354,22 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await ap.waitForTimeout(5000);
     ap.off("request", countLeft);
     check("browser: after leaving a device page its controls stop polling the device", afterLeave === 0, leftUrls.join(" ; "));
+    // the device's actions change (here: set_output switched off for everyone) while the supply's
+    // model is still cached: back on the device page, the controls follow the new access level
+    const setAccess = (access) => ap.evaluate(async ([id, access]) => {
+      const { csrf } = await (await fetch("/dashboard/api/me")).json();
+      return (await fetch("/dashboard/api/device/" + id + "/access", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ action: "set_output", access }) })).json();
+    }, [psu, access]);
+    await card.locator("a.btn", { hasText: "Open" }).tap();
+    const psw = ap.locator('.devpage [data-panel="power_output"] .sw');
+    await until(async () => (await psw.count()) === 1 && await psw.isEnabled(), 15000);
+    await setAccess("none");
+    await ap.locator(".top .brand").tap();
+    await ap.goBack();
+    check("browser: the power controls follow a changed access level without a reload", await until(async () => (await psw.count()) === 1 && await psw.isDisabled(), 8000));
+    await setAccess(null);
+    check("browser: ...and are usable again when it is changed back", await until(async () => { await ap.locator(".top .brand").tap(); await ap.goBack(); return await until(async () => (await psw.count()) === 1 && await psw.isEnabled(), 6000); }, 20000));
+    await ap.locator(".top .brand").tap();
     await ap.locator(".tabs a", { hasText: "Activity" }).tap();
     check("browser: the app's activity page lists the stop", await until(async () => (await ap.locator(".entry", { hasText: psu }).filter({ hasText: "emergency_stop" }).count()) > 0));
     await ap.locator(".tabs a", { hasText: "Benches" }).tap();
