@@ -181,7 +181,9 @@ main{max-width:none}
   .bench{grid-template-columns:1fr;grid-auto-rows:auto}
   .bench .tile{grid-column:1/-1!important;grid-row:auto!important;max-height:none}
   .bench .tile-body{overflow:visible}
-  #editBtn{display:none}
+  /* stacked: no dragging or corner resizing; Edit/Done, add, remove and the size buttons stay */
+  .bench.editing .tile .resize{display:none}
+  .bench.editing .tile-head{cursor:default}
 }
 `;
 
@@ -290,8 +292,9 @@ function resizeBy(t, dw, dh) { t.w += dw; t.h += dh; clampTile(t); settle(t); re
 function remove(t) { tiles = tiles.filter((x) => x !== t); nodes.get(t.id)?.remove(); nodes.delete(t.id); settle(null); relayout(); showEmpty(); save(); }
 
 // drag the header to move, the corner to resize; positions snap to the grid
+const stacked = () => window.matchMedia("(max-width:900px)").matches; // narrow screens stack the panels
 function startDrag(ev, t, mode) {
-  if (!editing || ev.button > 0 || ev.target.closest("button")) return;
+  if (!editing || stacked() || ev.button > 0 || ev.target.closest("button")) return;
   ev.preventDefault();
   const n = nodes.get(t.id), r = grid.getBoundingClientRect();
   const colW = (r.width + GAP) / COLS, rowH = ROW + GAP;

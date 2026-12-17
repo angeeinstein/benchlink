@@ -252,6 +252,13 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: a single-action panel runs its action and shows the result", await until(async () => (await page.locator('.tile[data-panel-type="action"] .actres').textContent()).includes("v_max")));
     check("browser: the live values panel shows the supply's channels", await until(async () => (await page.locator('.tile [data-panel="readouts"]').textContent()).includes("Voltage")));
     check("browser: the bench keeps its name and three panels after a reload", (await page.textContent("#benchTitle")) === "browser bench 2" && (await page.locator(".tile").count()) === 3);
+    // narrow screen: panels stack, and edit mode can still be left
+    await page.setViewportSize({ width: 760, height: 900 });
+    await page.click("#editBtn");
+    const doneVisible = await page.isVisible("#editBtn") && (await page.textContent("#editBtn")) === "Done";
+    await page.click("#editBtn");
+    check("browser: on a narrow screen edit mode can be entered and left", doneVisible && !(await page.locator(".bench.editing").count()));
+    await page.setViewportSize({ width: 1280, height: 720 });
     await page.click("#stopBtn");
     check("browser: the bench's emergency stop stops its devices", await until(async () => (await page.textContent("#stopLog")).includes(psu + ": stopped")) && (await status()).enabled === false);
     await page.click("text=Manage bench");
