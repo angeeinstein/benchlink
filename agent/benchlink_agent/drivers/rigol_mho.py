@@ -560,9 +560,15 @@ class RigolMhoDriver(ScpiRawDriver):
             proc = await asyncio.create_subprocess_exec(self.adb_path, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             try:
                 out, _ = await asyncio.wait_for(proc.communicate(), timeout)
-            except asyncio.TimeoutError:
-                proc.kill()
-                raise ActionError(f"adb {args[0] if args else ''} timed out") from None
+            except BaseException as exc:
+                # timed out, or the request was cancelled (hub cancel, disconnect): adb must not go on
+                # writing to the instrument after the request has ended
+                if proc.returncode is None:
+                    proc.kill()
+                    await asyncio.shield(proc.wait())
+                if isinstance(exc, asyncio.TimeoutError):
+                    raise ActionError(f"adb {args[0] if args else ''} timed out") from None
+                raise
             return proc.returncode or 0, out.decode(errors="replace").strip()
 
         try:

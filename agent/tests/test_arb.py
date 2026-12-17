@@ -23,6 +23,10 @@ FAKE_ADB = textwrap.dedent('''\
         m = re.search(r"-e (\\S+) \\]", a[3])
         print("exists" if os.path.exists(root + m.group(1)) else "free"); sys.exit(0)
     if a[2:3] == ["push"]:
+        with open(os.path.join(root, "push.pid"), "w") as f:
+            f.write(str(os.getpid()))
+        import time
+        time.sleep(float(os.environ.get("FAKE_ADB_PUSH_S", "0")))
         dst = root + a[4]
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy(a[3], dst); print("1 file pushed"); sys.exit(0)
@@ -72,6 +76,29 @@ class ArbUploadTest(unittest.IsolatedAsyncioTestCase):
         for c in self.calls():
             if c[0] != "connect" and c[2] == "shell":
                 self.assertRegex(c[3], r"^if \[ -e /data/UserData/benchlink_[a-z0-9_-]+\.txt \]; then echo exists; else echo free; fi$")
+
+    async def test_a_cancelled_upload_stops_adb(self):
+        import asyncio
+
+        os.environ["FAKE_ADB_PUSH_S"] = "30"
+        try:
+            task = asyncio.ensure_future(self.drv.handle("upload_arb", {"name": "slow", "values": [0, 1]}))
+            pid_file = os.path.join(self.root, "push.pid")
+            for _ in range(100):
+                if os.path.exists(pid_file):
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            with open(pid_file) as f:
+                pid = int(f.read())
+            with self.assertRaises(ProcessLookupError, msg="adb still running after the cancel"):
+                os.kill(pid, 0)
+            self.assertFalse(os.path.exists(os.path.join(self.root, "data/UserData/benchlink_slow.txt")))
+        finally:
+            os.environ["FAKE_ADB_PUSH_S"] = "0"
 
     async def test_refuses_bad_names_and_values(self):
         for args in ({"name": "../etc/x", "values": [0, 1]}, {"name": "A", "values": [0, 1]}, {"name": "x y", "values": [0, 1]},
