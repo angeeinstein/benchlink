@@ -22,6 +22,7 @@ from .scpi import _reason
 SCREEN_DATA = 0x01
 FLUSH_S = 0.1  # screen data is sent at most 10 times a second (fewer hub requests)
 RETRIES = 5  # display connections that may fail in a row before the stream is given up
+STABLE_S = 10.0  # a stream that delivered pictures this long starts the failure count again
 EVENT_TYPES = {"down": "onmousedown", "move": "onmousemove", "up": "onmouseup"}
 
 
@@ -45,6 +46,7 @@ class ScreenRelay:
         self._tap_task: asyncio.Task | None = None
         self._taps: asyncio.Queue = asyncio.Queue(maxsize=200)
         self._control = None
+        self._picture_since: float | None = None  # when the current stream sent its first picture
         self._kwargs = _connect_kwargs()
 
     # -- from the hub ----------------------------------------------------------------------------
@@ -101,7 +103,7 @@ class ScreenRelay:
         failures = 0
         reason = "the instrument's screen stream ended"
         while failures < RETRIES:
-            started = time.monotonic()
+            self._picture_since = None
             try:
                 await self._stream(sid)
                 reason = "the instrument closed its screen stream"
@@ -110,8 +112,11 @@ class ScreenRelay:
             except Exception as exc:  # also a refused upgrade (HTTP error): retry, then tell the hub
                 reason = f"no connection to the instrument's screen: {_reason(exc)}"
                 self.log.warning("remote screen: %s", reason)
-            # the instrument ends a stream now and then (its own page reconnects as well)
-            failures = 0 if time.monotonic() - started > 10 else failures + 1
+            # the instrument ends a stream now and then (its own page reconnects as well): a stream
+            # that delivered pictures for a while starts the count again; time spent waiting for a
+            # handshake or a first picture does not
+            since = self._picture_since
+            failures = 0 if since is not None and time.monotonic() - since > STABLE_S else failures + 1
             await asyncio.sleep(0.5 * failures)
         await self._send_text({"type": "screen_closed", "sid": sid, "reason": reason})
         self.sid = None
@@ -144,6 +149,8 @@ class ScreenRelay:
                         await flush()
                         await self._send_text({"type": "screen_info", "sid": sid, "width": info.get("width"), "height": info.get("height")})
                     continue
+                if self._picture_since is None:
+                    self._picture_since = time.monotonic()
                 if len(buf) + len(msg) > self.max_payload:
                     await flush()
                 if len(msg) > self.max_payload:

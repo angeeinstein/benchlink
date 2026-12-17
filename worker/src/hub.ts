@@ -174,7 +174,7 @@ export class DeviceHub extends DurableObject<Env> {
     }
     const deviceId = request.headers.get("X-Benchlink-Device") ?? "";
     const viewerLogin = request.headers.get("X-Benchlink-Viewer");
-    if (viewerLogin) return this.openViewer(deviceId, viewerLogin);
+    if (viewerLogin) return this.screenOp(() => this.openViewer(deviceId, viewerLogin));
     const keyId = request.headers.get("X-Benchlink-Key-Id") || null;
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
@@ -992,14 +992,19 @@ export class DeviceHub extends DurableObject<Env> {
     for (const v of this.viewerSockets()) this.sendJson(v, { type: "read_only", read_only: readOnly });
   }
 
-  // A viewer's messages are handled one after the other, in order: a release must never overtake
-  // the read-only check of the press before it (that check waits for D1).
-  private viewerChain: Promise<void> = Promise.resolve();
+  // Opening a viewer and a viewer's messages run one after the other, in order: a release must
+  // never overtake the read-only check of the press before it (that check waits for D1), and two
+  // viewers opening at once must not both see "no viewer" while the old one is being closed.
+  private screenChain: Promise<unknown> = Promise.resolve();
+
+  private screenOp<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.screenChain.then(fn);
+    this.screenChain = next.catch(() => {});
+    return next;
+  }
 
   private handleViewerMessage(ws: WebSocket, att: Attachment, message: string | ArrayBuffer): Promise<void> {
-    const next = this.viewerChain.then(() => this.viewerMessage(ws, att, message));
-    this.viewerChain = next.catch(() => {});
-    return next;
+    return this.screenOp(() => this.viewerMessage(ws, att, message));
   }
 
   private async viewerMessage(ws: WebSocket, att: Attachment, message: string | ArrayBuffer): Promise<void> {

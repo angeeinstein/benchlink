@@ -113,6 +113,32 @@ class RemoteScreenTest(unittest.IsolatedAsyncioTestCase):
         closed = next(t for t in self.texts if t.get("type") == "screen_closed")
         self.assertIn("403", closed["reason"])
 
+    async def test_handshake_that_never_completes_still_ends_the_stream(self):
+        # accepts TCP, never answers the upgrade: each attempt times out, and the time spent waiting
+        # must not count as a working stream (else the relay retries forever)
+        async def silent(reader, writer):
+            await asyncio.sleep(30)
+
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        async def send_text(m):
+            self.texts.append(m)
+
+        relay = ScreenRelay(f"ws://127.0.0.1:{port}", send_text, None, 256 * 1024, logging.getLogger("test"))
+        relay._kwargs = dict(relay._kwargs, open_timeout=0.3)
+        import benchlink_agent.remote_screen as rs
+
+        old = rs.RETRIES, rs.STABLE_S
+        rs.RETRIES = 2; rs.STABLE_S = 0.1  # each attempt (0.3 s) lasts longer than a "stable" stream
+        try:
+            await relay.open(9)
+            self.assertTrue(await until(lambda: any(t.get("type") == "screen_closed" for t in self.texts), 10))
+        finally:
+            rs.RETRIES, rs.STABLE_S = old
+            await relay.close(None)
+            server.close()
+
     def test_access_units_group_parameter_sets_with_the_picture(self):
         units = self.web.clips["red"]
         self.assertEqual(len(units), 10)
