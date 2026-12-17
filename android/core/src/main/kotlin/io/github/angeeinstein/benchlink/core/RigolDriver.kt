@@ -173,6 +173,14 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
             }
         }
         for ((n, kind, arg) in sets) {
+            if ((kind == "high" || kind == "low") && genLimits["ampl"] != null) {
+                // high and low together set the amplitude as well: with an amplitude limit only the
+                // direct setters, each checked against its own limit, are allowed
+                throw ActionException(
+                    "refused: :VOLTage:HIGH/LOW change the amplitude too, and generator_max_vpp is set in the agent " +
+                        "config; use :VOLTage:AMPLitude and :VOLTage:OFFSet",
+                )
+            }
             val limit = genLimits[kind] ?: continue
             val v = parseScpiNumber(arg, freq = kind == "freq")
             val name = mapOf("ampl" to "amplitude", "freq" to "frequency", "offs" to "offset", "high" to "high level", "low" to "low level")[kind]

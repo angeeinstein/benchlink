@@ -178,6 +178,11 @@ class RigolMhoDriver(ScpiRawDriver):
                     raise ActionError(f"refused: '{h}' may change the generator's level or frequency, and limits are set in the agent "
                                       "config; use :SOURce<n>:VOLTage[:AMPLitude], :VOLTage:OFFSet, :VOLTage:HIGH/LOW or :FREQuency")
         for n, kind, arg in sets:
+            if kind in ("high", "low") and self.gen_limits["ampl"] is not None:
+                # high and low together set the amplitude as well: with an amplitude limit only the
+                # direct setters, each checked against its own limit, are allowed
+                raise ActionError("refused: :VOLTage:HIGH/LOW change the amplitude too, and generator_max_vpp is set in the agent "
+                                  "config; use :VOLTage:AMPLitude and :VOLTage:OFFSet")
             limit = self.gen_limits.get(kind)
             if limit is None:
                 continue

@@ -40,7 +40,8 @@ channels = 4
 # (the scope itself clamps silently at its own maximum, e.g. 10 Vpp):
 # generator_max_vpp = 5
 # generator_max_frequency_hz = 1000000
-# generator_max_abs_v = 5       # offset, high and low level
+# generator_max_abs_v = 5       # offset, high and low level (with generator_max_vpp set, HIGH/LOW are refused:
+#                               # together they set the amplitude; use AMPLitude and OFFSet)
 
 # A simulated power supply (nothing real connected), to try limits, access levels and telemetry:
 # [[device]]
