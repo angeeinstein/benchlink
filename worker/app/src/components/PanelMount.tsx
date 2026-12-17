@@ -13,6 +13,6 @@ export function PanelMount({ panel, dev, log }: { panel: Panel; dev: PanelDev; l
     const node = BLP.render(panel, { ...dev }, { log });
     ref.current!.append(node);
     return () => node.remove(); // its subscriptions end once it has left the page
-  }, [panel.type, panel.key, dev.id, actionsKey(dev)]);
+  }, [panel.type, panel.key, JSON.stringify(panel.opts ?? null), dev.id, actionsKey(dev)]);
   return <div class="panelmount" ref={ref} />;
 }

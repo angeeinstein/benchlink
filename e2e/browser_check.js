@@ -385,6 +385,19 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await ap.locator(`.library [data-add="${psu}|value|out1.v"]`).tap();
     const benchSaved = async () => until(async () => (await ap.locator(".benchhead [role=status]").textContent()) === "saved");
     check("browser: elements tapped in the library are added and saved", (await ap.locator(".btile").count()) === 2 && await benchSaved());
+    // a slider and a knob for the same setpoint; removing the slider leaves the knob showing a knob
+    await ap.locator("button", { hasText: "+ Add" }).tap();
+    await ap.locator(`.library [data-add="${psu}|power_setpoint|out1:voltage_v|slider"]`).tap();
+    await ap.locator("button", { hasText: "+ Add" }).tap();
+    await ap.locator(`.library [data-add="${psu}|power_setpoint|out1:voltage_v|knob"]`).tap();
+    await benchSaved();
+    const spTiles = ap.locator('.btile[data-panel-type="power_setpoint"]');
+    await spTiles.first().locator("button.rm").tap();
+    check("browser: removing one of two elements leaves the other one's own control (knob stays a knob)",
+      await until(async () => (await spTiles.count()) === 1 && (await spTiles.first().locator(".knob svg").count()) === 1 && !(await spTiles.first().locator(".sp-range").isVisible())) && await benchSaved());
+    await spTiles.first().locator("button.rm").tap();
+    await until(async () => (await spTiles.count()) === 0);
+    await benchSaved();
     await ap.locator("button", { hasText: "Done" }).tap();
     await api("set_output", { voltage_v: 3, enabled: false });
     const bsw = ap.locator('.btile[data-panel-type="power_switch"] .sw');

@@ -8,6 +8,7 @@ import { api, type BenchDetail, type CallResult } from "../api";
 import { bottom, clampBox, inside, readingOrder, settle, sizeOf, type Frame, type Limits, type Tile } from "../benchLayout";
 import { PanelMount } from "../components/PanelMount";
 import { navigate } from "../router";
+import { every } from "../util";
 
 const ROW = 24, GAP = 12;
 const newId = () => Math.random().toString(36).slice(2, 10);
@@ -62,6 +63,10 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
   const lim: Limits = data ? { columns: data.limits.columns, maxTileRows: data.limits.max_tile_rows, maxRows: data.limits.max_rows } : { columns: 12, maxTileRows: 80, maxRows: 5121 };
   // power supplies: the shared model learns their outputs; the library follows
   useEffect(() => { for (const d of devs.values()) if (BLP.isPower(d)) BLP.powerModel({ ...d }).onIds(() => setIdsTick((n) => n + 1)); }, [devs]);
+  // online/offline of every device, for the tile headers and the library (the panels follow it themselves)
+  const [online, setOnline] = useState<Record<string, boolean>>({});
+  useEffect(() => every(3000, () => api.devices().then((l) => setOnline(Object.fromEntries(l.map((d) => [d.id, d.online]))), () => {})), []);
+  const isOnline = (id: string) => online[id] ?? devs.get(id)?.online ?? false;
 
   // -- saving: every change, a moment later; changes made while saving follow ------------------------
   const pending = useRef<{ tiles: Tile[]; frames: Frame[]; name: string } | null>(null);
@@ -171,7 +176,7 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
           onDrop={(e) => { if (!dragItem.current || !editing) return; e.preventDefault(); const d = dragItem.current; dragItem.current = null; setGhost(null); add(d.dev, d.p, cellAt(e, sizeOf(d.p.type, d.p.opts)[0])); }}>
           {!tiles.length && <div class="bempty">This bench is empty. {editing ? "Drag elements from the library, or tap them." : "Press “Edit”, then add elements from the library."}</div>}
           {frames.map((f) => (
-            <div class="bframe" data-frame={f.id} style={{ ...place(f), order: order[f.id] }}>
+            <div class="bframe" key={f.id} data-frame={f.id} style={{ ...place(f), order: order[f.id] }}>
               <div class="fl" onPointerDown={(e) => startDrag(e as PointerEvent, f, "move", true)}>
                 <span>{f.label || "Frame"}</span>
                 {editing && <button onClick={() => renameFrame(f)} title="Rename">✎</button>}
@@ -184,9 +189,9 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
             const dev = devs.get(t.device), p = panelFor(t, dev);
             const slim = t.w <= 3;
             return (
-              <div class={"btile" + (p ? "" : " missing") + (t.w <= 4 ? " half" : "")} data-tile={t.id} data-panel-type={t.type} style={{ ...place(t), order: order[t.id] }}>
+              <div class={"btile" + (p ? "" : " missing") + (t.w <= 4 ? " half" : "")} key={t.id} data-tile={t.id} data-panel-type={t.type} style={{ ...place(t), order: order[t.id] }}>
                 <div class="bth" onPointerDown={(e) => startDrag(e as PointerEvent, t, "move", false)}>
-                  <span class={"dot" + (dev?.online ? " on" : "")} />
+                  <span class={"dot" + (isOnline(t.device) ? " on" : "")} title={isOnline(t.device) ? "online" : "offline"} />
                   <span class="t">{dev ? <a href={"/app/devices/" + encodeURIComponent(t.device)}>{t.device}</a> : t.device} · {p ? headTitle(p) : t.type}</span>
                   {editing && !slim && <>
                     <button onClick={() => resizeBy(t.id, -1, 0)} title="Narrower">◂</button><button onClick={() => resizeBy(t.id, 1, 0)} title="Wider">▸</button>
@@ -213,7 +218,7 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
               if (q && !all.length) return null;
               return (
                 <div class="libdev">
-                  <b>{dev.id}</b> {dev.label && <span class="mut">{dev.label}</span>} {!dev.online && <span class="mut">· offline</span>}
+                  <b>{dev.id}</b> {dev.label && <span class="mut">{dev.label}</span>} {!isOnline(dev.id) && <span class="mut">· offline</span>}
                   {!all.length && <div class="mut small">{dev.actions.length ? "no elements" : "has not connected yet"}</div>}
                   {GROUPS.map(([label, types]) => {
                     const group = all.filter((p) => types.includes(p.type));
