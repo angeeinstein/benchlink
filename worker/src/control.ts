@@ -216,7 +216,8 @@ if (shot) {
     busy = true; if (keep) state.textContent = "loading…";
     try {
       // a person pressed the button or started the refresh: that is the explicit request
-      const res = await call(D.view.action, {}, { history: keep, confirmed: D.view.access === "explicit" });
+      const cam = $("#shotCam");
+      const res = await call(D.view.action, cam ? { camera: cam.value } : {}, { history: keep, confirmed: D.view.access === "explicit" });
       const img = (res.content || []).find((c) => c.type === "image");
       if (img) {
         shot.src = "data:" + img.mime_type + ";base64," + img.data; shot.hidden = false; $("#shotEmpty")?.remove();
@@ -624,6 +625,14 @@ function cameraMode(spec: ActionSpec, csrf: string, idField: string): string {
   return `<div class="shotbar" id="camMode"><span class="mut">Pictures for Claude:</span> ${buttons}</div>`;
 }
 
+/** Devices with several cameras: which one the view uses (capture's `camera` argument). */
+function cameraChoice(spec: ActionSpec): string {
+  const cam = spec.input_schema?.properties?.camera;
+  const names = Array.isArray(cam?.enum) ? cam.enum.filter((x): x is string => typeof x === "string") : [];
+  if (names.length < 2) return "";
+  return `<label class="mut">Camera <select id="shotCam">${names.map((n) => `<option>${e(n)}</option>`).join("")}</select></label>`;
+}
+
 /** Who may run what: the owner's level per action, within what the device allows. */
 function accessTable(actions: ActionSpec[], csrf: string, idField: string): string {
   const rows = actions
@@ -682,7 +691,7 @@ ${dev.online ? "" : `<p class="bad" style="margin:8px 0 0">The device is offline
     ? `<section><h2>${word.title}</h2>${isCamera ? cameraMode(viewSpec!, csrf, idField) : ""}
 <div class="screen">${lastImage ? "" : `<span id="shotEmpty" class="empty">No ${word.noun} yet: press “${word.take}”.</span>`}
 <img id="shot" alt="${word.alt} of ${e(dev.id)}" data-zoom data-caption="${word.alt} of ${e(dev.id)}"${lastImage ? ` src="/dashboard/history/${encodeURIComponent(dev.id)}/${lastImage.id}/image"` : " hidden"}></div>
-<div class="shotbar"><button id="shotBtn" class="primary" ${dev.online && view?.access !== "none" ? "" : "disabled"}>${word.take}</button>
+<div class="shotbar"><button id="shotBtn" class="primary" ${dev.online && view?.access !== "none" ? "" : "disabled"}>${word.take}</button>${cameraChoice(viewSpec!)}
 <label class="mut" title="Refreshes only while this tab is visible. Auto-refreshed frames are not kept in the history.">Auto-refresh
 <select id="shotAuto" ${dev.online ? "" : "disabled"}><option value="0">off</option><option value="1">every 1 s</option><option value="2">every 2 s</option><option value="5">every 5 s</option><option value="10">every 10 s</option><option value="live" title="as fast as the device delivers">live</option></select></label>
 <button id="shotFull" type="button" title="Show the screen full size (click the picture or press Esc to close)">⤢ Full screen</button>

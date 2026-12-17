@@ -425,6 +425,20 @@ def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("camera: dashboard switches to free mode", "Claude may run it freely" in page and "<h2>Camera</h2>" in page, page[:300])
         r = shoot()
         check("camera: in free mode Claude takes pictures without confirm", not r.get("isError") and has_image(r), text_of(r)[:200])
+        # a picture waiting in the hub's queue when the camera is switched off is not taken
+        res: dict = {}
+        first = threading.Thread(target=lambda: res.__setitem__("busy", shoot(args={"delay_s": 3})))
+        queued = threading.Thread(target=lambda: res.__setitem__("queued", shoot()))
+        first.start()
+        time.sleep(0.8)
+        queued.start()
+        time.sleep(0.8)
+        dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="capture", access="none", return_to="device")
+        first.join(30)
+        queued.join(30)
+        check("camera: switched off while a picture waited in the queue: it is not taken",
+              not res["busy"].get("isError") and res["queued"].get("isError") and "waited in the queue" in text_of(res["queued"]),
+              text_of(res.get("queued", {}))[:200])
         dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="capture", access="none", return_to="device")
         r = shoot(confirm=True)
         check("camera: off: nobody can take pictures", r.get("isError") and "cannot be run" in text_of(r), text_of(r)[:200])

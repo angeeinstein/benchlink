@@ -537,6 +537,13 @@ export class DeviceHub extends DurableObject<Env> {
     }
     const timeout = Math.min(Math.max(Math.floor(input.timeoutMs ?? DEFAULT_TIMEOUT_MS), 100), MAX_TIMEOUT_MS);
     return this.enqueue(async () => {
+      // The owner may have changed who may run it (e.g. a camera switched off) while it waited.
+      if (input.action !== "scpi" && input.action !== "emergency_stop") {
+        const now = await this.effectiveManifest((await this.ctx.storage.get<Manifest>("manifest")) ?? null);
+        const spec = now?.actions.find((a) => a.name === input.action);
+        const denied = spec ? accessError(spec, input.source, input.confirmed === true) : `action '${input.action}' is gone`;
+        if (denied) return fail(`${denied} (changed while '${input.action}' waited in the queue; it was not sent)`);
+      }
       // Read-only may have been switched on while this request waited in the queue.
       if (mutating && (await db.getDevice(this.env.DB, input.deviceId))?.read_only) {
         return fail(`device was switched to read-only while '${input.action}' waited in the queue; it was not sent`);

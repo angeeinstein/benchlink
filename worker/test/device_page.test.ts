@@ -55,6 +55,15 @@ describe("device page for a camera", () => {
     expect(html).toContain("your setting");
   });
 
+  it("several cameras: the view lets you pick one", () => {
+    const multi = { ...raw, actions: raw.actions.map((a) => (a.name === "capture" ? { ...a, input_schema: { type: "object", properties: { camera: { type: "string", enum: ["front", "desk"] } } } } : a)) };
+    const d = JSON.parse(JSON.stringify({ m: validateManifest(multi) })).m;
+    const html = devicePage({ login: "a", csrf: "t", device: { id: "c", label: "", online: true, last_seen: null, connected_since: null, read_only: false, agent_version: null },
+      manifest: d, telemetry_latest: null, last_alert: null, keys: [], history: [], audit: [], events: [] });
+    expect(html).toContain('<select id="shotCam"><option>front</option><option>desk</option></select>');
+    expect(page()).not.toContain('<select id="shotCam">');
+  });
+
   it("the page script parses", () => {
     for (const s of scripts(page())) expect(() => new Function(s)).not.toThrow();
   });
