@@ -63,9 +63,30 @@ def parse_scpi_number(text: str, freq: bool = False) -> float | None:
     return v * _SI[unit] if unit in _SI else None
 
 
-def generator_setpoint(part: str) -> tuple[int, str, str] | None:
-    """(channel, kind, value text) if a SCPI command part sets a generator value."""
-    header, _, arg = part.strip().partition(" ")
+def resolve_headers(command: str) -> list[tuple[str, str]]:
+    """(absolute header, argument) for each ';' part, with SCPI's relative paths resolved: a header
+    without a leading ':' continues the path of the one before (':SOUR1:FUNC SIN;VOLT 10' sets
+    :SOUR1:VOLT). Any whitespace separates header and argument; common commands (*RST) keep the path."""
+    out, path = [], ":"
+    for part in split_commands(command):
+        bits = part.strip().split(None, 1)
+        if not bits:
+            continue
+        header, arg = bits[0], (bits[1].strip() if len(bits) > 1 else "")
+        if header.startswith("*"):
+            out.append((header, arg))
+            continue
+        full = header if header.startswith(":") else path + header
+        path = full[: full.rfind(":") + 1]
+        out.append((full, arg))
+    return out
+
+
+GEN_RISKY_RE = re.compile(r"^:?SOUR(?:CE)?[12]?:.*(APPL|VOLT|FREQ|AMPL|OFFS|HIGH|LOW|LEV)", re.IGNORECASE)
+
+
+def generator_setpoint(header: str, arg: str) -> tuple[int, str, str] | None:
+    """(channel, kind, value text) if an absolute header with its argument sets a generator value."""
     m = GEN_SET_RE.match(header)
     if not m or header.endswith("?") or not arg.strip():
         return None
@@ -147,7 +168,15 @@ class RigolMhoDriver(ScpiRawDriver):
         mutating=True,
     )
     async def scpi(self, command: str, timeout_ms: int | None = None):
-        sets = [g for g in (generator_setpoint(p) for p in split_commands(command)) if g]
+        parts = resolve_headers(command)
+        sets = [g for g in (generator_setpoint(h, a) for h, a in parts) if g]
+        if any(v is not None for v in self.gen_limits.values()):
+            # with limits set, other ways of setting levels or the frequency (APPLy, modulation, ...)
+            # are refused rather than passed unchecked
+            for h, a in parts:
+                if not h.endswith("?") and not generator_setpoint(h, a) and GEN_RISKY_RE.match(h):
+                    raise ActionError(f"refused: '{h}' may change the generator's level or frequency, and limits are set in the agent "
+                                      "config; use :SOURce<n>:VOLTage[:AMPLitude], :VOLTage:OFFSet, :VOLTage:HIGH/LOW or :FREQuency")
         for n, kind, arg in sets:
             limit = self.gen_limits.get(kind)
             if limit is None:

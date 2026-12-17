@@ -14,6 +14,8 @@ export interface BatchEntry {
   error?: string;
   /** What the instrument's error queue held after the command (none: empty queue). */
   instrument_errors?: string[];
+  /** Reading the error queue failed: the command's effect is not verified. */
+  error_check_failed?: string;
   skipped?: boolean;
 }
 
@@ -52,8 +54,14 @@ export async function scpiBatch(
       const errs: string[] = [];
       for (let i = 0; i < MAX_ERRORS_READ; i++) {
         const q = await call(":SYSTem:ERRor?");
-        const t = q.ok ? answerText(q.content).trim() : "";
-        if (!q.ok || !t || isNoError(t)) break;
+        if (!q.ok) {
+          // unverified is not success: counts as a failure (and stops the batch with stop_on_error)
+          e.error_check_failed = q.error ?? "unknown error";
+          e.ok = false;
+          break;
+        }
+        const t = answerText(q.content).trim();
+        if (!t || isNoError(t)) break;
         errs.push(t);
       }
       if (errs.length) {

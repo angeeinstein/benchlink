@@ -158,7 +158,20 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
     }
 
     private suspend fun scpiWithLimits(command: String, timeoutS: Double?): List<JsonObject> {
-        val sets = ScpiText.splitCommands(command).mapNotNull { generatorSetpoint(it) }
+        val parts = resolveHeaders(command)
+        val sets = parts.mapNotNull { (h, a) -> generatorSetpoint(h, a) }
+        if (genLimits.values.any { it != null }) {
+            // with limits set, other ways of setting levels or the frequency (APPLy, modulation, ...)
+            // are refused rather than passed unchecked
+            for ((h, a) in parts) {
+                if (!h.endsWith("?") && generatorSetpoint(h, a) == null && GEN_RISKY_RE.containsMatchIn(h)) {
+                    throw ActionException(
+                        "refused: '$h' may change the generator's level or frequency, and limits are set in the agent " +
+                            "config; use :SOURce<n>:VOLTage[:AMPLitude], :VOLTage:OFFSet, :VOLTage:HIGH/LOW or :FREQuency",
+                    )
+                }
+            }
+        }
         for ((n, kind, arg) in sets) {
             val limit = genLimits[kind] ?: continue
             val v = parseScpiNumber(arg, freq = kind == "freq")
@@ -454,11 +467,34 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
             return SI[unit]?.let { v * it }
         }
 
-        /** (channel, kind, value text) if a SCPI command part sets a generator value. */
-        fun generatorSetpoint(part: String): Triple<Int, String, String>? {
-            val t = part.trim()
-            val header = t.substringBefore(' ')
-            val arg = if (' ' in t) t.substringAfter(' ').trim() else ""
+        private val GEN_RISKY_RE = Regex("^:?SOUR(?:CE)?[12]?:.*(APPL|VOLT|FREQ|AMPL|OFFS|HIGH|LOW|LEV)", RegexOption.IGNORE_CASE)
+
+        /**
+         * (absolute header, argument) for each ';' part, with SCPI's relative paths resolved: a header
+         * without a leading ':' continues the path of the one before (':SOUR1:FUNC SIN;VOLT 10' sets
+         * :SOUR1:VOLT). Any whitespace separates header and argument; common commands (*RST) keep the path.
+         */
+        fun resolveHeaders(command: String): List<Pair<String, String>> {
+            val out = mutableListOf<Pair<String, String>>()
+            var path = ":"
+            for (part in ScpiText.splitCommands(command)) {
+                val bits = part.trim().split(Regex("\\s+"), limit = 2)
+                if (bits[0].isEmpty()) continue
+                val header = bits[0]
+                val arg = bits.getOrNull(1)?.trim() ?: ""
+                if (header.startsWith("*")) {
+                    out += header to arg
+                    continue
+                }
+                val full = if (header.startsWith(":")) header else path + header
+                path = full.substring(0, full.lastIndexOf(':') + 1)
+                out += full to arg
+            }
+            return out
+        }
+
+        /** (channel, kind, value text) if an absolute header with its argument sets a generator value. */
+        fun generatorSetpoint(header: String, arg: String): Triple<Int, String, String>? {
             val m = GEN_SET_RE.matchEntire(header) ?: return null
             if (header.endsWith("?") || arg.isEmpty()) return null
             val kind = listOf("freq", "ampl", "offs", "high", "low").firstOrNull { m.groups[it] != null } ?: "ampl"

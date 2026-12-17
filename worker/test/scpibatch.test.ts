@@ -36,6 +36,19 @@ describe("scpi batch", () => {
     expect(r.entries[1].answer).toBe("42");
     expect(s.sent).toEqual([":READONLY", "*IDN?"]);
   });
+  it("an error queue that cannot be read counts as a failure", async () => {
+    const sent: string[] = [];
+    const call = async (cmd: string): Promise<DeviceResult> => {
+      sent.push(cmd);
+      if (cmd === ":SYSTem:ERRor?") return { ok: false, content: [], error: "timed out", duration_ms: 1 };
+      return { ok: true, content: [{ type: "text", text: "OK" }], duration_ms: 1 };
+    };
+    const r = await scpiBatch(call, [":CHAN1:SCAL 1", ":CHAN2:SCAL 1"]);
+    expect(r.entries[0]).toMatchObject({ ok: false, error_check_failed: "timed out" });
+    expect(r.entries[1].skipped).toBe(true);
+    expect(r.failed).toBe(1);
+    expect(sent).toEqual([":CHAN1:SCAL 1", ":SYSTem:ERRor?"]);
+  });
   it("knows an empty error queue", () => {
     for (const t of ['0,"No error"', '+0,"No error"', "0", " 0, ok"]) expect(isNoError(t)).toBe(true);
     for (const t of ['-113,"Undefined header"', '10,"x"']) expect(isNoError(t)).toBe(false);

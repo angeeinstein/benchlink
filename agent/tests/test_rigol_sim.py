@@ -180,7 +180,8 @@ class RigolSimTest(unittest.IsolatedAsyncioTestCase):
         drv = create_driver("rigol_mho", "m", {"host": "127.0.0.1", "port": port,
                                                  "options": {"generator_max_vpp": 5, "generator_max_frequency_hz": 1e6}})
         try:
-            for cmd in (":SOURce1:VOLTage:AMPLitude 6", ":SOUR2:VOLT 7.5", ":SOUR1:FREQ 2MHz", ":SOUR1:VOLT MAX", ":SOUR1:FUNC SIN;:SOUR1:VOLT 10"):
+            for cmd in (":SOURce1:VOLTage:AMPLitude 6", ":SOUR2:VOLT 7.5", ":SOUR1:FREQ 2MHz", ":SOUR1:VOLT MAX", ":SOUR1:FUNC SIN;:SOUR1:VOLT 10",
+                        ":SOUR1:VOLT\t10", ":SOUR1:FUNC SIN;VOLT 10", ":SOUR1:APPLy:SIN 1000,10", ":SOUR2:MOD:FREQ 5"):
                 with self.assertRaises(ActionError, msg=cmd) as cm:
                     await drv.handle("scpi", {"command": cmd})
                 self.assertIn("refused", str(cm.exception))
