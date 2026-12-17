@@ -750,10 +750,12 @@ def main() -> int:
     check("device API has the actions, SCPI support and the last screenshot",
           any(a["name"] == "get_waveform" for a in det["manifest"]["actions"]) and det["manifest"].get("supports_scpi") and det.get("last_image_id") is not None, str(det)[:200])
 
-    # measurement history: reading actions (MCP and dashboard), not raw SCPI, not mutating actions
+    # measurement history: reading actions (MCP and dashboard), not raw SCPI, not mutating actions;
+    # measure changes the scope's display (mutating) but declares history, so it is kept
+    mcp.tool("call", device_id="mho934", action="measure", args={"item": "VPP"})
     st, _, body = admin.request("GET", HUB + "/dashboard/api/history/mho934")
     hist = json.loads(body) if st == 200 else []
-    check("history lists the reading actions", st == 200 and {"screenshot", "get_settings", "get_waveform"} <= {h["action"] for h in hist}, str([h["action"] for h in hist])[:200])
+    check("history lists the reading actions and measure", st == 200 and {"screenshot", "get_settings", "get_waveform", "measure"} <= {h["action"] for h in hist}, str([h["action"] for h in hist])[:200])
     check("history leaves out scpi and refused or mutating calls", not ({"scpi", "stop", "run", "emergency_stop"} & {h["action"] for h in hist}))
     shot = next(h for h in hist if h["action"] == "screenshot")
     st, hdrs, body = admin.request("GET", HUB + f"/dashboard/history/mho934/{shot['id']}/image")

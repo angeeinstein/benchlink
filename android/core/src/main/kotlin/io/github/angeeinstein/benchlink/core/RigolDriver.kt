@@ -89,6 +89,7 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
                 required = listOf("item"),
             ),
             mutating = true, // adds the item to the panel and switches its sources on (restored if they were off)
+            history = true, // still a measurement: kept in the dashboard's measurement history
         )) { a -> measure(a) }
         action(ActionSpec("get_settings", "Compact JSON with timebase, acquisition, trigger and per-channel settings.")) { getSettings() }
         action(ActionSpec(

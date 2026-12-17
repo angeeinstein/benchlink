@@ -584,8 +584,9 @@ export class DeviceHub extends DurableObject<Env> {
       if (denied) return fail(denied);
       args = validateArgs(input.args, spec.input_schema);
       mutating = spec.mutating;
-      // Reading actions of the manifest are kept as measurement history (not raw SCPI).
-      setRecord(!mutating && input.action !== "emergency_stop");
+      // Reading actions of the manifest are kept as measurement history (not raw SCPI), and those
+      // that declare history although they change something (measure on a scope).
+      setRecord((!mutating || spec.history === true) && input.action !== "emergency_stop");
     }
 
     if (input.action === "emergency_stop") {

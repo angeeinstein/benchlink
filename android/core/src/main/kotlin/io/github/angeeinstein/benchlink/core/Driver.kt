@@ -52,6 +52,8 @@ data class ActionSpec(
     val confirm: Boolean = false,
     val ui: JsonObject? = null,
     val accessMin: String? = null,
+    /** Keep the results in the measurement history although the action is mutating. */
+    val history: Boolean = false,
 ) {
     init {
         require(Protocol.ACTION_NAME_RE.matches(name)) { "invalid action name '$name'" }
@@ -70,6 +72,7 @@ data class ActionSpec(
         if (access != "normal") put("access", access)
         if (accessMin != null) put("access_min", accessMin)
         if (confirm) put("confirm", true)
+        if (history) put("history", true)
         if (ui != null) put("ui", ui)
     }
 }

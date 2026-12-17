@@ -274,6 +274,7 @@ class RigolMhoDriver(ScpiRawDriver):
             "additionalProperties": False,
         },
         mutating=True,  # adds the item to the panel and switches its sources on (restored if they were off)
+        history=True,  # still a measurement: kept in the dashboard's measurement history
     )
     async def measure(self, item: str, source: str = "CHAN1", source2: str | None = None):
         if (item.endswith("DELAY") or item.endswith("PHASE")) and not source2:
