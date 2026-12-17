@@ -39,6 +39,9 @@ function PreviewMount({ p, dev }: { p: Panel; dev: PanelDev }) {
   return <div class="pvbox" ref={ref} />;
 }
 
+// saves under way per bench, also from pages already left: a bench opened again waits for them
+const writes = new Map<string, Promise<void>>();
+
 export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
   const [data, setData] = useState<BenchDetail | null>(null);
   const [err, setErr] = useState("");
@@ -57,7 +60,9 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
   const dragItem = useRef<{ dev: PanelDev; p: Panel } | null>(null);
 
   useEffect(() => {
-    api.bench(id).then((d) => { setData(d); setTiles(d.layout.tiles); setFrames(d.layout.frames ?? []); setName(d.bench.name); }, (e) => setErr(String(e)));
+    // a save of this bench from a page left a moment ago goes first, so the layout loaded is the newest
+    (writes.get(id) ?? Promise.resolve()).catch(() => {}).then(() => api.bench(id))
+      .then((d) => { setData(d); setTiles(d.layout.tiles); setFrames(d.layout.frames ?? []); setName(d.bench.name); }, (e) => setErr(String(e)));
   }, [id]);
   const devs = useMemo(() => new Map((data?.devices ?? []).map((d) => [d.id, { ...d, csrf: api.csrf() } as PanelDev])), [data]);
   const lim: Limits = data ? { columns: data.limits.columns, maxTileRows: data.limits.max_tile_rows, maxRows: data.limits.max_rows } : { columns: 12, maxTileRows: 80, maxRows: 5121 };
@@ -77,15 +82,22 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
     clearTimeout(timer.current);
     timer.current = window.setTimeout(flush, 400);
   }
-  async function flush() {
+  function flush() {
     if (saving.current || !pending.current) return;
     saving.current = true;
-    const p = pending.current; pending.current = null;
-    const r = await api.saveBench(id, { name: p.name.trim() || undefined, layout: { tiles: p.tiles, frames: p.frames } });
-    setSaveState(r.ok ? { text: "saved" } : { text: "not saved: " + (r.error ?? "unknown error"), bad: true });
-    saving.current = false;
-    if (pending.current) flush();
+    const run = (async () => {
+      while (pending.current) {
+        const p = pending.current; pending.current = null;
+        const r = await api.saveBench(id, { name: p.name.trim() || undefined, layout: { tiles: p.tiles, frames: p.frames } });
+        setSaveState(r.ok ? { text: "saved" } : { text: "not saved: " + (r.error ?? "unknown error"), bad: true });
+      }
+      saving.current = false;
+    })();
+    writes.set(id, run);
+    run.finally(() => { if (writes.get(id) === run) writes.delete(id); });
   }
+  // leaving the page: a change still waiting for its moment is sent now
+  useEffect(() => () => { if (pending.current) { clearTimeout(timer.current); flush(); } }, []);
   const update = (t: Tile[], f: Frame[] = frames) => { setTiles(t); setFrames(f); save({ tiles: t, frames: f }); };
 
   if (!data) return err ? <div class="notice err">{err} <a href="/app/benches">All benches</a></div> : <p class="mut">Loading…</p>;

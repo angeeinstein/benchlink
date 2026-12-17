@@ -224,9 +224,13 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const f1 = la.frames[0], v1 = la.tiles.find((t) => t.type === "value");
     check("browser: a frame is saved with its label and takes the elements inside it along when moved",
       f0 && f0.label === "Supply" && v0 && f1.y === f0.y + 3 && v1.y - v0.y === f1.y - f0.y, JSON.stringify({ f0, f1, v0, v1 }));
+    // a change made right before leaving is saved, and the bench opened again right away shows it
     await page.fill(".bname", "browser bench 2");
-    await saved();
-    await page.locator(".benchhead button", { hasText: "Done" }).click();
+    await page.locator(".top nav a", { hasText: "Benches" }).click();
+    await page.goBack();
+    check("browser: a change made just before leaving the bench is kept when it is opened again at once",
+      await until(async () => (await page.locator(".bname").count()) === 1 && (await page.locator(".bname").inputValue()) === "browser bench 2")
+      && (await page.evaluate(async (i) => (await (await fetch("/dashboard/api/benches/" + i)).json()).bench.name, bid)) === "browser bench 2");
     // use it: the bench's power panel switches the supply
     await page.goto(`${HUB}/app/benches/${bid}`);
     const bp = page.locator('.btile [data-panel="power_output"]');
