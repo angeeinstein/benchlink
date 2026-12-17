@@ -1,8 +1,6 @@
 """Run e2e/browser_check.js with the fake GitHub from e2e.py (GitHub login mode)."""
-import html
 import http.server
 import json
-import re
 import os
 import subprocess
 import tempfile
@@ -18,12 +16,10 @@ DOWNLOAD = os.path.join(tempfile.mkdtemp(prefix="benchlink-dl-"), "download.toml
 
 # A simulated power supply for the checks that need a live device (toggles, alarms on the cards).
 b = e2e.Browser()
-page = e2e.dashboard_login(b, "alice")
-csrf = e2e.csrf_of(page)
-if 'data-device="psu-browser"' in page:
-    e2e.dash_post(b, "/dashboard/devices/delete", csrf, device_id="psu-browser")
-page = e2e.dash_post(b, "/dashboard/devices/new", csrf, device_id="psu-browser")
-key = html.unescape(re.search(r'<div class="key">([^<]+)</div>', page).group(1))
+e2e.dashboard_login(b, "alice")
+csrf = e2e.csrf_of(b)
+e2e.delete_device(b, csrf, "psu-browser")  # left over from an earlier run (a 404 otherwise)
+key = e2e.add_device(b, csrf, "psu-browser")
 agent = e2e.PsuAgent(key)
 cfg = open(agent.cfg).read().replace('id = "psu-sim"', 'id = "psu-browser"')
 with open(agent.cfg, "w") as f:
@@ -37,8 +33,8 @@ finally:
     # devices the JS check created; normally it deletes its own, but not when it fails half-way
     for d in json.loads(b.request("GET", e2e.HUB + "/dashboard/api/devices")[2]):
         if d["id"].startswith("browser-"):
-            e2e.dash_post(b, "/dashboard/devices/delete", csrf, device_id=d["id"])
-    e2e.dash_post(b, "/dashboard/devices/delete", csrf, device_id="psu-browser")
+            e2e.delete_device(b, csrf, d["id"])
+    e2e.delete_device(b, csrf, "psu-browser")
 # the downloaded agent config must be a valid agent.toml for the agent (tomllib + its checks)
 sys.path.insert(0, os.path.join(e2e.ROOT, "agent"))
 from benchlink_agent import config as agent_config  # noqa: E402

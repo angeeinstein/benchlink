@@ -1,6 +1,7 @@
-// The benches: open one (still the classic bench page), or create a new one.
+// The benches: open one, or create a new one.
 import { useEffect, useState } from "preact/hooks";
 import { api, type BenchSummary } from "../api";
+import { navigate } from "../router";
 import { ago } from "../util";
 
 export function BenchesPage() {
@@ -13,7 +14,7 @@ export function BenchesPage() {
     ev.preventDefault();
     if (!name.trim()) return;
     const r = await api.createBench(name);
-    if (r.ok && "id" in r && r.id) location.href = "/benches/" + encodeURIComponent(r.id) + "?edit=1";
+    if (r.ok && "id" in r && r.id) navigate("/app/benches/" + encodeURIComponent(r.id) + "?edit=1");
     else setErr(r.error ?? "could not create the bench");
   }
 
@@ -25,7 +26,7 @@ export function BenchesPage() {
       {benches && !benches.length && <div class="empty">No bench yet.</div>}
       <div class="cards">
         {(benches ?? []).map((b) => (
-          <a class="card bench-item" href={"/benches/" + encodeURIComponent(b.id)} data-bench={b.id}>
+          <a class="card bench-item" href={"/app/benches/" + encodeURIComponent(b.id)} data-bench={b.id}>
             <div style="flex:1;min-width:0">
               <div class="n">{b.name}</div>
               <div class="mut" style="font-size:13px">{b.panels} element{b.panels === 1 ? "" : "s"}{b.frames ? ` · ${b.frames} frame${b.frames === 1 ? "" : "s"}` : ""} · changed {ago(b.updated_at)} by {b.updated_by}</div>

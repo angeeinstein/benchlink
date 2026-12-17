@@ -153,33 +153,35 @@ OAuth app together.
 
 ## 6. Add the device in the dashboard
 
-Open `https://<host>/` and sign in with GitHub. In the **Add a device** card, enter `mho934` and
-click **Add device and create key**. The key (43 characters) is shown **once**: copy it now. The
-hub stores only its SHA-256 hash.
+Open `https://<host>/` and sign in with GitHub. On **Devices**, tap **+ Add device**, enter
+`mho934` and tap **Add device and create key**. The key (43 characters) is shown **once**: copy it
+now. The hub stores only its SHA-256 hash.
 
 Next to the key, **Download agent config** gives a small file with the hub URL, the device, the
 driver for the chosen device type and the key. In the agent window, **Import device file…** adds
 it in one step (or open it as `agent.toml`). The file is built in your browser; delete it after
 importing, since it holds the key.
 
-Click a device card (**Open**) for its device page:
+Tap a device card (**Open**) for its device page:
 
-- **Screen**: take a screenshot, enlarge it (click the picture or **Full screen**, Esc closes), or
-  let it refresh every 1, 2, 5 or 10 s or **live** (the next frame as soon as the previous one
-  arrived). Auto-refresh runs only while the tab is visible and its frames are not kept.
-- **Actions**: a form for every action in the device's manifest, grouped into *Read / measure* and
-  *Changes the instrument* (asks before running). Waveforms are plotted. Raw SCPI is under
-  *Advanced: SCPI console*.
+- **Picture**: take a screenshot (or a camera picture), enlarge it (tap the picture; Esc or a tap
+  closes), or let it refresh every 1, 2, 5 or 10 s or **live** (the next frame as soon as the
+  previous one arrived). Auto-refresh runs only while the tab is visible and its frames are not kept.
+- **Controls**: e.g. a power supply's switch and setpoints, applied directly.
+- **Actions**: a form for every action in the device's manifest, in the device's groups. Waveforms
+  are plotted. Raw SCPI is in the **SCPI console**.
 - **Measurement history**: the last 100 results of reading actions (screenshots, waveforms,
-  measurements), from the dashboard and from Claude; raw SCPI is not kept. Click to view again.
-- **Manage device**: create another key (**New key**; older keys are marked red until you
-  **Revoke** them, which disconnects a device using them), make the device **read-only** (mutating
-  actions and non-query SCPI commands are then refused), delete it.
-- **Emergency stop** for this device; the one in the header stops all devices.
+  measurements), from the dashboard and from Claude; raw SCPI is not kept. Tap to view again.
+- **Manage device**: make the device **read-only** (mutating actions and non-query SCPI commands
+  are then refused), **who may run what**, create another key (**New key**; older keys are marked
+  red until you **Revoke** them, which disconnects a device using them), delete it.
+- **STOP** for this device; **STOP ALL** in the top bar stops all devices.
+
+The round button with your initial (top right) shows the address to add benchlink to Claude
+(`https://<host>/mcp`) and **Log out**.
 
 Requests from the dashboard use the same queue, read-only rules and audit log as Claude's (caller
-`dashboard:<login>`). **Activity** in the header shows the audit log with filters and the device
-events.
+`dashboard:<login>`). **Activity** shows the audit log with filters and the device events.
 
 To try a power supply without hardware, add a device (e.g. `psu-sim`) and give it the driver
 `sim_psu` in the agent (commented example in `agent/agent.example.toml`). It has hard limits that

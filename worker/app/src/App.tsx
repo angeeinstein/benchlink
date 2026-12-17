@@ -1,9 +1,10 @@
 // Shell: top bar (brand, page title, emergency stop for everything), the pages, and the bottom
 // navigation on phones (in the top bar on wide screens).
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, NotLoggedIn, type Me } from "./api";
 import { useRoute } from "./router";
 import { ActivityPage } from "./pages/Activity";
+import { BenchPage } from "./pages/Bench";
 import { BenchesPage } from "./pages/Benches";
 import { DevicePage } from "./pages/Device";
 import { DevicesPage } from "./pages/Devices";
@@ -26,7 +27,7 @@ export function App() {
   const [stopMsg, setStopMsg] = useState("");
   useEffect(() => {
     api.me().then(setMe, (err) => {
-      if (err instanceof NotLoggedIn) location.href = "/login";
+      if (err instanceof NotLoggedIn) location.href = "/";
       else setError(String(err));
     });
   }, []);
@@ -44,6 +45,7 @@ export function App() {
 
   let page;
   if (!me) page = error ? <div class="notice err">{error}</div> : <p class="mut">Loading…</p>;
+  else if (path.startsWith("/benches/")) { const id = decodeURIComponent(path.slice("/benches/".length)); page = <BenchPage key={id} id={id} edit={query.get("edit") === "1"} />; }
   else if (tab?.path === "/benches") page = <BenchesPage />;
   else if (tab?.path === "/activity") page = <ActivityPage query={query} />;
   // keyed by id: another device gets a fresh page (no state or late answers of the previous one)
@@ -53,13 +55,12 @@ export function App() {
 
   return (
     <>
-      <div class="preview-banner">New app (preview): phone first. <a href="/">Back to the classic dashboard</a></div>
       <header class="top">
         <a class="brand" href="/app/devices" aria-label="benchlink: all devices"><img src="/app/icon.svg" alt="" width="28" height="28" />benchlink</a>
         <nav aria-label="Main">{TABS.map((t) => <a href={"/app" + t.path} class={tab === t ? "cur" : ""}>{t.label}</a>)}</nav>
         <span class="grow" />
-        {me && <span class="user mut">{me.login}</span>}
         <button class="stop stopall" onClick={stopAll} title="Emergency stop for every device">STOP ALL</button>
+        {me && <UserMenu me={me} />}
       </header>
       <main>
         {stopMsg && <div class={"notice" + (stopMsg.includes("FAILED") || stopMsg.includes("failed") ? " err" : "")} role="status">{stopMsg} <button onClick={() => setStopMsg("")} style="min-height:28px;padding:2px 8px">✕</button></div>}
@@ -69,5 +70,29 @@ export function App() {
         {TABS.map((t) => <a href={"/app" + t.path} class={tab === t ? "cur" : ""} aria-current={tab === t ? "page" : undefined}>{t.icon}<span>{t.label}</span></a>)}
       </nav>
     </>
+  );
+}
+
+/** Who is signed in, the address to add benchlink to Claude, and log out. */
+function UserMenu({ me }: { me: Me }) {
+  const mcp = location.origin + "/mcp";
+  const [copied, setCopied] = useState(false);
+  const ref = useRef<HTMLDetailsElement>(null);
+  // a tap anywhere else closes the menu
+  useEffect(() => {
+    const close = (e: Event) => { if (ref.current?.open && !ref.current.contains(e.target as Node)) ref.current.open = false; };
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, []);
+  return (
+    <details class="usermenu" ref={ref}>
+      <summary aria-label={"Account: " + me.login} title={me.login}>{me.login.slice(0, 1).toUpperCase()}</summary>
+      <div class="menu">
+        <div>Signed in as <b>{me.login}</b></div>
+        <div class="mut small">Add benchlink to Claude as a connector with this address:</div>
+        <div class="mcpurl"><code>{mcp}</code><button type="button" onClick={() => navigator.clipboard?.writeText(mcp).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => {})}>{copied ? "Copied" : "Copy"}</button></div>
+        <form method="post" action="/logout"><button class="logout">Log out</button></form>
+      </div>
+    </details>
   );
 }

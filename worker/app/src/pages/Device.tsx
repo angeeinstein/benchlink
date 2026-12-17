@@ -1,6 +1,7 @@
 // One device: state and emergency stop, its picture (screen or camera), controls, live values with
 // charts, actions, SCPI console, measurement history, recent requests and events.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { Manage } from "./DeviceManage";
 import BLP, { type PanelDev } from "virtual:panels";
 import { api, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
 import { ContentItems, Result, Zoomable } from "../components/Content";
@@ -33,7 +34,8 @@ export function DevicePage({ id }: { id: string }) {
   const load = () => { const want = id; return api.device(want).then((x) => { if (current.current === want) { setD(x); setErr(""); } }, (e) => { if (current.current === want) setErr(String(e)); }); };
   useEffect(() => { setD(null); load(); }, [id]);
   // state, newest values and alert every 3 s while the tab is visible
-  useEffect(() => every(3000, () => fetch("/dashboard/api/devices?id=" + encodeURIComponent(id)).then((r) => r.json()).then((x: DeviceSummary[]) => x[0] && setLive(x[0])).catch(() => {})), [id]);
+  const poll = () => fetch("/dashboard/api/devices?id=" + encodeURIComponent(id)).then((r) => r.json()).then((x: DeviceSummary[]) => x[0] && setLive(x[0])).catch(() => {});
+  useEffect(() => every(3000, poll), [id]);
   // the manifest can change when the device (re)connects, e.g. the first time: load the details again
   const wasOnline = useRef<boolean | undefined>(undefined);
   useEffect(() => {
@@ -73,6 +75,7 @@ export function DevicePage({ id }: { id: string }) {
             <div class="badges">
               <span class={"badge" + (readOnly ? " warn" : "")}>{readOnly ? "read-only" : "read/write"}</span>
               {(m?.traits ?? []).map((t) => <span class="badge" title="a shared convention this device follows">{t}</span>)}
+              <a class="badge link" href="#manage">Manage</a>
             </div>
             {m?.description && <p class="mut desc">{m.description}</p>}
             {alert && <div class={"alert" + (alert.level === "alarm" ? " alarm" : "")}>{alert.level}: {alert.name} · {ago(alert.ts)}</div>}
@@ -127,7 +130,7 @@ export function DevicePage({ id }: { id: string }) {
         </div>
         <p><a href={"/app/activity?device=" + encodeURIComponent(id)}>All activity of {id} →</a></p>
       </section>
-      <p class="mut small">Keys, read-only mode and deleting the device: <a href={"/devices/" + encodeURIComponent(id)}>manage on the classic page</a> (moves into the app next).</p>
+      <Manage d={d} readOnly={readOnly} onChange={() => { load(); poll(); }} />
     </div>
   );
 }
@@ -356,7 +359,7 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
               );
             } else if (f.spec.type === "object" || f.spec.type === "array") input = <textarea rows={2} placeholder="JSON" value={(v as string) ?? ""} onInput={(e) => set(f.name, (e.target as HTMLTextAreaElement).value)} />;
             else input = <input type="text" value={(v as string) ?? ""} onInput={(e) => set(f.name, (e.target as HTMLInputElement).value)} />;
-            return <label title={f.spec.description ?? ""}>{label}{input}</label>;
+            return <label title={f.spec.description ?? ""} data-name={f.name}>{label}{input}</label>;
           })}
         </div>
       )}
