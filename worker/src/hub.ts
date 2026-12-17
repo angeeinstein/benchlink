@@ -38,6 +38,10 @@ import {
   type TelemetryResult,
   type TelemetrySample,
   accessError,
+  accessOverrideError,
+  manifestWithOverrides,
+  withAccessOverride,
+  type Access,
   normalizeLevel,
   parseTelemetry,
   TelemetryAggregator,
@@ -430,7 +434,7 @@ export class DeviceHub extends DurableObject<Env> {
       last_seen: lastSeen,
       connected_since: ws ? ((stored.get("connected_since") as string) ?? null) : null,
       agent_version: (stored.get("agent_version") as string | undefined) ?? null,
-      manifest: (stored.get("manifest") as Manifest | undefined) ?? null,
+      manifest: await this.effectiveManifest((stored.get("manifest") as Manifest | undefined) ?? null),
       queue_length: this.queue.length,
       busy: this.busy,
       last_image_id: this.lastImageId(),
@@ -493,7 +497,7 @@ export class DeviceHub extends DurableObject<Env> {
   private async callChecked(input: CallInput, setRecord: (r: boolean) => void): Promise<Omit<DeviceResult, "duration_ms">> {
     const ws = this.activeSocket();
     if (!ws) return fail(`device '${input.deviceId}' is offline`);
-    const manifest = await this.ctx.storage.get<Manifest>("manifest");
+    const manifest = await this.effectiveManifest((await this.ctx.storage.get<Manifest>("manifest")) ?? null);
     if (!manifest) return fail("device has not sent a manifest");
 
     let args: Record<string, unknown>;
@@ -533,6 +537,13 @@ export class DeviceHub extends DurableObject<Env> {
     }
     const timeout = Math.min(Math.max(Math.floor(input.timeoutMs ?? DEFAULT_TIMEOUT_MS), 100), MAX_TIMEOUT_MS);
     return this.enqueue(async () => {
+      // The owner may have changed who may run it (e.g. a camera switched off) while it waited.
+      if (input.action !== "scpi" && input.action !== "emergency_stop") {
+        const now = await this.effectiveManifest((await this.ctx.storage.get<Manifest>("manifest")) ?? null);
+        const spec = now?.actions.find((a) => a.name === input.action);
+        const denied = spec ? accessError(spec, input.source, input.confirmed === true) : `action '${input.action}' is gone`;
+        if (denied) return fail(`${denied} (changed while '${input.action}' waited in the queue; it was not sent)`);
+      }
       // Read-only may have been switched on while this request waited in the queue.
       if (mutating && (await db.getDevice(this.env.DB, input.deviceId))?.read_only) {
         return fail(`device was switched to read-only while '${input.action}' waited in the queue; it was not sent`);
@@ -555,6 +566,46 @@ export class DeviceHub extends DurableObject<Env> {
       }
     }
     return n;
+  }
+
+  /** The manifest with the owner's access levels applied (as Claude and the dashboard see it). */
+  private async effectiveManifest(m: Manifest | null): Promise<Manifest | null> {
+    if (!m) return null;
+    return manifestWithOverrides(m, await this.ctx.storage.get<Record<string, Access>>("access_overrides"));
+  }
+
+  /**
+   * The owner sets who may run an action (e.g. a camera's picture mode), within what the device
+   * allows (access_min); null goes back to the device's own level. Written to the audit log.
+   */
+  async setAccess(deviceId: string, action: string, access: Access | null, caller: string): Promise<{ ok: boolean; error?: string; access?: Access }> {
+    const m = await this.ctx.storage.get<Manifest>("manifest");
+    const spec = m?.actions.find((a) => a.name === action);
+    let error: string | null = spec ? null : `unknown action '${action}'`;
+    if (spec && access !== null) error = accessOverrideError(spec, access);
+    if (spec && access === null && action === "emergency_stop") error = "emergency_stop is always allowed";
+    if (!error) {
+      const overrides = (await this.ctx.storage.get<Record<string, Access>>("access_overrides")) ?? {};
+      if (access === null || access === (spec!.access ?? "normal")) delete overrides[action];
+      else overrides[action] = access;
+      await this.ctx.storage.put("access_overrides", overrides);
+    }
+    const effective = spec ? (withAccessOverride(spec, access ?? undefined).access ?? "normal") : undefined;
+    try {
+      await db.writeAudit(this.env.DB, {
+        caller,
+        tool: "dashboard",
+        device_id: deviceId,
+        action: "set_access",
+        args: JSON.stringify({ action, access: access ?? "default" }),
+        ok: !error,
+        error,
+        duration_ms: 0,
+      });
+    } catch (e) {
+      console.error("audit write failed", e);
+    }
+    return error ? { ok: false, error } : { ok: true, access: effective };
   }
 
   /** Forget everything (device deleted). */

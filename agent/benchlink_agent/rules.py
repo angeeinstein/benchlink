@@ -123,6 +123,9 @@ def validate_manifest(raw: Any) -> tuple[dict, list[Finding]]:
         access = "normal" if name == "emergency_stop" else normalize_access(a.get("access"))
         if access != "normal":
             spec["access"] = access
+        lo = a.get("access_min")
+        if name != "emergency_stop" and lo in ACCESS_LEVELS and ACCESS_LEVELS.index(lo) < ACCESS_LEVELS.index(access):
+            spec["access_min"] = lo
         if a.get("confirm") is True:
             spec["confirm"] = True
         ui = _sanitize_ui(a.get("ui"))
@@ -194,6 +197,14 @@ def _check_action(a: dict) -> list[Finding]:
             out.append(("note", f"emergency_stop has access {json.dumps(a.get('access'))}; the hub always treats it as normal"))
     elif "access" in a and a["access"] not in ACCESS_LEVELS and a["access"] != "any":
         out.append(("note", f"action '{name}': unknown access {json.dumps(a['access'])}, the hub treats it as dashboard"))
+    if "access_min" in a:
+        lo, access = a["access_min"], "normal" if name == "emergency_stop" else normalize_access(a.get("access"))
+        if name == "emergency_stop":
+            out.append(("note", "emergency_stop has access_min; it is always normal, the hub ignores it"))
+        elif lo not in ACCESS_LEVELS:
+            out.append(("note", f"action '{name}': unknown access_min {json.dumps(lo)}, the hub ignores it"))
+        elif ACCESS_LEVELS.index(lo) >= ACCESS_LEVELS.index(access):
+            out.append(("note", f"action '{name}': access_min {json.dumps(lo)} is not looser than its access {json.dumps(access)}; the hub ignores it"))
     if "mutating" in a and not isinstance(a["mutating"], bool):
         out.append(("note", f"action '{name}': mutating is not a boolean; the hub treats it as false"))
     elif "mutating" not in a and name != "emergency_stop":

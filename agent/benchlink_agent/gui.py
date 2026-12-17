@@ -94,14 +94,29 @@ DRIVER_FORMS: dict[str, dict] = {
             ("telemetry_period_s", "Telemetry every (s)", "float", 1.0),
         ],
     },
+    "camera": {
+        "title": "Camera (webcam, Raspberry Pi camera, …)",
+        "fields": [],
+        "options": [
+            ("backend", "Backend: auto, ffmpeg, rpicam, command, sim", "str", "auto"),
+            ("device", "Camera (see: benchlink-agent cameras)", "str", ""),
+            ("width", "Width (px)", "int", 1280),
+            ("height", "Height (px)", "int", 720),
+            ("quality", "JPEG quality (1-100)", "int", 80),
+            ("warmup_s", "Warm-up before a picture (s)", "float", 1.0),
+        ],
+    },
 }
 KEY_SOURCES = (("key", "Key"), ("key_env", "Environment variable"), ("key_file", "Key file"))
-TEST_ACTIONS = {"rigol_mho": "identify", "scpi_raw": "identify", "sim_psu": "get_status"}  # read-only
+TEST_ACTIONS = {"rigol_mho": "identify", "scpi_raw": "identify", "sim_psu": "get_status", "camera": "capture"}  # read-only
 
 
 def device_target(dev: dict) -> str:
     if dev.get("driver") == "sim_psu":
         return "simulated"
+    if dev.get("driver") == "camera":
+        o = dev.get("options") if isinstance(dev.get("options"), dict) else {}
+        return f"camera {o.get('device') or o.get('backend', 'auto')}"
     if dev.get("simulate"):
         return "built-in simulator"
     return f"{dev.get('host', '?')}:{dev.get('port', 5555)}"

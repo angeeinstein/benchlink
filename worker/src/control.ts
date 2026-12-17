@@ -6,7 +6,7 @@ import { escapeHtml as e } from "./auth";
 import { ALERT_JS, ago, alertHtml, flashHtml, layout, readoutsHtml, type Flash } from "./dashboard";
 import type { AuditRow, KeyRow } from "./db";
 import type { HistoryEntry, StoredEvent } from "./hub";
-import type { Manifest } from "./protocol";
+import type { Access, ActionSpec, Manifest } from "./protocol";
 
 export interface DevicePageData {
   login: string;
@@ -37,6 +37,8 @@ const PAGE_CSS = `
 .screen{position:relative;background:#000;border-radius:8px;border:1px solid var(--line);aspect-ratio:16/10;display:flex;align-items:center;justify-content:center;overflow:hidden}
 .screen img{width:100%;height:100%;object-fit:contain;cursor:zoom-in;display:block}
 .screen .empty{color:#aaa}
+#camMode{margin:0 0 8px}
+#camMode button.primary[disabled]{opacity:1;cursor:default}
 .shotbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
 .lb{position:fixed;inset:0;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;z-index:10;cursor:zoom-out}
 .lb[hidden]{display:none}.lb img{width:100vw;height:100vh;object-fit:contain}
@@ -213,7 +215,9 @@ if (shot) {
     if (busy) return null;
     busy = true; if (keep) state.textContent = "loading…";
     try {
-      const res = await call("screenshot", {}, { history: keep });
+      // a person pressed the button or started the refresh: that is the explicit request
+      const cam = $("#shotCam");
+      const res = await call(D.view.action, cam ? { camera: cam.value } : {}, { history: keep, confirmed: D.view.access === "explicit" });
       const img = (res.content || []).find((c) => c.type === "image");
       if (img) {
         shot.src = "data:" + img.mime_type + ";base64," + img.data; shot.hidden = false; $("#shotEmpty")?.remove();
@@ -324,7 +328,8 @@ function actionForm(a) {
   const fields = props.length ? el("div", { class: "fields" }, ...props.map(([n, s]) => fieldFor(n, s, req.has(n), props.length === 1 ? a.ui : null))) : null;
   const badges = el("span", { class: "badges" },
     a.mutating && D.grouped ? el("span", { class: "badge", title: "changes the instrument" }, "changes") : null,
-    ACCESS[access] ? el("span", { class: "badge " + ACCESS[access][1], title: ACCESS[access][2] }, ACCESS[access][0]) : null);
+    ACCESS[access] ? el("span", { class: "badge " + ACCESS[access][1], title: ACCESS[access][2] }, ACCESS[access][0]) : null,
+    a.access_default ? el("span", { class: "badge", title: "You changed who may run this (Manage device → Who may run what); the device's own level is " + a.access_default + "." }, access === "normal" ? "free (your setting)" : "your setting") : null);
   const inline = el("div", { class: "inline-result" });
   const form = el("form", { class: "act" + (access === "none" ? " off" : ""), "data-action": a.name },
     el("div", { class: "top" }, el("h3", {}, (a.ui && a.ui.label) || human(a.name), " ", el("span", { class: "name mono" }, a.name), " ", badges), props.length ? null : btn),
@@ -348,7 +353,7 @@ function actionForm(a) {
   });
   return form;
 }
-const shown = D.actions.filter((a) => a.name !== "emergency_stop" && a.name !== "screenshot");
+const shown = D.actions.filter((a) => a.name !== "emergency_stop" && a.name !== (D.view && D.view.action));
 D.grouped = shown.some((a) => a.ui && a.ui.group);
 if (D.grouped) {
   // Groups from the manifest, in the order of their first action (ui.order sorts inside a group).
@@ -593,15 +598,78 @@ function keyRows(keys: KeyRow[], csrf: string): string {
     .join("");
 }
 
+const ACCESS_ORDER: Access[] = ["normal", "explicit", "dashboard", "none"];
+const ACCESS_LABEL: Record<Access, string> = {
+  normal: "Claude freely",
+  explicit: "Claude only when you ask",
+  dashboard: "only you, in the dashboard",
+  none: "nobody (off)",
+};
+
+/** A camera's picture mode: only on request (explicit), freely (normal), or off (none). */
+function cameraMode(spec: ActionSpec, csrf: string, idField: string): string {
+  const current = spec.access ?? "normal";
+  const floor = spec.access_min ?? spec.access_default ?? spec.access ?? "normal";
+  const modes: [Access, string, string][] = [
+    ["explicit", "Only when you ask", "Claude takes a picture only when you ask for one in the conversation."],
+    ["normal", "Free", "Claude takes pictures whenever it wants to, e.g. while it debugs something for a long time."],
+    ["none", "Off", "Nobody can take pictures through benchlink."],
+  ];
+  const buttons = modes
+    .filter(([a]) => ACCESS_ORDER.indexOf(a) >= ACCESS_ORDER.indexOf(floor))
+    .map(
+      ([a, label, title]) =>
+        `<form class="inline" method="post" action="/dashboard/devices/access">${csrf}${idField}<input type="hidden" name="return_to" value="device"><input type="hidden" name="action" value="${e(spec.name)}"><input type="hidden" name="access" value="${a}"><button title="${e(title)}"${a === current ? ` class="primary" disabled` : ""}>${label}</button></form>`,
+    )
+    .join(" ");
+  return `<div class="shotbar" id="camMode"><span class="mut">Pictures for Claude:</span> ${buttons}</div>`;
+}
+
+/** Devices with several cameras: which one the view uses (capture's `camera` argument). */
+function cameraChoice(spec: ActionSpec): string {
+  const cam = spec.input_schema?.properties?.camera;
+  const names = Array.isArray(cam?.enum) ? cam.enum.filter((x): x is string => typeof x === "string") : [];
+  if (names.length < 2) return "";
+  return `<label class="mut">Camera <select id="shotCam">${names.map((n) => `<option>${e(n)}</option>`).join("")}</select></label>`;
+}
+
+/** Who may run what: the owner's level per action, within what the device allows. */
+function accessTable(actions: ActionSpec[], csrf: string, idField: string): string {
+  const rows = actions
+    .filter((a) => a.name !== "emergency_stop")
+    .map((a) => {
+      const current = a.access ?? "normal";
+      const declared = a.access_default ?? current;
+      const floor = a.access_min ?? declared;
+      const options = ACCESS_ORDER.filter((x) => ACCESS_ORDER.indexOf(x) >= ACCESS_ORDER.indexOf(floor))
+        .map((x) => `<option value="${x === declared ? "default" : x}"${x === current ? " selected" : ""}>${ACCESS_LABEL[x]}${x === declared ? " (device default)" : ""}</option>`)
+        .join("");
+      return `<tr><td class="mono">${e(a.name)}</td><td><form class="inline" method="post" action="/dashboard/devices/access">${csrf}${idField}<input type="hidden" name="return_to" value="device"><input type="hidden" name="action" value="${e(a.name)}">
+<select name="access">${options}</select> <button>Set</button></form>${a.access_default ? ` <span class="badge">your setting</span>` : ""}</td></tr>`;
+    })
+    .join("");
+  if (!rows) return "";
+  return `<h3 style="font-size:14px">Who may run what</h3>
+<p class="mut" style="font-size:12px;margin-top:-4px">Stricter than the device's own level is always possible; looser only as far as the device allows (e.g. a camera's free mode). Changes are in the audit log. The emergency stop is always allowed.</p>
+<div class="scroll"><table>${rows}</table></div>`;
+}
+
 export function devicePage(d: DevicePageData): string {
   const m = d.manifest;
   const dev = d.device;
   const actions = m?.actions ?? [];
-  const hasShot = actions.some((a) => a.name === "screenshot");
+  // The picture view: a screenshot action (instruments) or a camera's capture (camera/1)
+  const viewSpec = actions.find((a) => a.name === "screenshot") ?? (m?.traits?.includes("camera/1") ? actions.find((a) => a.name === "capture") : undefined);
+  const hasShot = !!viewSpec;
+  const isCamera = viewSpec?.name === "capture";
+  const view = viewSpec ? { action: viewSpec.name, access: viewSpec.access ?? "normal" } : null;
+  const word = isCamera
+    ? { title: "Camera", take: "Take picture", noun: "picture", nouns: "Pictures", alt: "picture" }
+    : { title: "Screen", take: "Take screenshot", noun: "screenshot", nouns: "Screenshots", alt: "screen" };
   const csrf = `<input type="hidden" name="csrf" value="${e(d.csrf)}">`;
   const idField = `<input type="hidden" name="device_id" value="${e(dev.id)}">`;
   const lastImage = d.history.find((h) => h.kind === "image");
-  const data = { id: dev.id, csrf: d.csrf, online: dev.online, read_only: dev.read_only, actions, history: d.history, telemetry: m?.telemetry ?? [] };
+  const data = { id: dev.id, csrf: d.csrf, online: dev.online, read_only: dev.read_only, actions, history: d.history, telemetry: m?.telemetry ?? [], view };
   const hasTelemetry = !!(m?.telemetry?.length || d.telemetry_latest);
   const activeKeys = d.keys.filter((k) => !k.revoked_at).length;
 
@@ -620,15 +688,15 @@ ${dev.online ? "" : `<p class="bad" style="margin:8px 0 0">The device is offline
 </section>`;
 
   const screen = hasShot
-    ? `<section><h2>Screen</h2>
-<div class="screen">${lastImage ? "" : `<span id="shotEmpty" class="empty">No screenshot yet: press “Take screenshot”.</span>`}
-<img id="shot" alt="screen of ${e(dev.id)}" data-zoom data-caption="screen of ${e(dev.id)}"${lastImage ? ` src="/dashboard/history/${encodeURIComponent(dev.id)}/${lastImage.id}/image"` : " hidden"}></div>
-<div class="shotbar"><button id="shotBtn" class="primary" ${dev.online ? "" : "disabled"}>Take screenshot</button>
+    ? `<section><h2>${word.title}</h2>${isCamera ? cameraMode(viewSpec!, csrf, idField) : ""}
+<div class="screen">${lastImage ? "" : `<span id="shotEmpty" class="empty">No ${word.noun} yet: press “${word.take}”.</span>`}
+<img id="shot" alt="${word.alt} of ${e(dev.id)}" data-zoom data-caption="${word.alt} of ${e(dev.id)}"${lastImage ? ` src="/dashboard/history/${encodeURIComponent(dev.id)}/${lastImage.id}/image"` : " hidden"}></div>
+<div class="shotbar"><button id="shotBtn" class="primary" ${dev.online && view?.access !== "none" ? "" : "disabled"}>${word.take}</button>${cameraChoice(viewSpec!)}
 <label class="mut" title="Refreshes only while this tab is visible. Auto-refreshed frames are not kept in the history.">Auto-refresh
 <select id="shotAuto" ${dev.online ? "" : "disabled"}><option value="0">off</option><option value="1">every 1 s</option><option value="2">every 2 s</option><option value="5">every 5 s</option><option value="10">every 10 s</option><option value="live" title="as fast as the device delivers">live</option></select></label>
 <button id="shotFull" type="button" title="Show the screen full size (click the picture or press Esc to close)">⤢ Full screen</button>
-<span id="shotState" class="mut">${lastImage ? `last kept screenshot: ${e(ago(lastImage.ts))}` : ""}</span></div>
-<p class="mut" style="font-size:12px;margin:6px 0 0">Click the picture to enlarge it. Screenshots taken with the button are kept in the history; auto-refreshed frames are not.</p></section>`
+<span id="shotState" class="mut">${lastImage ? `last kept ${word.noun}: ${e(ago(lastImage.ts))}` : ""}</span></div>
+<p class="mut" style="font-size:12px;margin:6px 0 0">Click the picture to enlarge it. ${word.nouns} taken with the button are kept in the history; auto-refreshed frames are not.</p></section>`
     : "";
 
   const telemetry = hasTelemetry
@@ -680,6 +748,7 @@ ${
 <form method="post" action="/dashboard/devices/readonly">${csrf}${idField}<input type="hidden" name="return_to" value="device"><input type="hidden" name="read_only" value="${dev.read_only ? "0" : "1"}">
 ${dev.read_only ? "<b>Read-only</b>: Claude and this page can only read." : "<b>Read/write</b>: Claude and this page may change the instrument."}
 <button>${dev.read_only ? "Allow writes" : "Make read-only"}</button></form>
+${accessTable(actions, csrf, idField)}
 <h3 style="font-size:14px">Device keys</h3>
 <div class="scroll"><table><tr><th>Key</th><th>Created (UTC)</th><th>By</th><th>Last used</th><th></th></tr>${keyRows(d.keys, d.csrf)}</table></div>
 <form method="post" action="/dashboard/keys/new" style="margin-top:8px">${csrf}${idField}<input type="hidden" name="return_to" value="device"><button>New key</button>

@@ -72,6 +72,11 @@ export interface ActionSpec {
   mutating: boolean;
   /** Missing means "normal" (manifests from older agents). */
   access?: Access;
+  /** The loosest level the owner may set in the dashboard (e.g. a camera: "explicit" by default,
+   *  "normal" allowed). Without it, the owner can only make an action stricter. */
+  access_min?: Access;
+  /** Set when the owner changed the level: the device's own level. */
+  access_default?: Access;
   /** The dashboard asks before running it. */
   confirm?: boolean;
   ui?: UiHints;
@@ -181,6 +186,11 @@ export function validateManifest(raw: unknown): Manifest {
     // emergency_stop is always allowed: the safe state must never be locked away.
     const access = name === "emergency_stop" ? "normal" : normalizeAccess(act.access);
     if (access !== "normal") spec.access = access;
+    // only a known level that is looser than the default: anything else is ignored
+    if (name !== "emergency_stop" && (ACCESS_LEVELS as readonly unknown[]).includes(act.access_min)) {
+      const lo = act.access_min as Access;
+      if (accessRank(lo) < accessRank(access)) spec.access_min = lo;
+    }
     if (act.confirm === true) spec.confirm = true;
     const ui = sanitizeUi(act.ui);
     if (ui) spec.ui = ui;
@@ -216,6 +226,41 @@ export function validateManifest(raw: unknown): Manifest {
 }
 
 export const TRAIT_RE = /^[a-z][a-z0-9_]{0,40}\/[0-9]{1,3}$/;
+
+/** normal < explicit < dashboard < none */
+export function accessRank(a: Access): number {
+  return ACCESS_LEVELS.indexOf(a);
+}
+
+/** The loosest level the owner may choose for an action. */
+export function accessFloor(spec: ActionSpec): Access {
+  return spec.access_min ?? spec.access ?? "normal";
+}
+
+/** Why the owner may not set this level, or null. emergency_stop always stays "normal". */
+export function accessOverrideError(spec: ActionSpec, access: unknown): string | null {
+  if (spec.name === "emergency_stop") return "emergency_stop is always allowed";
+  if (!(ACCESS_LEVELS as readonly unknown[]).includes(access)) return `unknown access level ${JSON.stringify(access)}`;
+  const floor = accessFloor(spec);
+  if (accessRank(access as Access) < accessRank(floor)) return `'${spec.name}' cannot be set looser than '${floor}' (the device allows no less)`;
+  return null;
+}
+
+/** The action as the owner configured it: an override within the device's limits, else as declared. */
+export function withAccessOverride(spec: ActionSpec, override: Access | undefined): ActionSpec {
+  if (!override || accessOverrideError(spec, override)) return spec;
+  const declared = spec.access ?? "normal";
+  if (override === declared) return spec;
+  const out: ActionSpec = { ...spec, access_default: declared };
+  if (override === "normal") delete out.access;
+  else out.access = override;
+  return out;
+}
+
+export function manifestWithOverrides(m: Manifest, overrides: Record<string, Access> | undefined): Manifest {
+  if (!overrides || !Object.keys(overrides).length) return m;
+  return { ...m, actions: m.actions.map((a) => withAccessOverride(a, overrides[a.name])) };
+}
 
 /**
  * Unknown access values fall back to "dashboard": a newer level this hub does not know may be

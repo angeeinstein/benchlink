@@ -84,6 +84,9 @@ export function createServer(env: Env): McpServer {
           "Run actions with call(device_id, action, args). Use the scpi tool for raw SCPI.",
           "access (missing = normal): 'explicit' needs confirm: true in call, only when the user explicitly asked for this exact change; 'dashboard' only a person in the dashboard; 'none' nobody through benchlink.",
           s.manifest.telemetry ? "This device sends telemetry: read it with get_telemetry." : "",
+          s.manifest.traits?.includes("camera/1")
+            ? "This is a camera: capture returns a picture. If capture has access 'explicit', take pictures only when the user asked for them (confirm: true); if it is 'normal', the user has switched the camera to free mode and you may take pictures whenever they help."
+            : "",
           row?.read_only ? "This device is read-only: mutating actions and non-query SCPI commands are refused." : "",
         ].filter(Boolean),
       });
@@ -95,7 +98,7 @@ export function createServer(env: Env): McpServer {
     {
       description:
         "Run one of a device's actions (see describe_device). Returns text, JSON (as text) or images. Requests to one device run one at a time. " +
-        "Actions with access 'explicit' (e.g. changing hard limits) need confirm: true, which you may only set when the user explicitly asked for exactly this change in the current conversation. " +
+        "Actions with access 'explicit' (e.g. changing hard limits, or a camera's capture while it is not in free mode) need confirm: true, which you may only set when the user explicitly asked for exactly this in the current conversation. " +
         "Actions with access 'dashboard' can only be run by a person in the benchlink dashboard.",
       inputSchema: z.object({
         device_id: deviceIdSchema,

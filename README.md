@@ -5,6 +5,10 @@ login done by GitHub or by your Cloudflare Access),
 and small agents or devices that connect to it over an **outbound WebSocket** with per-device keys.
 No inbound ports, no tunnel: a device only needs internet.
 
+The web dashboard is just as much a goal as the MCP server: every device can be controlled, read
+and watched from the browser by a person, in the same way for every device, with or without an AI
+client.
+
 ```
 claude.ai / Claude Code ──OAuth (GitHub)──> Worker "benchlink"   /mcp  +  dashboard /
                                               └─ one Durable Object per device

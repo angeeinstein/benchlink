@@ -3,7 +3,7 @@
 import * as db from "./db";
 import type { Env } from "./env";
 import type { CallInput, DeviceStatus, HistoryEntry, StoredEvent } from "./hub";
-import type { EventLevel, TelemetryResult } from "./protocol";
+import type { Access, EventLevel, TelemetryResult } from "./protocol";
 import type { ContentItem } from "./protocol";
 import type { DeviceResult } from "./protocol";
 
@@ -16,6 +16,7 @@ export interface HubApi {
   call(input: CallInput): Promise<DeviceResult>;
   disconnect(keyId: string | null, code?: number, reason?: string): Promise<number>;
   reset(): Promise<void>;
+  setAccess(deviceId: string, action: string, access: Access | null, caller: string): Promise<{ ok: boolean; error?: string; access?: Access }>;
   history(limit?: number): Promise<HistoryEntry[]>;
   historyItem(id: number): Promise<(HistoryEntry & { content: ContentItem[] }) | null>;
   historyImage(id: number): Promise<{ mime_type: string; data: string } | null>;

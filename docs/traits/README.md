@@ -41,3 +41,30 @@ streams them with `telemetry` messages (`docs/PROTOCOL.md` section 3.10).
 - Channel names: `<output>.<quantity>`, e.g. `out1.v`, `out1.i`, `out1.p`, `out1.on` (1/0).
 - Sample every 1 s or faster as needed. Send one message per `telemetry_interval_s` from `welcome`,
   with the samples collected in between.
+
+## `camera/1`
+
+A camera that takes single pictures: an old Android phone, an ESP32 camera board, a webcam on a
+PC, a Raspberry Pi camera. Claude uses it to look at things while it works, e.g. what a screen
+shows after each change while debugging.
+
+| Action | Access | Arguments | Result |
+|---|---|---|---|
+| `capture` | **explicit**, with `access_min: "normal"`; not mutating | `width`?, `height`? (largest size, the aspect ratio is kept), `quality`? (JPEG, 1–100), `delay_s`? (wait before taking it, 0–30), `camera`? (devices with several cameras) | one `image` item (`image/jpeg`, or `image/png`), and a `json` item `{"width", "height", "taken_at", "camera"}` |
+| `get_info` | normal, not mutating | none | `{"cameras": [{"id", "name"}], "default_size": [w, h], "light": bool, "zoom": bool}` |
+| `set_light` (optional) | normal, mutating | `on` | `{"light": bool}` |
+
+- **Picture mode**: `capture` is `explicit` by default, so Claude takes a picture only when you ask
+  for one in the conversation (`confirm: true`). Because the device allows `normal`
+  (`access_min`), you can switch a camera to **free** mode in the dashboard (device page →
+  *Camera*), e.g. for a debugging session that runs overnight, and back; or **off**. The setting
+  is the hub's, per device, and every change is in the audit log.
+- Default size about 1280 × 720 and JPEG quality about 80: a few hundred KB, quick to transfer
+  and enough detail for Claude. Larger pictures cost time and are scaled down for Claude anyway;
+  the hub accepts at most 5 MiB per image.
+- `capture` is not mutating (it changes nothing), so it also works on a read-only device.
+- Every picture Claude or the dashboard takes is in the measurement history of the device and in
+  the audit log. Where the device can, it shows that it is taking a picture (an LED, a
+  notification).
+- The dashboard shows a camera view (take a picture, refresh every 1–10 s) for devices with this
+  trait.

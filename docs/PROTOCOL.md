@@ -131,6 +131,7 @@ before.
 | `traits` | array of strings | shared conventions the device follows, e.g. `"power_output/1"`, `"telemetry/1"`, `"limits/1"` (`docs/ROADMAP.md`). Format `name/version`. |
 | `telemetry` | array | channels the device streams (section 3.10): `{"name": "out1.v", "unit": "V", "label": "Voltage"}`; `name` matches `[A-Za-z0-9_.:-]{1,64}`, at most 32 |
 | `actions[].access` | string | who may run the action, enforced by the hub (table below). Default `"normal"`. |
+| `actions[].access_min` | string | the loosest level the device's owner may choose in the dashboard (e.g. a camera: `access` `"explicit"`, `access_min` `"normal"` for its free mode). Only a known level looser than `access` counts. Without it the owner can only make the action stricter. |
 | `actions[].confirm` | bool | the dashboard asks before running it |
 | `actions[].ui` | object | dashboard hints: `group` (section name), `widget` (`readout`: show the result inside the action), `unit`, `label`, `order` |
 | `input_schema.properties.<arg>.ui` | object | per-argument hints: `widget` (`slider` for numbers with `minimum` and `maximum`, `toggle` for booleans), `unit`, `step` |
@@ -149,6 +150,10 @@ before.
   refused while a person can still use the action.
 - Read-only mode applies on top: a `mutating` action is refused on a read-only device whatever its
   access level.
+- **The owner can change the level** of each action in the dashboard (device page → *Manage* →
+  *Who may run what*): stricter at any time, looser only down to `access_min`. The hub stores the
+  setting, applies it to every call, shows it to Claude (`describe_device`; `access_default` is the
+  device's own level) and logs every change in the audit log as `set_access`.
 - The audit log marks confirmed calls (tool `call+confirm`).
 - **The device must still enforce its own safety.** Access levels decide who may *ask*; hard limits
   belong in the firmware, which refuses setpoints beyond them whoever asks. Raw SCPI (section 4)
