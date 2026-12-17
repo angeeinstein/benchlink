@@ -45,7 +45,7 @@ export const PANELS_CSS = `
 .sp{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--bg)}
 .sp-head{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut)}
 .sp-head .sp-label{font-weight:600;text-transform:uppercase;letter-spacing:.05em}.sp-head .grow{flex:1}
-.sp-style{padding:0 6px;font-size:13px;line-height:20px}
+.sp-style{padding:0 8px;font-size:12px;line-height:22px}
 .sp-value{display:flex;align-items:baseline;gap:4px;margin:2px 0 4px}
 .sp-num{font:600 28px/1.15 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace!important;width:6.5ch;min-width:0;border:1px solid transparent!important;background:transparent!important;padding:0 2px!important;font-variant-numeric:tabular-nums;-moz-appearance:textfield;appearance:textfield}
 .sp-num::-webkit-outer-spin-button,.sp-num::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
@@ -60,11 +60,12 @@ export const PANELS_CSS = `
 .sp-scale{display:flex;justify-content:space-between;font-size:11px;color:var(--mut);margin-top:2px}
 .sp .knob{display:none;flex:1;justify-content:center}
 .sp.knobs .knob{display:flex}.sp.knobs .sp-range{display:none}
-.knob svg{width:92px;height:92px;cursor:ns-resize;touch-action:none;outline:none}
+.knob svg{width:100%;max-width:92px;height:auto;aspect-ratio:1;cursor:ns-resize;touch-action:none;outline:none}
+.sp.knobs .knob{min-width:0}
 .knob svg:focus-visible{outline:2px solid var(--accent);border-radius:50%}
 .panel.picp{display:flex;flex-direction:column;height:100%}
 .pic{flex:1;min-height:120px;background:#000;border-radius:8px;display:flex;align-items:center;justify-content:center;overflow:hidden}
-.pic img{width:100%;height:100%;object-fit:contain;display:block}.pic .mut{color:#aaa}
+.pic img{width:100%;height:100%;object-fit:contain;display:block}.pic img[hidden]{display:none}.pic .mut{color:#aaa}
 .picbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}
 .panel.ros{display:flex;flex-wrap:wrap;gap:8px 18px;align-content:flex-start}
 .panel.actp .desc{font-size:12px;margin:0 0 6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -72,6 +73,19 @@ export const PANELS_CSS = `
 .panel.actp .fields label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:2px}
 .actres{margin-top:8px;font-size:12px}.actres pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;max-height:220px;overflow:auto}
 .actres img{max-width:100%;border-radius:6px}
+.pv{width:120px;height:72px;border-radius:6px;background:var(--bg);border:1px solid var(--line);position:relative;overflow:hidden;flex:none}
+.pv svg{width:100%;height:100%;display:block}
+.pv-img img{width:100%;height:100%;object-fit:cover;display:block;background:#000}
+.pv .pv-dark{fill:#111}.pv .pv-trace{fill:none;stroke:#f5d000;stroke-width:2}.pv .pv-line{fill:none;stroke:#ddd;stroke-width:2.5}
+.pv .pv-on{fill:var(--ok)}.pv .pv-knob{fill:#fff}.pv .pv-ontext{fill:#fff;font:700 13px system-ui,sans-serif}
+.pv .pv-track{fill:var(--line)}.pv .pv-fill{fill:var(--accent)}
+.pv .pv-num,.pv .pv-big,.pv .pv-mid{fill:var(--fg);font:600 18px ui-monospace,Menlo,Consolas,monospace}.pv .pv-big{font-size:22px}.pv .pv-mid{font-size:15px}.pv .pv-unit{font-size:13px;fill:var(--mut)}
+.pv .pv-arc{fill:none;stroke:var(--line);stroke-width:5;stroke-linecap:round}.pv .pv-arcfill{fill:none;stroke:var(--accent);stroke-width:5;stroke-linecap:round}
+.pv .pv-body{fill:var(--card);stroke:var(--line)}.pv .pv-ptr{stroke:var(--fg);stroke-width:3;stroke-linecap:round}
+.pv .pv-btn{fill:var(--card);stroke:var(--line)}.pv-btnlabel{position:absolute;left:22px;right:22px;top:25px;text-align:center;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.panel.valp .ro b{font-size:34px}
+.panel.pwsw .pw-top{margin-bottom:6px}
+.panel.pwsp .sp{border:0;background:none;padding:0}
 .knob .k-track{stroke:var(--line)}.knob .k-val{stroke:var(--accent)}.knob .k-body{fill:var(--card);stroke:var(--line)}.knob .k-ptr{stroke:var(--fg)}
 `;
 
@@ -247,7 +261,7 @@ const BLP = (() => {
     const setBtn = el("button", { type: "button", class: "sp-set primary", title: "Send this value (Enter)" }, "Set");
     const state = el("span", { class: "sp-state" });
     const styleKey = o.styleKey ? "blp.style." + o.styleKey : null;
-    const styleBtn = el("button", { type: "button", class: "sp-style", title: "Slider or knob" }, "◎");
+    const styleBtn = el("button", { type: "button", class: "sp-style", title: "Show this setpoint as a knob or as a slider" }, "Knob");
     const hiLbl = el("span");
     const kn = knob({ min: o.min, max: top, label: o.label, disabled: () => disabled, onInput: (x) => change(x, -1), onCommit: () => schedule(0), onStep: (n) => change((local ?? o.min) + n * step, 500) });
     const node = el("div", { class: "sp" },
@@ -308,9 +322,17 @@ const BLP = (() => {
       ev.preventDefault();
       change((local ?? o.min) + (ev.deltaY < 0 ? 1 : -1) * step * (ev.shiftKey ? 10 : 1), 600);
     }, { passive: false });
-    const setStyle = (k) => { node.classList.toggle("knobs", k); styleBtn.textContent = k ? "═" : "◎"; styleBtn.title = k ? "Show a slider" : "Show a knob"; };
-    styleBtn.addEventListener("click", () => { const k = !node.classList.contains("knobs"); setStyle(k); if (styleKey) try { localStorage.setItem(styleKey, k ? "knob" : "slider"); } catch {} });
-    try { setStyle(styleKey ? localStorage.getItem(styleKey) === "knob" : !!o.knob); } catch { setStyle(!!o.knob); }
+    // slider or knob: o.style (a bench element, saved with the bench through o.onStyle) or, on the
+    // device page, the person's last choice in this browser
+    const setStyle = (k) => { node.classList.toggle("knobs", k); styleBtn.textContent = k ? "◎ → ═ Slider" : "═ → ◎ Knob"; styleBtn.title = k ? "Show a slider instead" : "Show a knob instead"; };
+    styleBtn.addEventListener("click", () => {
+      const k = !node.classList.contains("knobs"); setStyle(k);
+      if (o.onStyle) o.onStyle(k ? "knob" : "slider");
+      else if (styleKey) try { localStorage.setItem(styleKey, k ? "knob" : "slider"); } catch {}
+    });
+    if (o.style) setStyle(o.style === "knob");
+    else try { setStyle(styleKey ? localStorage.getItem(styleKey) === "knob" : false); } catch { setStyle(false); }
+    if (o.fixedStyle) styleBtn.style.display = "none"; // [hidden] loses against the buttons' display rule
     show();
     return {
       node,
@@ -329,6 +351,24 @@ const BLP = (() => {
     return { node, set(v) { b.firstChild.textContent = fmt(v, dec); }, hot(h) { node.classList.toggle("hot", !!h); } };
   }
 
+  // -- previews: small drawings for the bench's panel picker ------------------------------------------
+  const svgPv = (w, h, inner) => { const d = document.createElement("div"); d.className = "pv"; d.innerHTML = '<svg viewBox="0 0 ' + w + " " + h + '" aria-hidden="true">' + inner + "</svg>"; return d; };
+  const pv = {
+    screen: () => svgPv(120, 72, '<rect x="2" y="2" width="116" height="68" rx="5" class="pv-dark"/><polyline points="8,48 22,48 26,20 34,56 42,30 50,44 62,44 66,24 74,52 84,36 96,40 112,40" class="pv-trace"/>'),
+    camera: () => svgPv(120, 72, '<rect x="2" y="2" width="116" height="68" rx="5" class="pv-dark"/><rect x="38" y="24" width="40" height="28" rx="4" class="pv-line"/><circle cx="58" cy="38" r="9" class="pv-line"/><rect x="46" y="19" width="12" height="6" rx="2" class="pv-line"/>'),
+    toggle: () => svgPv(120, 72, '<rect x="26" y="22" width="68" height="30" rx="15" class="pv-on"/><circle cx="78" cy="37" r="11" class="pv-knob"/><text x="44" y="42" class="pv-ontext">ON</text>'),
+    slider: () => svgPv(120, 72, '<text x="12" y="26" class="pv-num">12.00</text><rect x="12" y="44" width="96" height="5" rx="2.5" class="pv-track"/><rect x="12" y="44" width="56" height="5" rx="2.5" class="pv-fill"/><circle cx="68" cy="46.5" r="7" class="pv-fill"/>'),
+    knob: () => svgPv(120, 72, '<path d="M 38 56 A 26 26 0 1 1 82 56" class="pv-arc"/><path d="M 38 56 A 26 26 0 0 1 64 13" class="pv-arcfill"/><circle cx="60" cy="38" r="17" class="pv-body"/><line x1="60" y1="38" x2="66" y2="24" class="pv-ptr"/>'),
+    value: (unit) => svgPv(120, 72, '<text x="60" y="44" text-anchor="middle" class="pv-big">12.34' + (unit ? '<tspan class="pv-unit"> ' + unit.replace(/[<&]/g, "") + "</tspan>" : "") + "</text>"),
+    values: () => svgPv(120, 72, '<text x="10" y="30" class="pv-mid">12.0</text><text x="66" y="30" class="pv-mid">0.50</text><text x="10" y="58" class="pv-mid">6.02</text><text x="66" y="58" class="pv-mid">1</text>'),
+    psu: () => svgPv(120, 72, '<rect x="8" y="10" width="30" height="16" rx="8" class="pv-on"/><circle cx="30" cy="18" r="6" class="pv-knob"/><text x="46" y="24" class="pv-mid">12.00 V</text><rect x="8" y="40" width="104" height="4" rx="2" class="pv-track"/><rect x="8" y="40" width="58" height="4" rx="2" class="pv-fill"/><rect x="8" y="56" width="104" height="4" rx="2" class="pv-track"/><rect x="8" y="56" width="30" height="4" rx="2" class="pv-fill"/>'),
+    button: (label) => { const d = svgPv(120, 72, '<rect x="20" y="22" width="80" height="28" rx="6" class="pv-btn"/>'); const t = document.createElement("span"); t.className = "pv-btnlabel"; t.textContent = label; d.append(t); return d; },
+  };
+  function preview(p, dev) {
+    const t = types.find((x) => x.type === p.type);
+    try { return t && t.preview ? t.preview(dev, p) : pv.button(p.title); } catch { return pv.button(p.title); }
+  }
+
   // -- panel registry -----------------------------------------------------------------------------
   const types = [];
   function register(t) { types.push(t); }
@@ -345,160 +385,256 @@ const BLP = (() => {
     return t ? t.render(dev, p, ctx) : el("div", { class: "panel" }, "unknown panel " + p.type);
   }
 
-  // -- power_output/1: one block per output -------------------------------------------------------
+  // -- power_output/1 ---------------------------------------------------------------------------------
+  // One shared model per power supply on the page: every panel and element of that supply shows the
+  // same state, and the page asks the device once (get_status, get_limits) instead of once per element.
+  const keyOf = (a) => (a ? a.ts + " " + a.name : "");
+  const powerModels = new Map();
+  function powerModel(devIn) {
+    if (powerModels.has(devIn.id)) return powerModels.get(devIn.id);
+    const dev = { ...devIn }; // the model's own copy of the device state
+    const A = byName(dev);
+    const props = (A.set_output && A.set_output.input_schema && A.set_output.input_schema.properties) || {};
+    const m = { dev, A, props, multi: !!props.id, outputs: new Map(), limits: {}, protection: null, lastSample: 0, error: "" };
+    const subs = new Set();
+    // holdUntil: right after the device answered, the hub's newest telemetry may still be from before
+    // the change (devices send samples every few seconds); it is not applied for a moment.
+    let holdUntil = 0, lastTele = "", alertKey = "last_alert" in dev ? keyOf(dev.last_alert) : undefined, wasOnline = dev.online;
+    // A supply without an "id" argument has one output: every id (status, telemetry, element key) is
+    // that output. With several outputs each id is its own record.
+    const out = (id) => {
+      if (!m.multi) { if (!m.outputs.size) m.outputs.set(id, { id }); return m.outputs.values().next().value; }
+      if (!m.outputs.has(id)) m.outputs.set(id, { id }); return m.outputs.get(id);
+    };
+    m.get = (id) => (m.multi ? m.outputs.get(id) : m.outputs.values().next().value) || {};
+    function emit() {
+      for (const s of [...subs]) {
+        // a subscription tied to an element ends once that element was on the page and has left it
+        if (s.owner) { if (s.owner.isConnected) s.seen = true; else if (s.seen) { subs.delete(s); continue; } }
+        try { s.fn(m); } catch (err) { console.error(err); }
+      }
+    }
+    // A control that appears (rendered, or added to a bench again later) reads the supply's state
+    // afresh; controls appearing together share one request.
+    let lastRefresh = 0, refreshTimer = null;
+    m.subscribe = (fn, owner) => {
+      subs.add({ fn, owner }); fn(m);
+      if (owner) { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { if (Date.now() - lastRefresh > 1000) m.refresh(); }, 50); }
+    };
+    // the ids changed (e.g. the first status of a supply with several outputs and no telemetry)
+    m.onIds = (fn) => { let last = m.ids().join(","); subs.add({ fn: () => { const now = m.ids().join(","); if (now !== last) { last = now; fn(); } } }); };
+    m.lock = () => {
+      const s = (A.set_output && A.set_output.access) || "normal";
+      return !dev.online ? "the device is offline" : dev.read_only ? "the device is read-only" : s === "none" ? "only on the device itself" : "";
+    };
+    m.ids = () => [...m.outputs.keys()];
+    function applyStatus(s) {
+      if (!s || !Array.isArray(s.outputs)) return;
+      for (const o of s.outputs) {
+        const x = out(String(o.id ?? "out1"));
+        Object.assign(x, { enabled: o.enabled, v_set: o.v_set, i_set: o.i_set, v: o.v_meas, i: o.i_meas,
+          p: o.p_meas ?? (o.v_meas != null && o.i_meas != null ? o.v_meas * o.i_meas : null), mode: o.mode || (o.enabled ? "" : "OFF") });
+      }
+      if (s.limits) m.limits = s.limits;
+      m.protection = s.protection || null;
+      m.lastSample = Date.now();
+    }
+    // telemetry/1 channels <output>.v/.i/.p/.on and, when the device sends them, .v_set/.i_set
+    function applyTelemetry(latest) {
+      if (!latest || !latest.values || latest.t === lastTele || Date.now() < holdUntil) return false;
+      lastTele = latest.t;
+      const vals = latest.values;
+      const ids = new Set(Object.keys(vals).map((k) => k.replace(/\.[^.]+$/, "")).filter((id) => vals[id + ".v"] !== undefined || vals[id + ".on"] !== undefined));
+      for (const id of ids) {
+        const x = out(id), g = (k) => vals[id + "." + k];
+        if (g("v") !== undefined) x.v = g("v");
+        if (g("i") !== undefined) x.i = g("i");
+        if (g("p") !== undefined) x.p = g("p"); else if (g("v") != null && g("i") != null) x.p = g("v") * g("i");
+        if (g("on") != null) x.enabled = !!g("on");
+        if (g("v_set") != null) x.v_set = g("v_set");
+        if (g("i_set") != null) x.i_set = g("i_set");
+        // CV or CC from the measured values when the setpoints are known
+        if (g("on") === 0) x.mode = "OFF";
+        else if (g("on") && x.v != null && x.i != null && x.v_set != null && x.i_set != null) x.mode = x.i >= x.i_set * 0.98 && x.v < x.v_set * 0.98 ? "CC" : "CV";
+      }
+      m.lastSample = Math.min(Date.now(), Date.parse(latest.t) || Date.now());
+      return true;
+    }
+    m.refresh = async () => {
+      if (!dev.online) return;
+      lastRefresh = Date.now();
+      const res = await call(dev, "get_status", {}, { history: false });
+      // a successful read keeps the error of a refused change visible; the next successful change clears it
+      if (res.ok) { applyStatus(jsonOf(res)); holdUntil = Date.now() + 7000; } else m.error = res.error;
+      if (m.limits.v_max == null && A.get_limits && (A.get_limits.access || "normal") !== "none") {
+        const r = await call(dev, "get_limits", {}, { history: false });
+        if (r.ok) { const l = jsonOf(r); if (l) m.limits = l; }
+      }
+      emit();
+    };
+    // Throws on failure (the setpoint shows the device's value again); the error is in m.error.
+    m.setOutput = async (id, args, log) => {
+      const full = m.multi ? { id, ...args } : args;
+      const res = await run(dev, "set_output", full, { what: "set_output" });
+      if (res.cancelled) throw new Error("cancelled");
+      if (!res.ok) { m.error = res.error; if (log) log("set_output", full, res); emit(); m.refresh(); throw new Error(res.error); }
+      m.error = "";
+      applyStatus(jsonOf(res));
+      holdUntil = Date.now() + 7000;
+      emit();
+    };
+    m.resetProtection = async (log) => {
+      const res = await run(dev, "reset_protection", {}, { what: "reset_protection" });
+      if (res.cancelled) return;
+      if (!res.ok) { m.error = res.error; if (log) log("reset_protection", {}, res); }
+      await m.refresh();
+    };
+    m.canReset = () => !!(A.reset_protection && (A.reset_protection.access || "normal") !== "none");
+    // until the first answer: outputs and last values from the telemetry the page was rendered with
+    for (const id of declaredIds(dev)) out(id);
+    if (!m.outputs.size && !m.multi) out("out1");
+    if (dev.telemetry_latest) applyTelemetry(dev.telemetry_latest);
+    live(dev.id, (d) => {
+      const was = wasOnline;
+      wasOnline = dev.online = d.online;
+      if (typeof d.read_only === "boolean") dev.read_only = d.read_only; // switched in another tab
+      if (d.telemetry_latest) applyTelemetry(d.telemetry_latest);
+      // a new warning or alarm (e.g. a tripped protection, which telemetry does not carry): read the status again
+      const k = keyOf(d.last_alert);
+      if ((d.online && !was) || (alertKey !== undefined && k !== alertKey)) m.refresh();
+      alertKey = k;
+      emit();
+    });
+    powerModels.set(dev.id, m);
+    m.refresh();
+    return m;
+  }
+  const isPower = (dev) => { const A = byName(dev); return (dev.traits || []).includes("power_output/1") && A.get_status && A.set_output; };
+  const ageText = (t) => { if (!t) return ""; const s = Math.round((Date.now() - t) / 1000); return "measured " + (s < 2 ? "just now" : s < 120 ? s + " s ago" : Math.round(s / 60) + " min ago"); };
+  // Output ids known before asking the device: the enum of set_output's "id" argument, else the
+  // telemetry channels (<id>.v, <id>.on).
+  function declaredIds(dev) {
+    const A = byName(dev), idSpec = A.set_output && A.set_output.input_schema && A.set_output.input_schema.properties && A.set_output.input_schema.properties.id;
+    if (idSpec && Array.isArray(idSpec.enum) && idSpec.enum.length) return idSpec.enum.map(String);
+    return [...new Set((dev.telemetry || []).map((c) => /^(.+)\.(v|on)$/.exec(c.name)).filter(Boolean).map((r) => r[1]))];
+  }
+  // The outputs a supply's elements are offered for: one element set for a single-output supply;
+  // with several outputs, the declared ids, else those the page's model has learnt from get_status.
+  function powerIds(dev) {
+    const A = byName(dev), multi = !!(A.set_output && A.set_output.input_schema && A.set_output.input_schema.properties && A.set_output.input_schema.properties.id);
+    const ids = declaredIds(dev);
+    if (!multi) return [ids[0] || "out1"];
+    if (ids.length) return ids;
+    return powerModels.has(dev.id) ? powerModels.get(dev.id).ids() : [];
+  }
+  const SETPOINTS = [["voltage_v", "Voltage setpoint", "V", "v_set", "v_max", 60], ["current_a", "Current limit", "A", "i_set", "i_max", 10]];
+  function setpointFor(m, id, key, extra) {
+    const [, label, unit, field, limit, dflt] = SETPOINTS.find((x) => x[0] === key);
+    const spec = m.props[key] || {}, ui = spec.ui || {};
+    const sp = setpoint({ label: (m.multi ? id + " · " : "") + label, unit: ui.unit || unit, min: spec.minimum ?? 0, max: spec.maximum ?? dflt,
+      step: ui.step || (spec.type === "integer" ? 1 : 0.01), onCommit: (v) => m.setOutput(id, { [key]: v }, extra.log), ...extra });
+    return { sp, update: () => { const x = m.get(id); sp.set(x[field]); if (m.limits[limit] != null) sp.setLimit(m.limits[limit]); const why = m.lock(); sp.disable(!!why, why); } };
+  }
+  function switchFor(m, id, log) {
+    // the device's answer arrives while the switch is still busy: show it once the click is done
+    const sw = onOff({ title: "Switch " + id + " on or off", onChange: (v) => m.setOutput(id, { enabled: v }, log).catch(() => {}).finally(() => setTimeout(update, 0)) });
+    const mode = el("span", { class: "mode" }, "–");
+    function update() {
+      const x = m.get(id), why = m.lock();
+      if (!sw.busy) sw.set(x.enabled);
+      sw.disable(!!why, why);
+      mode.textContent = x.mode || "–"; mode.className = "mode " + (x.mode || "");
+    }
+    return { sw, mode, update };
+  }
+  function protectionNode(m, log) {
+    const box = el("span", { class: "prot" });
+    return { node: box, update: () => {
+      box.textContent = "";
+      if (!m.protection) return;
+      box.append(el("span", { class: "alert alarm" }, "protection tripped: " + m.protection));
+      if (m.canReset()) box.append(" ", el("button", { type: "button", onclick: () => m.resetProtection(log) }, "Reset protection"));
+    } };
+  }
+
+  // The whole supply in one panel (device page and bench).
   register({
     type: "power_output",
     title: "Power output",
     covers: ["get_status", "set_output"],
-    match(dev) {
-      const A = byName(dev);
-      return (dev.traits || []).includes("power_output/1") && A.get_status && A.set_output ? [{ key: "power_output" }] : [];
-    },
+    match(dev) { return isPower(dev) ? [{ key: "power_output" }] : []; },
+    preview: () => pv.psu(),
     render(dev, p, ctx) {
-      const A = byName(dev);
-      const props = (A.set_output.input_schema && A.set_output.input_schema.properties) || {};
-      const multi = !!props.id;
-      const vSpec = props.voltage_v || {}, iSpec = props.current_a || {};
-      const uiOf = (s) => s.ui || {};
-      const msg = el("div", { class: "pmsg mut" });
-      const age = el("span", { class: "mut", style: "font-size:12px" });
-      const protBox = el("span");
+      const m = powerModel(dev);
+      const msg = el("div", { class: "pmsg mut" }), age = el("span", { class: "mut", style: "font-size:12px" });
+      const prot = protectionNode(m, ctx.log);
       const outsBox = el("div");
       const box = el("div", { class: "panel pw", "data-panel": "power_output" },
-        el("div", { class: "ph" }, el("h3", {}, (p.title || "Power output")), protBox, el("span", { class: "grow" }), age), outsBox, msg);
+        el("div", { class: "ph" }, el("h3", {}, p.title || "Power output"), prot.node, el("span", { class: "grow" }), age), outsBox, msg);
       const blocks = new Map();
-      // holdUntil: right after the device answered a change, the hub's newest telemetry may still be
-      // from before it (devices send samples every few seconds); it is not shown for a moment.
-      const keyOf = (a) => (a ? a.ts + " " + a.name : "");
-      // alertKey: the newest warning/alarm the panel has seen (from the page data, then from the poll)
-      let limits = {}, lastSample = 0, lastTele = "", holdUntil = 0, alertKey = "last_alert" in dev ? keyOf(dev.last_alert) : undefined;
-      const say = (text, bad) => { msg.textContent = text || ""; msg.className = "pmsg " + (bad ? "bad" : "mut"); };
-      const lock = () => {
-        const s = A.set_output.access || "normal";
-        return !dev.online ? "the device is offline" : dev.read_only ? "the device is read-only" : s === "none" ? "only on the device itself" : "";
-      };
-
-      async function setOutput(id, args) {
-        const full = multi ? { id, ...args } : args;
-        const res = await run(dev, "set_output", full, { what: "set_output" });
-        if (res.cancelled) throw new Error("cancelled");
-        if (!res.ok) { say(res.error, true); if (ctx.log) ctx.log("set_output", full, res); refresh(); throw new Error(res.error); }
-        say("");
-        applyStatus(jsonOf(res));
-        holdUntil = Date.now() + 7000;
-      }
       function block(id) {
         if (blocks.has(id)) return blocks.get(id);
-        const b = { id };
-        b.sw = onOff({ title: "Switch " + id + " on or off", onChange: (v) => setOutput(id, { enabled: v }).catch(() => {}) });
-        b.mode = el("span", { class: "mode" }, "–");
-        b.v = readout("Voltage", "V", 3); b.i = readout("Current", "A", 3); b.p = readout("Power", "W", 2);
-        const sp = (spec, label, unit, key, dflt) => setpoint({
-          label, unit: uiOf(spec).unit || unit, min: spec.minimum ?? 0, max: spec.maximum ?? dflt, step: uiOf(spec).step || (spec.type === "integer" ? 1 : 0.01),
-          styleKey: dev.id + "." + id + "." + key, onCommit: (v) => setOutput(id, { [key]: v }),
-        });
-        b.vs = sp(vSpec, "Voltage setpoint", "V", "voltage_v", 60);
-        b.is = sp(iSpec, "Current limit", "A", "current_a", 10);
-        const title = blocks.size || multi ? el("div", { style: "font-weight:600;margin-bottom:6px" }, "Output " + id) : null;
-        b.node = el("div", { class: "pw-out", "data-output": id }, title,
-          el("div", { class: "pw-top" }, b.sw.node, b.mode, el("div", { class: "pw-meas" }, b.v.node, b.i.node, b.p.node)),
-          el("div", { class: "sps" }, props.voltage_v ? b.vs.node : null, props.current_a ? b.is.node : null));
-        outsBox.append(b.node);
-        blocks.set(id, b);
-        applyLock();
-        applyLimits();
+        const s = switchFor(m, id, ctx.log);
+        const v = readout("Voltage", "V", 3), i = readout("Current", "A", 3), pw = readout("Power", "W", 2);
+        const sps = SETPOINTS.filter(([k]) => m.props[k]).map(([k]) => setpointFor(m, id, k, { styleKey: dev.id + "." + id + "." + k, log: ctx.log }));
+        const title = blocks.size || m.multi ? el("div", { style: "font-weight:600;margin-bottom:6px" }, "Output " + id) : null;
+        const node = el("div", { class: "pw-out", "data-output": id }, title,
+          el("div", { class: "pw-top" }, s.sw.node, s.mode, el("div", { class: "pw-meas" }, v.node, i.node, pw.node)),
+          el("div", { class: "sps" }, ...sps.map((x) => x.sp.node)));
+        const b = { update: () => { const x = m.get(id); s.update(); v.set(x.v); i.set(x.i); pw.set(x.p); i.hot(x.mode === "CC"); for (const q of sps) q.update(); } };
+        outsBox.append(node); blocks.set(id, b);
         return b;
       }
-      function setMode(b, mode) {
-        b.mode.textContent = mode || "–"; b.mode.className = "mode " + (mode || "");
-        b.i.hot(mode === "CC");
-      }
-      function applyLimits() {
-        for (const b of blocks.values()) { if (limits.v_max != null) b.vs.setLimit(limits.v_max); if (limits.i_max != null) b.is.setLimit(limits.i_max); }
-      }
-      function applyLock() {
-        const why = lock();
-        box.classList.toggle("off", !!why);
-        for (const b of blocks.values()) { b.sw.disable(!!why, why); b.vs.disable(!!why, why); b.is.disable(!!why, why); }
-      }
-      function applyStatus(s) {
-        if (!s || !Array.isArray(s.outputs)) return;
-        for (const o of s.outputs) {
-          const b = block(String(o.id ?? "out1"));
-          b.sw.set(o.enabled); b.vs.set(o.v_set); b.is.set(o.i_set);
-          b.v.set(o.v_meas); b.i.set(o.i_meas); b.p.set(o.p_meas ?? (o.v_meas != null && o.i_meas != null ? o.v_meas * o.i_meas : null));
-          setMode(b, o.mode || (o.enabled ? "" : "OFF"));
-        }
-        if (s.limits) { limits = s.limits; applyLimits(); }
-        protBox.textContent = "";
-        if (s.protection) {
-          protBox.append(el("span", { class: "alert alarm" }, "protection tripped: " + s.protection));
-          if (A.reset_protection && (A.reset_protection.access || "normal") !== "none") {
-            protBox.append(" ", el("button", { type: "button", onclick: async () => {
-              const res = await run(dev, "reset_protection", {}, { what: "reset_protection" });
-              if (res.cancelled) return;
-              if (!res.ok) { say(res.error, true); if (ctx.log) ctx.log("reset_protection", {}, res); }
-              refresh();
-            } }, "Reset protection"));
-          }
-        }
-        lastSample = Date.now(); showAge();
-      }
-      // telemetry/1 channels <output>.v/.i/.p/.on and, when the device sends them, .v_set/.i_set
-      function applyTelemetry(latest) {
-        if (!latest || !latest.values || latest.t === lastTele || Date.now() < holdUntil) return;
-        lastTele = latest.t;
-        const vals = latest.values;
-        const ids = new Set(Object.keys(vals).map((k) => k.replace(/\.[^.]+$/, "")).filter((id) => vals[id + ".v"] !== undefined || vals[id + ".on"] !== undefined));
-        for (const id of ids) {
-          const b = block(id), g = (k) => vals[id + "." + k];
-          if (g("v") !== undefined) b.v.set(g("v"));
-          if (g("i") !== undefined) b.i.set(g("i"));
-          if (g("p") !== undefined) b.p.set(g("p")); else if (g("v") != null && g("i") != null) b.p.set(g("v") * g("i"));
-          if (g("on") != null && !b.sw.busy) b.sw.set(!!g("on"));
-          if (g("v_set") != null) b.vs.set(g("v_set"));
-          if (g("i_set") != null) b.is.set(g("i_set"));
-          // CV or CC from the measured values when the setpoints are known
-          const on = g("on"), v = g("v"), i = g("i"), vs = b.vs.value, is = b.is.value;
-          if (on === 0) setMode(b, "OFF");
-          else if (on && v != null && i != null && vs != null && is != null) setMode(b, i >= is * 0.98 && v < vs * 0.98 ? "CC" : "CV");
-        }
-        lastSample = Math.min(Date.now(), Date.parse(latest.t) || Date.now()); showAge();
-      }
-      function showAge() {
-        if (!lastSample) { age.textContent = ""; return; }
-        const s = Math.round((Date.now() - lastSample) / 1000);
-        age.textContent = "measured " + (s < 2 ? "just now" : s < 120 ? s + " s ago" : Math.round(s / 60) + " min ago");
-      }
-      async function refresh() {
-        if (!dev.online) return;
-        const res = await call(dev, "get_status", {}, { history: false });
-        if (res.ok) { applyStatus(jsonOf(res)); holdUntil = Date.now() + 7000; } else say(res.error, true);
-        if (limits.v_max == null && A.get_limits && (A.get_limits.access || "normal") !== "none") {
-          const r = await call(dev, "get_limits", {}, { history: false });
-          if (r.ok) { const l = jsonOf(r); if (l) { limits = l; applyLimits(); } }
-        }
-      }
-      // until the first answer: outputs and last values from the telemetry the page was rendered with
-      for (const c of dev.telemetry || []) { const m = /^(.+)\.(v|on)$/.exec(c.name); if (m) block(m[1]); }
-      if (!blocks.size && !multi) block("out1");
-      if (dev.telemetry_latest) applyTelemetry(dev.telemetry_latest);
-      // the previous state is kept here, not read from dev: other panels may share and update dev
-      let wasOnline = dev.online;
-      live(dev.id, (d) => {
-        const was = wasOnline;
-        wasOnline = dev.online = d.online;
-        if (typeof d.read_only === "boolean") dev.read_only = d.read_only; // switched in another tab
-        applyLock();
-        if (d.telemetry_latest) applyTelemetry(d.telemetry_latest);
-        // a new warning or alarm (e.g. a tripped protection, which telemetry does not carry): read the status again
-        const k = keyOf(d.last_alert);
-        if ((d.online && !was) || (alertKey !== undefined && k !== alertKey)) refresh();
-        alertKey = k;
-        showAge();
+      m.subscribe(() => {
+        for (const id of m.ids()) block(id).update();
+        prot.update();
+        box.classList.toggle("off", !!m.lock());
+        msg.textContent = m.error || ""; msg.className = "pmsg " + (m.error ? "bad" : "mut");
+        age.textContent = ageText(m.lastSample);
       }, box);
-      applyLock();
-      refresh();
+      return box;
+    },
+  });
+
+  // The supply's parts as separate bench elements: switch, each setpoint (slider or knob).
+  register({
+    type: "power_switch",
+    title: "Output switch",
+    where: ["bench"],
+    match(dev) { return isPower(dev) ? powerIds(dev).map((id) => ({ key: id, title: "Output switch" + (powerIds(dev).length > 1 ? " " + id : "") })) : []; },
+    preview: () => pv.toggle(),
+    render(dev, p, ctx) {
+      const m = powerModel(dev), s = switchFor(m, p.key, ctx.log), prot = protectionNode(m, ctx.log);
+      const msg = el("div", { class: "pmsg bad" });
+      const box = el("div", { class: "panel pwsw", "data-panel": "power_switch" }, el("div", { class: "pw-top" }, s.sw.node, s.mode), prot.node, msg);
+      m.subscribe(() => { s.update(); prot.update(); msg.textContent = m.error || ""; }, box);
+      return box;
+    },
+  });
+  register({
+    type: "power_setpoint",
+    title: "Setpoint",
+    where: ["bench"],
+    match(dev) {
+      if (!isPower(dev)) return [];
+      const A = byName(dev), props = (A.set_output.input_schema && A.set_output.input_schema.properties) || {}, ids = powerIds(dev);
+      const out = [];
+      for (const id of ids) for (const [k, label] of SETPOINTS) if (props[k]) for (const style of ["slider", "knob"])
+        out.push({ key: id + ":" + k, title: (ids.length > 1 ? id + " " : "") + label + " (" + style + ")", opts: { style } });
+      return out;
+    },
+    preview: (dev, p) => (p.opts && p.opts.style === "knob" ? pv.knob() : pv.slider()),
+    render(dev, p, ctx) {
+      // the key is <output id>:<argument>; output ids may contain ":" themselves
+      const cut = p.key.lastIndexOf(":"), id = p.key.slice(0, cut), key = p.key.slice(cut + 1);
+      const m = powerModel(dev);
+      if (!SETPOINTS.some((x) => x[0] === key)) return el("div", { class: "panel" }, "unknown setpoint " + p.key);
+      // a bench element is either a slider or a knob (two entries in the library), no switch between them
+      const q = setpointFor(m, id, key, { style: (p.opts && p.opts.style) || "slider", fixedStyle: true, log: ctx.log });
+      // errors (a refused setpoint, a failed status read) as on the switch and the combined panel
+      const msg = el("div", { class: "pmsg bad" });
+      const box = el("div", { class: "panel pwsp", "data-panel": "power_setpoint" }, q.sp.node, msg);
+      m.subscribe(() => { q.update(); msg.textContent = m.error || ""; }, box);
       return box;
     },
   });
@@ -508,6 +644,15 @@ const BLP = (() => {
     type: "picture",
     title: "Picture",
     where: ["bench"],
+    // the device's last kept screenshot, else a drawing
+    preview(dev, p) {
+      if (p.key === "screenshot" && dev.last_image_id) {
+        const d = document.createElement("div"); d.className = "pv pv-img";
+        d.append(el("img", { src: "/dashboard/history/" + encodeURIComponent(dev.id) + "/" + dev.last_image_id + "/image", alt: "", loading: "lazy" }));
+        return d;
+      }
+      return p.key === "screenshot" ? pv.screen() : pv.camera();
+    },
     match(dev) {
       const A = byName(dev), out = [];
       if (A.screenshot && (A.screenshot.access || "normal") !== "none") out.push({ key: "screenshot", title: "Screen" });
@@ -574,6 +719,7 @@ const BLP = (() => {
     type: "readouts",
     title: "Live values",
     where: ["bench"],
+    preview: () => pv.values(),
     match(dev) { return (dev.telemetry || []).length ? [{ key: "readouts" }] : []; },
     render(dev) {
       const box = el("div", { class: "panel ros", "data-panel": "readouts" });
@@ -585,6 +731,29 @@ const BLP = (() => {
         if (!latest || !latest.values) return;
         for (const [k, v] of Object.entries(latest.values)) { const r = ro.get(k); if (r) r.set(v); }
         age.textContent = "newest sample " + new Date(latest.t).toLocaleTimeString();
+      };
+      show(dev.telemetry_latest);
+      live(dev.id, (d) => show(d.telemetry_latest), box);
+      return box;
+    },
+  });
+
+  // -- value: one telemetry channel of any device as a big number, bench only ---------------------------
+  register({
+    type: "value",
+    title: "Value",
+    where: ["bench"],
+    match(dev) { return (dev.telemetry || []).map((c) => ({ key: c.name, title: (c.label || c.name) + (c.unit ? " (" + c.unit + ")" : "") })); },
+    preview: (dev, p) => pv.value(((dev.telemetry || []).find((c) => c.name === p.key) || {}).unit || ""),
+    render(dev, p) {
+      const c = (dev.telemetry || []).find((x) => x.name === p.key) || { name: p.key };
+      const r = readout(c.label || c.name, c.unit || "", "auto");
+      const age = el("div", { class: "mut", style: "font-size:11px" });
+      const box = el("div", { class: "panel valp", "data-panel": "value" }, r.node, age);
+      let last = "";
+      const show = (latest) => {
+        if (!latest || !latest.values || !(p.key in latest.values) || latest.t === last) return;
+        last = latest.t; r.set(latest.values[p.key]); age.textContent = new Date(latest.t).toLocaleTimeString();
       };
       show(dev.telemetry_latest);
       live(dev.id, (d) => show(d.telemetry_latest), box);
@@ -635,6 +804,7 @@ const BLP = (() => {
     type: "action",
     title: "Action",
     where: ["bench"],
+    preview: (dev, p) => pv.button(p.title),
     match(dev) {
       return (dev.actions || [])
         // the screenshot and a camera's capture have the picture panel
@@ -677,6 +847,6 @@ const BLP = (() => {
     },
   });
 
-  return { register, panelsFor, render, covers, call, run, live, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap };
+  return { register, panelsFor, render, preview, covers, call, run, live, powerModel, isPower, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap };
 })();
 `;

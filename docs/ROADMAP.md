@@ -264,8 +264,11 @@ Ideas, roughly in order:
      -/+ and mouse wheel, measured values, CV/CC, hard-limit marker, protection reset);
    - done, for benches: picture (screen or camera, with auto refresh), live values (telemetry
      readouts), single action (any action as a small form or one button);
-   - next: single controls from UI hints (a switch, slider or knob for one argument of one action
-     that applies directly), telemetry chart, the device page's screen as a panel.
+   - done, single elements for benches: a power supply's switch, each setpoint as a slider or as
+     a knob (separate library entries), and any telemetry channel as one big value. All elements of
+     one supply share one state on the page (one `get_status`, one poll);
+   - next: single controls from UI hints for any device (a switch, slider or knob for one argument
+     of one action), telemetry chart, the device page's screen as a panel.
 7. **Bench view** (done, first version): a page you arrange yourself, like sitting at a lab bench:
    e.g. the camera picture in the middle, the power supply's panel next to it, the scope's controls
    on the other side. Code: `worker/src/benches.ts`, table `benches` (`migrations/0002_benches.sql`).
@@ -275,11 +278,22 @@ Ideas, roughly in order:
      resize, remove; nothing overlaps (a moved tile pushes the others down). Saved on every change.
    - One emergency stop for every device on the bench (the header's stops all devices).
    - New panel types appear in the picker automatically. On narrow screens the panels stack.
+   - Library (done): in edit mode a panel beside the bench lists every element of every device as
+     a card with a preview (the last screenshot, or a small drawing); drag a card onto the bench or
+     click it. Elements may be added more than once.
+   - Frames (done): labelled rectangles around elements that belong together; moving a frame moves
+     the elements inside it.
+   - Phones (done for benches): one column in reading order, frames as headings, small elements
+     two per row.
    - Later: live updates instead of the 2 s poll, a bench as the start page, sharing a bench
      read-only.
+8. **Frontend app** (next): the dashboard moves from server-rendered pages with inline scripts to
+   a TypeScript app (Preact, built with Vite, served by the same Worker as static assets) on top of
+   the existing JSON API. Phone first: bottom navigation, the emergency stop always in reach,
+   everything responsive from phone to wide screen. Page by page, benches first; the server pages
+   stay until their replacement is there.
 
-If the dashboard grows much beyond this, it may move from server-rendered HTML to a small
-client-side app with a JSON API. Decide when it gets there.
+The dashboard has grown to the point where a client-side app is worth it: see item 8.
 
 ## Also on the list
 
