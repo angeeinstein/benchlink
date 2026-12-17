@@ -23,3 +23,15 @@ npm install
 npm test                 # unit tests
 npx wrangler dev         # needs .dev.vars, see .dev.vars.example
 ```
+
+## Dashboard app (`app/`)
+
+The phone-first dashboard app (Preact + TypeScript, built with Vite) lives in `app/` with its own
+`package.json`. `wrangler dev` and `wrangler deploy` build it first (`build` in `wrangler.jsonc`)
+into `public/app`, which the Worker serves under `/app` to logged-in users.
+
+```bash
+npm --prefix app install
+npm --prefix app run type-check
+npm --prefix app run dev     # Vite dev server on :5173, API requests go to wrangler dev on :8787
+```

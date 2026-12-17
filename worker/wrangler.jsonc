@@ -34,6 +34,11 @@
   ],
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "6119dc024ff248df94dde2ed2ffc25bd" }],
   "observability": { "enabled": true },
+  // The dashboard app (worker/app, Preact + TypeScript) is built into public/app before every
+  // `wrangler dev` and `wrangler deploy`. The Worker runs first for every request and serves /app
+  // only to logged-in users (src/app.ts, serveApp).
+  "build": { "command": "npm --prefix app install --no-audit --no-fund && npm --prefix app run build", "watch_dir": "app/src" },
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
   // "host" keeps local requests on localhost; otherwise wrangler dev rewrites them to the route below.
   "dev": { "port": 8787, "host": "localhost:8787" },
   // Custom domain on the angeeinstein.stream zone: the first deploy creates the DNS record and certificate.

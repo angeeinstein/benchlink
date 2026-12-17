@@ -5,6 +5,8 @@ export interface Env {
   OAUTH_KV: KVNamespace;
   DEVICE_HUB: DurableObjectNamespace;
   OAUTH_PROVIDER: OAuthHelpers;
+  /** The built dashboard app (worker/app -> public/app), served under /app. Missing if not built. */
+  ASSETS?: Fetcher;
 
   /** "github" (default): benchlink is the OAuth server and GitHub does the login.
    *  "access": Cloudflare Access does the login (Managed OAuth for MCP clients). */

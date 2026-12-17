@@ -444,6 +444,38 @@ def bench_check(admin: "Browser", csrf: str) -> None:
     check("bench: delete", "was deleted" in page and f"/benches/{bid}" not in page)
 
 
+def app_check(admin: "Browser", csrf: str) -> None:
+    """The dashboard app under /app (worker/app) and the JSON API it uses."""
+    st, hdrs, _ = Browser().request("GET", HUB + "/app/devices")
+    check("app: without a login /app sends you to the login", st == 302 and hdrs.get("Location", "").endswith("/login"), str(st))
+    st, hdrs, body = admin.request("GET", HUB + "/app/devices")
+    page = body.decode()
+    asset = re.search(r'src="(/app/assets/[^"]+\.js)"', page)
+    check("app: the shell is served for every app path, with a strict CSP",
+          st == 200 and asset is not None and "script-src 'self'" in hdrs.get("Content-Security-Policy", "") and hdrs.get("Cache-Control") == "no-store", str(st))
+    if asset:
+        st, hdrs, body = admin.request("GET", HUB + asset.group(1))
+        check("app: its script is served with a long cache", st == 200 and "javascript" in hdrs.get("Content-Type", "") and "immutable" in hdrs.get("Cache-Control", "") and len(body) > 1000, str(st))
+    me = json.loads(admin.request("GET", HUB + "/dashboard/api/me")[2])
+    check("app: /dashboard/api/me gives the login and the CSRF token", me.get("login") == "alice" and me.get("csrf") == csrf, str(me)[:100])
+    act = json.loads(admin.request("GET", HUB + "/dashboard/api/activity?device=mho934&limit=50")[2])
+    check("app: the activity API filters by device", act["audit"] and all(a["device_id"] == "mho934" for a in act["audit"]), str(act)[:200])
+    post = lambda path, body, h=None: admin.request("POST", HUB + path, json.dumps(body), dict({"Content-Type": "application/json", "Origin": HUB, "X-CSRF-Token": csrf}, **(h or {})))  # noqa: E731
+    st, _, b = post("/dashboard/api/benches", {"name": "app bench"})
+    bid = json.loads(b).get("id")
+    lst = json.loads(admin.request("GET", HUB + "/dashboard/api/benches")[2])
+    check("app: a bench created through the API is listed", st == 200 and any(x["id"] == bid and x["name"] == "app bench" and x["panels"] == 0 for x in lst), b.decode()[:200])
+    if bid:
+        dash_post(admin, "/dashboard/benches/delete", csrf, bench_id=bid)
+    st, _, b = post("/dashboard/api/estop", {"device_id": "no-such-device"})
+    check("app: the stop API refuses an unknown device", st == 404)
+    st, _, b = post("/dashboard/api/estop", {"device_id": "mho934"}, {"X-CSRF-Token": "wrong"})
+    check("app: the stop API needs the CSRF token", st == 403)
+    st, _, b = post("/dashboard/api/estop", {"device_id": "mho934"})
+    res = json.loads(b)
+    check("app: the stop API stops a device and reports per device", st == 200 and "mho934" in res.get("results", {}), b.decode()[:200])
+
+
 def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
     """camera/1 and the picture mode: explicit by default, free and off set in the dashboard."""
     page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="cam-sim", label="simulated camera")
@@ -731,6 +763,7 @@ def main() -> int:
     psu_check(admin, csrf, mcp)
     camera_check(admin, csrf, mcp)
     bench_check(admin, csrf)
+    app_check(admin, csrf)
 
     # 10 audit log
     audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="mho934", limit=100)))

@@ -287,11 +287,15 @@ Ideas, roughly in order:
      two per row.
    - Later: live updates instead of the 2 s poll, a bench as the start page, sharing a bench
      read-only.
-8. **Frontend app** (next): the dashboard moves from server-rendered pages with inline scripts to
-   a TypeScript app (Preact, built with Vite, served by the same Worker as static assets) on top of
-   the existing JSON API. Phone first: bottom navigation, the emergency stop always in reach,
-   everything responsive from phone to wide screen. Page by page, benches first; the server pages
-   stay until their replacement is there.
+8. **Frontend app** (started): the dashboard moves from server-rendered pages with inline scripts
+   to a TypeScript app (`worker/app`: Preact, built with Vite into `worker/public/app`, served by
+   the same Worker under `/app` to logged-in users) on top of the JSON API. Phone first: bottom
+   navigation, STOP ALL always in reach, responsive from phone to wide screen.
+   - done (preview at `/app`, "New app" in the classic navigation): shell, Devices (cards with
+     live values, last picture, newest warning, stop button), Activity (requests and events,
+     filters), Benches (list, create);
+   - next: the device page and the bench (view and editor) in the app; then device management
+     (keys, access, delete); then `/` opens the app and the classic pages go.
 
 The dashboard has grown to the point where a client-side app is worth it: see item 8.
 

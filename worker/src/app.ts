@@ -371,6 +371,89 @@ app.post("/dashboard/benches/delete", async (c) => {
   return renderBenches(c.env, r.s, { kind: "info", text: `Bench "${bench.name}" was deleted. Its devices and their data are unchanged.` });
 });
 
+// -- the dashboard app (worker/app, built into public/app; docs/ROADMAP.md section 8 item 8) ---------
+
+/** Session, same origin and CSRF header for JSON posts from the dashboard (pages and app). */
+async function jsonPost(c: { env: Env; req: { raw: Request; header(n: string): string | undefined; url: string } }): Promise<Session | Response> {
+  const s = await readSession(c.env, c.req.raw);
+  if (!s) return noStoreJson({ ok: false, error: "not logged in" }, 401);
+  const origin = c.req.header("Origin");
+  if (origin && origin !== new URL(c.req.url).origin) return noStoreJson({ ok: false, error: "cross-origin request refused" }, 403);
+  if (c.req.header("X-CSRF-Token") !== s.csrf) return noStoreJson({ ok: false, error: "invalid CSRF token, reload the page" }, 403);
+  return s;
+}
+
+const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+/** The app's files: the shell (index.html) for every page path, assets by name. Logged in only. */
+async function serveApp(c: { env: Env; req: { raw: Request; url: string } }): Promise<Response> {
+  if (!(await readSession(c.env, c.req.raw))) return redirect("/login");
+  if (!c.env.ASSETS) return html(messagePage("benchlink", "The app is not built: run npm run build in worker/app (wrangler dev and deploy do it)."), 503);
+  const url = new URL(c.req.url);
+  const isAsset = url.pathname.startsWith("/app/assets/");
+  // The shell is asked for as /app/ (its canonical URL): asking for /app/index.html would get a
+  // redirect from the assets' HTML handling, and forwarding that would loop.
+  const target = new URL(isAsset ? url.pathname : "/app/", url.origin);
+  const r = await c.env.ASSETS.fetch(new Request(target, { headers: { Accept: isAsset ? "*/*" : "text/html" } }));
+  if (r.status >= 300 && r.status < 400) {
+    console.error(`serveApp: assets answered ${r.status} for ${target.pathname}`);
+    return html(messagePage("benchlink", "The app could not be loaded (unexpected redirect)."), 502);
+  }
+  const h = new Headers(r.headers);
+  h.set("Content-Security-Policy", APP_CSP);
+  h.set("X-Content-Type-Options", "nosniff");
+  h.set("Referrer-Policy", "same-origin");
+  h.set("X-Frame-Options", "DENY");
+  // hashed file names never change; the shell is always fetched fresh
+  h.set("Cache-Control", isAsset && r.ok ? "private, max-age=31536000, immutable" : "no-store");
+  return new Response(r.body, { status: r.status, headers: h });
+}
+app.get("/app", (c) => serveApp(c));
+app.get("/app/*", (c) => serveApp(c));
+
+app.get("/dashboard/api/me", async (c) => {
+  const s = await readSession(c.env, c.req.raw);
+  if (!s) return noStoreJson({ error: "not logged in" }, 401);
+  return noStoreJson({ login: s.login, csrf: s.csrf, auth_mode: authMode(c.env) });
+});
+
+app.get("/dashboard/api/activity", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
+  const { audit, events } = await activityData(c.env, (k) => c.req.query(k));
+  return noStoreJson({ audit, events });
+});
+
+app.get("/dashboard/api/benches", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
+  const list = await benches.listBenches(c.env.DB);
+  return noStoreJson(
+    list.map((b) => {
+      const lay = benches.parseLayout(b.layout);
+      return { id: b.id, name: b.name, panels: lay.tiles.length, frames: lay.frames.length, updated_at: b.updated_at, updated_by: b.updated_by };
+    }),
+  );
+});
+
+app.post("/dashboard/api/benches", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const body = await c.req.json().catch(() => ({}) as { name?: unknown });
+  const name = benches.cleanName((body as { name?: unknown }).name);
+  if (!name) return noStoreJson({ ok: false, error: "give the bench a name" }, 400);
+  return noStoreJson({ ok: true, id: await benches.createBench(c.env.DB, name, s.login) });
+});
+
+/** Emergency stop of one device or of all ("all"), from the app. */
+app.post("/dashboard/api/estop", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const body = await c.req.json().catch(() => ({}) as { device_id?: unknown });
+  const target = typeof (body as { device_id?: unknown }).device_id === "string" ? (body as { device_id: string }).device_id : "";
+  if (target !== "all" && !(DEVICE_ID_RE.test(target) && (await db.getDevice(c.env.DB, target)))) return noStoreJson({ ok: false, error: `unknown device '${target}'` }, 404);
+  const results = await emergencyStop(c.env, target, `dashboard:${s.login}`, "dashboard");
+  return noStoreJson({ ok: Object.values(results).every((r) => r.ok), results });
+});
+
 /** Saves a bench's name and/or layout (JSON from the bench page; same checks as /dashboard/api/call). */
 app.post("/dashboard/api/benches/:id", async (c) => {
   const s = await readSession(c.env, c.req.raw);
@@ -413,24 +496,23 @@ app.get("/devices/:id", async (c) => {
   return renderDevice(c.env, s, id);
 });
 
-app.get("/activity", async (c) => {
-  const s = await readSession(c.env, c.req.raw);
-  if (!s) return redirect("/");
-  const device = c.req.query("device") ?? "";
+/** The audit log and the newest device events, filtered (the Activity page and its JSON API). */
+async function activityData(env: Env, q: (k: string) => string | undefined) {
+  const device = q("device") ?? "";
   const filters = {
     device: DEVICE_ID_RE.test(device) ? device : "",
-    caller: (c.req.query("caller") ?? "").slice(0, 100),
-    errors: c.req.query("errors") === "1",
-    limit: [50, 100, 200, 500].includes(Number(c.req.query("limit"))) ? Number(c.req.query("limit")) : 100,
+    caller: (q("caller") ?? "").slice(0, 100),
+    errors: q("errors") === "1",
+    limit: [50, 100, 200, 500].includes(Number(q("limit"))) ? Number(q("limit")) : 100,
   };
-  const devices = await db.listDevices(c.env.DB);
-  const audit = await db.queryAudit(c.env.DB, { deviceId: filters.device || undefined, caller: filters.caller || undefined, errorsOnly: filters.errors, limit: filters.limit });
+  const devices = await db.listDevices(env.DB);
+  const audit = await db.queryAudit(env.DB, { deviceId: filters.device || undefined, caller: filters.caller || undefined, errorsOnly: filters.errors, limit: filters.limit });
   const ids = filters.device ? [filters.device] : devices.map((d) => d.id);
   const events = (
     await Promise.all(
       ids.map(async (id) =>
         (
-          await hub(c.env, id)
+          await hub(env, id)
             .events(50)
             .catch(() => [])
         ).map((ev) => ({ device_id: id, ...ev })),
@@ -440,6 +522,13 @@ app.get("/activity", async (c) => {
     .flat()
     .sort((a, b) => b.ts.localeCompare(a.ts))
     .slice(0, 50);
+  return { devices, audit, events, filters };
+}
+
+app.get("/activity", async (c) => {
+  const s = await readSession(c.env, c.req.raw);
+  if (!s) return redirect("/");
+  const { devices, audit, events, filters } = await activityData(c.env, (k) => c.req.query(k));
   return html(activityPage({ login: s.login, csrf: s.csrf, deviceIds: devices.map((d) => d.id), audit, events, filters }));
 });
 
