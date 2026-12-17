@@ -150,6 +150,14 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: ...and is sent on release", await until(async () => (await status()).v_set === 20));
     await vNum.fill("9.02"); await vNum.press("Enter");
     await until(async () => (await status()).v_set === 9.02);
+    // changing a value back while the first change is still on its way: the second one follows it
+    await page.route("**/dashboard/api/call", async (route) => { await new Promise((r) => setTimeout(r, 700)); await route.continue(); });
+    await vNum.fill("10"); await vNum.press("Enter");
+    await page.waitForTimeout(150);
+    await vNum.fill("9.02"); await vNum.press("Enter");
+    await page.waitForTimeout(2500);
+    await page.unroute("**/dashboard/api/call");
+    check("browser: a value set back while the first change is on its way is sent after it", (await status()).v_set === 9.02 && (await vNum.inputValue()) === "9.02" && (await panel.locator(".sp.pending").count()) === 0, JSON.stringify(await status()));
     await panel.locator(".sp").nth(1).locator(".sp-range").evaluate((r) => { r.value = "2.5"; r.dispatchEvent(new Event("input")); r.dispatchEvent(new Event("change")); });
     check("browser: releasing the current slider sends it", await until(async () => (await status()).i_set === 2.5));
     await vNum.fill("80");

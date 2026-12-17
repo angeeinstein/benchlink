@@ -231,15 +231,17 @@ const BLP = (() => {
     async function commit() {
       clearTimeout(timer);
       if (!dirty || local == null) return;
-      if (local === applied) { dirty = false; show(); return; }
+      // while a value is on its way, any newer one follows it, even the value applied before
       if (busy) { again = true; return; }
+      if (local === applied) { dirty = false; show(); return; }
       busy = true; dirty = false; state.textContent = "sending…";
       const target = local;
       let err = null;
       try { await o.onCommit(target); } catch (e) { err = e; }
       busy = false;
       state.textContent = "";
-      if (err) { local = applied; dirty = false; }
+      // not changed meanwhile: show what the device applied (it may have adjusted the value)
+      if (err || !dirty) { local = applied; dirty = false; }
       show();
       if (again) { again = false; if (dirty) commit(); }
     }
@@ -419,7 +421,7 @@ const BLP = (() => {
       async function refresh() {
         if (!dev.online) return;
         const res = await call(dev, "get_status", {}, { history: false });
-        if (res.ok) applyStatus(jsonOf(res)); else say(res.error, true);
+        if (res.ok) { applyStatus(jsonOf(res)); holdUntil = Date.now() + 7000; } else say(res.error, true);
         if (limits.v_max == null && A.get_limits && (A.get_limits.access || "normal") !== "none") {
           const r = await call(dev, "get_limits", {}, { history: false });
           if (r.ok) { const l = jsonOf(r); if (l) { limits = l; applyLimits(); } }
