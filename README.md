@@ -43,7 +43,9 @@ can-lab.
 At `/`, behind the same login as the MCP endpoint (GitHub or Cloudflare Access):
 
 - **Devices**: a card per device with its state, last screenshot and an emergency stop.
-- **Device page**: the screen (full-screen view, refresh every 1–10 s or live), the manifest's
+- **Device page**: **controls** built from the device's traits (e.g. a power supply's on/off switch
+  and voltage/current setpoints as sliders or knobs, applied directly), the screen or camera picture
+  (full-screen view, refresh every 1–10 s or live), the manifest's
   actions grouped into "read / measure" and "changes the instrument" (waveforms are plotted), an SCPI
   console, the **measurement history** (last 100 results of reading actions, from the dashboard and
   from Claude), and device management (keys, read-only switch, delete).

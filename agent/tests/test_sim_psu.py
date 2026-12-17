@@ -30,7 +30,7 @@ class SimPsuDriverTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by["set_output"]["ui"]["group"], "Output")
         self.assertEqual(by["set_output"]["input_schema"]["properties"]["voltage_v"]["ui"]["widget"], "slider")
         self.assertIn("power_output/1", m["traits"])
-        self.assertEqual([c["name"] for c in m["telemetry"]], ["out1.v", "out1.i", "out1.p", "out1.on"])
+        self.assertEqual([c["name"] for c in m["telemetry"]], ["out1.v", "out1.i", "out1.p", "out1.on", "out1.v_set", "out1.i_set"])
 
     async def test_cv_and_cc(self):
         d = psu(load_ohm=10)
@@ -41,7 +41,7 @@ class SimPsuDriverTest(unittest.IsolatedAsyncioTestCase):
         out = st[0]["data"]["outputs"][0]
         self.assertEqual((out["mode"], out["v_meas"], out["i_meas"]), ("CC", 5.0, 0.5))
         t = await d.read_telemetry()
-        self.assertEqual(t, {"out1.v": 5.0, "out1.i": 0.5, "out1.p": 2.5, "out1.on": True})
+        self.assertEqual(t, {"out1.v": 5.0, "out1.i": 0.5, "out1.p": 2.5, "out1.on": True, "out1.v_set": 12.0, "out1.i_set": 0.5})
 
     async def test_hard_limit_refuses_and_warns(self):
         d = psu(v_limit=25)
@@ -118,7 +118,7 @@ class TelemetryLinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(msg["samples"]), 3)  # 0.1 s sampling, 0.5 s per message
         s = msg["samples"][-1]
         self.assertAlmostEqual(s["t"], time.time(), delta=2)
-        self.assertEqual(set(s["values"]), {"out1.v", "out1.i", "out1.p", "out1.on"})
+        self.assertEqual(set(s["values"]), {"out1.v", "out1.i", "out1.p", "out1.on", "out1.v_set", "out1.i_set"})
 
     async def test_no_telemetry_for_hubs_without_the_feature(self):
         await self.start({})

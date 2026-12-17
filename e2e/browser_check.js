@@ -101,6 +101,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.goto(`${HUB}/devices/${psu}`);
     await api("set_output", { voltage_v: 5, enabled: true });
     const form = page.locator('form[data-action="set_output"]');
+    await page.locator("details.group", { has: form }).evaluate((d) => { d.open = true; }); // folded: the power panel covers it
     await form.locator('input[type=number][data-name="voltage_v"]').fill("7");
     await form.locator("button", { hasText: "Run" }).click();
     await page.waitForTimeout(800);
@@ -113,8 +114,90 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.waitForTimeout(800);
     check("browser: clicking the toggle switches the output", (await api("get_status")).content[0].data.outputs[0].enabled === false);
 
+    // power panel (worker/src/panels.ts): changes apply directly, without Run and without a dialog
+    let dialogs = 0;
+    page.on("dialog", () => dialogs++);
+    await page.goto(`${HUB}/devices/${psu}`);
+    const panel = page.locator('[data-panel="power_output"]');
+    const sw = panel.locator(".sw");
+    const status = async () => (await api("get_status")).content[0].data.outputs[0];
+    const until = async (fn, ms = 6000) => { for (let t = 0; t < ms; t += 200) { if (await fn()) return true; await page.waitForTimeout(200); } return false; };
+    check("browser: the power panel is shown with the limit from the device", (await panel.count()) === 1 && await until(async () => (await panel.textContent()).includes("25.00 V (limit)")));
+    check("browser: the Output group with set_output starts folded (also in Controls)", (await page.locator("details.group", { hasText: "also in Controls" }).getAttribute("open")) === null);
+    await sw.click();
+    check("browser: the panel's switch turns the output on at once", await until(async () => (await status()).enabled === true) && (await sw.getAttribute("aria-checked")) === "true",
+      JSON.stringify(await status()) + " aria-checked=" + (await sw.getAttribute("aria-checked")) + " " + (await panel.locator(".pmsg").textContent()));
+    const vNum = panel.locator(".sp").first().locator(".sp-num");
+    await vNum.fill("9");
+    check("browser: a typed voltage waits for Enter (shown as pending)", (await panel.locator(".sp.pending").count()) === 1 && (await status()).v_set === 7);
+    await vNum.press("Enter");
+    check("browser: Enter sends the voltage", await until(async () => (await status()).v_set === 9) && (await panel.locator(".sp.pending").count()) === 0);
+    await panel.locator(".sp").first().locator(".sp-step", { hasText: "+" }).click();
+    await panel.locator(".sp").first().locator(".sp-step", { hasText: "+" }).click();
+    check("browser: two clicks on + send 9.02 V once the clicks pause", await until(async () => (await status()).v_set === 9.02));
+    // typing right after a + click: the pending + must not send the unfinished typed value
+    await panel.locator(".sp").first().locator(".sp-step", { hasText: "+" }).click();
+    await vNum.fill("1");
+    await page.waitForTimeout(1200);
+    check("browser: typing after + waits for Enter (the + timer does not send it)", (await status()).v_set === 9.02 && (await panel.locator(".sp.pending").count()) === 1, JSON.stringify(await status()));
+    await vNum.press("Escape");
+    // dragging the slider right after a + click: nothing is sent until the slider is released
+    await panel.locator(".sp").first().locator(".sp-step", { hasText: "+" }).click();
+    await panel.locator(".sp").first().locator(".sp-range").evaluate((r) => { r.value = "20"; r.dispatchEvent(new Event("input")); });
+    await page.waitForTimeout(1200);
+    check("browser: a held slider after + is not sent before release", (await status()).v_set === 9.02, JSON.stringify(await status()));
+    await panel.locator(".sp").first().locator(".sp-range").evaluate((r) => r.dispatchEvent(new Event("change")));
+    check("browser: ...and is sent on release", await until(async () => (await status()).v_set === 20));
+    await vNum.fill("9.02"); await vNum.press("Enter");
+    await until(async () => (await status()).v_set === 9.02);
+    // changing a value back while the first change is still on its way: the second one follows it
+    await page.route("**/dashboard/api/call", async (route) => { await new Promise((r) => setTimeout(r, 700)); await route.continue(); });
+    await vNum.fill("10"); await vNum.press("Enter");
+    await page.waitForTimeout(150);
+    await vNum.fill("9.02"); await vNum.press("Enter");
+    await page.waitForTimeout(2500);
+    await page.unroute("**/dashboard/api/call");
+    check("browser: a value set back while the first change is on its way is sent after it", (await status()).v_set === 9.02 && (await vNum.inputValue()) === "9.02" && (await panel.locator(".sp.pending").count()) === 0, JSON.stringify(await status()));
+    // the first of two quick changes fails: the second one is still sent
+    let failed = 0;
+    await page.route("**/dashboard/api/call", async (route) => {
+      if (!failed++) { await new Promise((r) => setTimeout(r, 700)); await route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: false, error: "test: refused", content: [], duration_ms: 1 }) }); }
+      else await route.continue();
+    });
+    await vNum.fill("10"); await vNum.press("Enter");
+    await page.waitForTimeout(150);
+    await vNum.fill("3"); await vNum.press("Enter");
+    await page.waitForTimeout(2500);
+    await page.unroute("**/dashboard/api/call");
+    check("browser: a change submitted while an earlier one fails is still sent", (await status()).v_set === 3 && (await vNum.inputValue()) === "3.00", JSON.stringify(await status()));
+    await vNum.fill("9.02"); await vNum.press("Enter");
+    await until(async () => (await status()).v_set === 9.02);
+    // a single refused change: the field goes back to the device's value and the error is shown
+    await page.route("**/dashboard/api/call", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: false, error: "test: refused", content: [], duration_ms: 1 }) }));
+    await vNum.fill("11"); await vNum.press("Enter");
+    await page.waitForTimeout(600);
+    await page.unroute("**/dashboard/api/call");
+    check("browser: a refused change reverts the field and shows the error", (await vNum.inputValue()) === "9.02" && (await panel.locator(".pmsg").textContent()).includes("test: refused") && (await panel.locator(".sp.pending").count()) === 0);
+    await panel.locator(".sp").nth(1).locator(".sp-range").evaluate((r) => { r.value = "2.5"; r.dispatchEvent(new Event("input")); r.dispatchEvent(new Event("change")); });
+    check("browser: releasing the current slider sends it", await until(async () => (await status()).i_set === 2.5));
+    await vNum.fill("80");
+    await vNum.press("Enter");
+    check("browser: a value above the limit is clamped to it", await until(async () => (await status()).v_set === 25));
+    await panel.locator(".sp").first().locator(".sp-style").click();
+    check("browser: the voltage can be shown as a knob", (await panel.locator(".sp.knobs .knob svg").isVisible()) && !(await panel.locator(".sp").first().locator(".sp-range").isVisible()));
+    const meas = panel.locator(".ro b").first();
+    check("browser: measured values follow the change", await until(async () => (await meas.textContent()).startsWith("25.0")));
+    // a change by someone else (Claude) reaches the panel through telemetry, without a reload
+    await page.waitForTimeout(7000); // the panel's own change holds telemetry back for 7 s
+    await api("set_output", { voltage_v: 3.3 });
+    check("browser: a change made elsewhere appears in the panel", await until(async () => (await vNum.inputValue()) === "3.30", 15000), await vNum.inputValue());
+    check("browser: the panel never asked for a confirmation", dialogs === 0, String(dialogs));
+    await sw.click();
+    check("browser: the switch turns the output off", await until(async () => (await status()).enabled === false));
+
     const devPage = await ctx.newPage();
     devPage.on("pageerror", (e) => errors.push(String(e)));
+    devPage.on("dialog", (d) => d.accept());
     await devPage.goto(`${HUB}/devices/${psu}`);
     await page.goto(`${HUB}/`);
     await api("set_output", { enabled: true });
@@ -124,6 +207,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     let seen = false;
     for (let i = 0; i < 24 && !seen; i++) { await page.waitForTimeout(500); seen = (await alert.count()) > 0 && (await devAlert.count()) > 0; }
     check("browser: a new alarm appears on the open home page and device page without reload", seen);
+    const devPanel = devPage.locator('[data-panel="power_output"]');
+    let tripped = false;
+    for (let i = 0; i < 20 && !tripped; i++) { await devPage.waitForTimeout(500); tripped = (await devPanel.textContent()).includes("protection tripped"); }
+    check("browser: the power panel shows the tripped protection without reload", tripped && (await devPanel.locator("button", { hasText: "Reset protection" }).count()) === 1, (await devPanel.textContent()).slice(0, 200));
+    await api("set_load", { ohms: 10 });
+    await devPanel.locator("button", { hasText: "Reset protection" }).click(); // confirm: true -> dialog, accepted
+    let cleared = false;
+    for (let i = 0; i < 20 && !cleared; i++) { await devPage.waitForTimeout(300); cleared = !(await devPanel.textContent()).includes("protection tripped"); }
+    check("browser: Reset protection in the panel clears it", cleared && (await api("get_status")).content[0].data.protection === null);
     await devPage.close();
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));

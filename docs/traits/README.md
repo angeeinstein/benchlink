@@ -39,6 +39,8 @@ The device declares its channels in the manifest (`"telemetry": [{"name", "unit"
 streams them with `telemetry` messages (`docs/PROTOCOL.md` section 3.10).
 
 - Channel names: `<output>.<quantity>`, e.g. `out1.v`, `out1.i`, `out1.p`, `out1.on` (1/0).
+- Power supplies may also send their setpoints as `out1.v_set` and `out1.i_set`: the dashboard's
+  power panel then shows changes made by others (Claude, the front panel) without asking the device.
 - Sample every 1 s or faster as needed. Send one message per `telemetry_interval_s` from `welcome`,
   with the samples collected in between.
 

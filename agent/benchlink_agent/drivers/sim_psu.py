@@ -8,7 +8,7 @@ exists (docs/ROADMAP.md section 6). It follows the conventions planned for the f
   Claude may only do it when the user explicitly asked for exactly that;
 - a short circuit on the output trips the protection (alarm event, output off). Only a person in
   the dashboard can reset it (access "dashboard");
-- telemetry: voltage, current, power and output state;
+- telemetry: voltage, current, power, output state and the two setpoints;
 - emergency_stop switches the output off.
 
 agent.toml:
@@ -59,6 +59,8 @@ class SimPsuDriver(Driver):
         {"name": "out1.i", "unit": "A", "label": "Current"},
         {"name": "out1.p", "unit": "W", "label": "Power"},
         {"name": "out1.on", "label": "Output on"},
+        {"name": "out1.v_set", "unit": "V", "label": "Voltage setpoint"},
+        {"name": "out1.i_set", "unit": "A", "label": "Current limit"},
     ]
 
     def __init__(self, device_id: str, config: dict):
@@ -119,7 +121,10 @@ class SimPsuDriver(Driver):
 
     async def read_telemetry(self) -> dict:
         m = self._measure()
-        return {"out1.v": m["v"], "out1.i": m["i"], "out1.p": round(m["v"] * m["i"], 4), "out1.on": self.enabled}
+        return {
+            "out1.v": m["v"], "out1.i": m["i"], "out1.p": round(m["v"] * m["i"], 4), "out1.on": self.enabled,
+            "out1.v_set": self.v_set, "out1.i_set": self.i_set,
+        }
 
     # -- power_output/1 -------------------------------------------------------------------------
     @action(
