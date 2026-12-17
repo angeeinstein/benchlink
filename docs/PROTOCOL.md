@@ -388,7 +388,8 @@ it on in the device's own configuration (the Python agent: `remote_screen = true
 it to one dashboard viewer at a time, records every session in the audit log (action
 `remote_screen`, `open` and `close` with its length and data volume) and ends a session after
 30 minutes (the viewer can open a new one). On a read-only device the screen can be watched, but
-the hub passes no taps.
+the hub passes no taps: it checks every input event (press, move and release), in order, and a
+change of the read-only flag applies to an open session at once.
 
 ```json
 { "type": "screen_open",  "sid": 4711 }                                          // hub → device

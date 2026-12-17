@@ -80,6 +80,39 @@ class RemoteScreenTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(closed["sid"], 7)
         self.assertIn("no connection", closed["reason"])
 
+    async def test_refused_upgrade_ends_the_stream_and_taps_go_on(self):
+        # an instrument that answers the WebSocket upgrade with an HTTP error (e.g. web control off)
+        async def refuse(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(refuse, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        async def send_text(m):
+            self.texts.append(m)
+
+        relay = ScreenRelay(f"ws://127.0.0.1:{port}", send_text, None, 256 * 1024, logging.getLogger("test"))
+        import benchlink_agent.remote_screen as rs
+
+        old = rs.RETRIES
+        rs.RETRIES = 2
+        try:
+            await relay.open(8)
+            relay.input(8, "down", 1, 1)
+            relay.input(8, "up", 1, 1)
+            await asyncio.sleep(0.3)
+            self.assertFalse(relay._tap_task.done(), "the tap sender must survive a refused upgrade")
+            self.assertTrue(await until(lambda: any(t.get("type") == "screen_closed" for t in self.texts), 10))
+        finally:
+            rs.RETRIES = old
+            await relay.close(None)
+            server.close()
+        closed = next(t for t in self.texts if t.get("type") == "screen_closed")
+        self.assertIn("403", closed["reason"])
+
     def test_access_units_group_parameter_sets_with_the_picture(self):
         units = self.web.clips["red"]
         self.assertEqual(len(units), 10)

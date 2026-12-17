@@ -70,7 +70,7 @@ interface Attachment {
   lastRx: number;
   agentVersion?: string;
   /** Set on a dashboard viewer's socket (remote screen, PROTOCOL.md section 3.11), not a device's. */
-  viewer?: { login: string; sid: number; openedAt: number; blocked?: boolean };
+  viewer?: { login: string; sid: number; openedAt: number };
 }
 
 interface Pending {
@@ -360,7 +360,10 @@ export class DeviceHub extends DurableObject<Env> {
       return;
     }
 
-    // A new connection replaces the old one.
+    // A new connection replaces the old one. A screen stream belonged to the old connection.
+    if (this.deviceSockets().some((o) => o !== ws && (o.deserializeAttachment() as Attachment | null)?.welcomed)) {
+      await this.endViewers("the device reconnected");
+    }
     for (const other of this.deviceSockets()) {
       if (other === ws) continue;
       this.failPendingFor(other, "device connection was replaced by a new one");
@@ -891,13 +894,13 @@ export class DeviceHub extends DurableObject<Env> {
 
   private async onGone(ws: WebSocket, reason: string): Promise<void> {
     this.failPendingFor(ws, reason);
-    for (const v of this.viewerSockets()) {
-      this.sendJson(v, { type: "closed", reason: "the device disconnected" });
-      await this.viewerGone(v, "device disconnected");
-      this.closeWith(v, 1000, "device disconnected");
+    const att = ws.deserializeAttachment() as Attachment | null;
+    // Only the device's own (welcomed) connection ends the screen sessions: a socket that never
+    // authenticated, or one a newer connection replaced, must not.
+    if (att?.welcomed && !this.deviceSockets().some((o) => o !== ws && (o.deserializeAttachment() as Attachment | null)?.welcomed)) {
+      await this.endViewers("the device disconnected");
     }
     this.flushTelemetry(Date.now(), true);
-    const att = ws.deserializeAttachment() as Attachment | null;
     if (att?.welcomed) {
       const prev = Date.parse((await this.ctx.storage.get<string>("last_seen")) ?? "") || 0;
       await this.ctx.storage.put("last_seen", new Date(Math.max(prev, this.lastTraffic(ws, att))).toISOString());
@@ -915,6 +918,25 @@ export class DeviceHub extends DurableObject<Env> {
 
   private deviceSockets(): WebSocket[] {
     return this.ctx.getWebSockets().filter((ws) => !(ws.deserializeAttachment() as Attachment | null)?.viewer);
+  }
+
+  private async endViewers(why: string): Promise<void> {
+    for (const v of this.viewerSockets()) {
+      this.sendJson(v, { type: "closed", reason: why });
+      await this.viewerGone(v, "device disconnected");
+      this.closeWith(v, 1000, "device disconnected");
+    }
+  }
+
+  // the device's read-only flag for taps, read from D1 at most once a second
+  private readOnlyCache: { value: boolean; at: number } | null = null;
+
+  private async isReadOnly(deviceId: string, fresh = false): Promise<boolean> {
+    const now = Date.now();
+    if (fresh || !this.readOnlyCache || now - this.readOnlyCache.at > 1000) {
+      this.readOnlyCache = { value: !!(await db.getDevice(this.env.DB, deviceId))?.read_only, at: now };
+    }
+    return this.readOnlyCache.value;
   }
 
   private viewerSockets(): WebSocket[] {
@@ -964,7 +986,23 @@ export class DeviceHub extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private async handleViewerMessage(ws: WebSocket, att: Attachment, message: string | ArrayBuffer): Promise<void> {
+  /** The dashboard changed the device's read-only flag: taps are checked against it at once. */
+  async setReadOnly(readOnly: boolean): Promise<void> {
+    this.readOnlyCache = { value: readOnly, at: Date.now() };
+    for (const v of this.viewerSockets()) this.sendJson(v, { type: "read_only", read_only: readOnly });
+  }
+
+  // A viewer's messages are handled one after the other, in order: a release must never overtake
+  // the read-only check of the press before it (that check waits for D1).
+  private viewerChain: Promise<void> = Promise.resolve();
+
+  private handleViewerMessage(ws: WebSocket, att: Attachment, message: string | ArrayBuffer): Promise<void> {
+    const next = this.viewerChain.then(() => this.viewerMessage(ws, att, message));
+    this.viewerChain = next.catch(() => {});
+    return next;
+  }
+
+  private async viewerMessage(ws: WebSocket, att: Attachment, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string" || message.length > 4096 || !att.viewer?.sid) return;
     let msg: Record<string, unknown>;
     try {
@@ -984,18 +1022,12 @@ export class DeviceHub extends DurableObject<Env> {
       this.sendJson(ws, { type: "error", message: "not a tap on the screen" });
       return;
     }
-    // a read-only device can be watched, not operated: taps are refused (checked when a touch starts)
-    if (input.event === "down") {
-      const readOnly = !!(await db.getDevice(this.env.DB, att.deviceId))?.read_only;
-      if (readOnly !== !!att.viewer.blocked) {
-        att.viewer.blocked = readOnly;
-        ws.serializeAttachment(att);
-      }
-      if (readOnly) {
-        this.sendJson(ws, { type: "refused", reason: "the device is read-only: its screen can be watched, not operated" });
-        return;
-      }
-    } else if (att.viewer.blocked) return;
+    // a read-only device can be watched, not operated: every input event is checked (the flag is
+    // read fresh when a touch starts, else at most a second old)
+    if (await this.isReadOnly(att.deviceId, input.event === "down")) {
+      if (input.event === "down") this.sendJson(ws, { type: "refused", reason: "the device is read-only: its screen can be watched, not operated" });
+      return;
+    }
     const dev = this.activeSocket();
     if (dev) this.sendJson(dev, { type: "screen_input", sid: att.viewer.sid, event: input.event, x: input.x, y: input.y });
   }

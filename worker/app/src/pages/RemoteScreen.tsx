@@ -72,6 +72,7 @@ export function RemoteScreenPage({ id }: { id: string }) {
           setState({ phase: "live", text: "" });
         } else if (m.type === "info" && typeof m.width === "number" && typeof m.height === "number") setSize({ width: m.width, height: m.height });
         else if (m.type === "refused") setNotice(String(m.reason ?? "refused"));
+        else if (m.type === "read_only") setReadOnly(!!m.read_only);
         else if (m.type === "closed") end(String(m.reason ?? "The remote screen was closed."));
         return;
       }

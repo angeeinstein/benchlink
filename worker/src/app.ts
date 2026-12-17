@@ -288,6 +288,7 @@ app.post("/dashboard/api/device/:id/readonly", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { read_only?: unknown };
   if (typeof body.read_only !== "boolean") return noStoreJson({ ok: false, error: "give read_only: true or false" }, 400);
   await db.setReadOnly(c.env.DB, id, body.read_only);
+  await hub(c.env, id).setReadOnly(body.read_only); // a remote screen open now follows it at once
   return noStoreJson({ ok: true, read_only: body.read_only });
 });
 

@@ -29,7 +29,7 @@ agent.start()
 e2e.delete_device(b, csrf, "scope-screen")
 skey = e2e.add_device(b, csrf, "scope-screen")
 scope = e2e.AgentProc(skey, 0, device_id="scope-screen")
-cfg = open(scope.cfg).read().replace("port = 0\n", "port = 0\nsimulate = true\nremote_screen = true\n")
+cfg = open(scope.cfg).read().replace("port = 0\n", "port = 0\nsimulate = true\nremote_screen = true\n").replace("level = \"INFO\"", "level = \"DEBUG\"")
 with open(scope.cfg, "w") as f:
     f.write(cfg)
 scope.start()

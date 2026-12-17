@@ -509,7 +509,30 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: a read-only device's remote screen is marked watch only", await wait(async () => await page.locator(".rhead .badge", { hasText: "watch only" }).isVisible()));
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     check("browser: ...and a tap is refused, the instrument is not touched", await wait(async () => (await page.locator(".rscreen .notice").textContent().catch(() => "")).includes("read-only")) && (colour === "red" ? isRed : isBlue)(await pixel()));
+    // every input event is checked, not only the start of a touch: a release without a press (the
+    // stand-in web control switches colour on release) must not reach the instrument either
+    const sent = await page.evaluate(async (id) => {
+      const { csrf } = await (await fetch("/dashboard/api/me")).json();
+      const w = new WebSocket(`${location.origin.replace("http", "ws")}/dashboard/api/device/${id}/screen?csrf=${encodeURIComponent(csrf)}`);
+      w.binaryType = "arraybuffer";
+      await new Promise((res, rej) => { w.onmessage = (e) => { if (typeof e.data === "string" && JSON.parse(e.data).type === "ready") res(); }; w.onerror = rej; });
+      for (const event of ["move", "up", "up"]) w.send(JSON.stringify({ type: "input", event, x: 500, y: 300 }));
+      await new Promise((r) => setTimeout(r, 1500));
+      w.close();
+      return true;
+    }, scr).catch((e) => String(e));
+    await page.goto(`${HUB}/app/devices/${scr}/screen`);
+    await wait(async () => isRed(await pixel()) || isBlue(await pixel()));
+    check("browser: ...and neither is a release or a move without a press", sent === true && (colour === "red" ? isRed : isBlue)(await pixel()), `${sent} expected ${colour} ${JSON.stringify(await pixel())}`);
     await japi(`/dashboard/api/device/${scr}/readonly`, { read_only: false });
+    // a connection to the device's address that never authenticates must not end the session
+    await page.evaluate((id) => new Promise((res) => {
+      const w = new WebSocket(`${location.origin.replace("http", "ws")}/device/connect?device_id=${id}`);
+      w.onopen = () => { w.close(); setTimeout(res, 300); }; w.onerror = () => res();
+    }), scr);
+    await page.waitForTimeout(1500);
+    check("browser: an unauthenticated connection to the device's address does not end the remote screen",
+      !(await page.locator(".rover").textContent().catch(() => "")).includes("disconnected") && (isRed(await pixel()) || isBlue(await pixel())), await page.locator(".rover").textContent().catch(() => ""));
     // one viewer at a time: a second one takes over
     const other = await ctx.newPage();
     await other.goto(`${HUB}/app/devices/${scr}/screen`);

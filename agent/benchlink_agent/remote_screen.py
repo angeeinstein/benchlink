@@ -16,7 +16,8 @@ import logging
 import time
 
 from websockets.asyncio.client import connect
-from websockets.exceptions import ConnectionClosed
+
+from .scpi import _reason
 
 SCREEN_DATA = 0x01
 FLUSH_S = 0.1  # screen data is sent at most 10 times a second (fewer hub requests)
@@ -83,16 +84,17 @@ class ScreenRelay:
     async def _send_taps(self) -> None:
         while True:
             msg = await self._taps.get()
+            self.log.debug("remote screen: tap %s", msg)
             for attempt in (1, 2):
                 try:
                     if self._control is None:
                         self._control = await connect(self.base + "/ws/control", **self._kwargs)
                     await self._control.send(msg)
                     break
-                except (OSError, ConnectionClosed, asyncio.TimeoutError) as exc:
+                except Exception as exc:  # refused upgrade, network error, ...: this loop must go on
                     self._control = None
                     if attempt == 2:
-                        self.log.warning("remote screen: tap not delivered: %s", exc)
+                        self.log.warning("remote screen: tap not delivered: %s", _reason(exc))
 
     # -- the stream ------------------------------------------------------------------------------
     async def _run(self, sid: int) -> None:
@@ -105,8 +107,8 @@ class ScreenRelay:
                 reason = "the instrument closed its screen stream"
             except asyncio.CancelledError:
                 raise
-            except (OSError, ConnectionClosed, asyncio.TimeoutError, ValueError) as exc:
-                reason = f"no connection to the instrument's screen: {exc}"
+            except Exception as exc:  # also a refused upgrade (HTTP error): retry, then tell the hub
+                reason = f"no connection to the instrument's screen: {_reason(exc)}"
                 self.log.warning("remote screen: %s", reason)
             # the instrument ends a stream now and then (its own page reconnects as well)
             failures = 0 if time.monotonic() - started > 10 else failures + 1

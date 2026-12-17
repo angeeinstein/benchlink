@@ -6,7 +6,7 @@ simulator. Like the instrument it serves two WebSockets:
 - /ws/control: taps as {"type": "onmousedown"|"onmousemove"|"onmouseup", "clientX", "clientY"}.
 
 The picture is a solid colour (two short clips, screen_red.h264 and screen_blue.h264); each tap
-switches the colour, so a test can see a tap arrive. Only one display connection at a time, as on
+switches the colour when it is released (onmouseup), so a test can see a tap arrive. Only one display connection at a time, as on
 the instrument: a new one ends the previous one.
 """
 
@@ -112,7 +112,7 @@ class FakeWebControl:
             async for msg in ws:
                 ev = json.loads(msg)
                 self.taps.append(ev)
-                if ev.get("type") == "onmousedown":
+                if ev.get("type") == "onmouseup":
                     self.colour = "blue" if self.colour == "red" else "red"
                     self._switch.set()
         except (ConnectionClosed, ValueError):
