@@ -5,6 +5,7 @@
 // A panel type is one `BLP.register({...})` entry below:
 //   type      unique name, e.g. "power_output"
 //   title     shown above the panel
+//   where     ["device", "bench"] (default): where it is offered
 //   covers    actions the panel already offers (the device page folds their generic forms away)
 //   match(dev)            -> [{ key, title, params }] (empty: the panel does not fit this device)
 //   render(dev, p, ctx)   -> HTMLElement
@@ -61,6 +62,16 @@ export const PANELS_CSS = `
 .sp.knobs .knob{display:flex}.sp.knobs .sp-range{display:none}
 .knob svg{width:92px;height:92px;cursor:ns-resize;touch-action:none;outline:none}
 .knob svg:focus-visible{outline:2px solid var(--accent);border-radius:50%}
+.panel.picp{display:flex;flex-direction:column;height:100%}
+.pic{flex:1;min-height:120px;background:#000;border-radius:8px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.pic img{width:100%;height:100%;object-fit:contain;display:block}.pic .mut{color:#aaa}
+.picbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.panel.ros{display:flex;flex-wrap:wrap;gap:8px 18px;align-content:flex-start}
+.panel.actp .desc{font-size:12px;margin:0 0 6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.panel.actp .fields{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:4px 0}
+.panel.actp .fields label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:2px}
+.actres{margin-top:8px;font-size:12px}.actres pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;max-height:220px;overflow:auto}
+.actres img{max-width:100%;border-radius:6px}
 .knob .k-track{stroke:var(--line)}.knob .k-val{stroke:var(--accent)}.knob .k-body{fill:var(--card);stroke:var(--line)}.knob .k-ptr{stroke:var(--fg)}
 `;
 
@@ -94,7 +105,14 @@ const BLP = (() => {
     if (n * step < lo - eps * step) n = Math.ceil(lo / step - eps);
     return Number((n * step).toFixed(dec));
   };
-  const fmt = (v, dec) => (v == null || !isFinite(v) ? "–" : Number(v).toFixed(dec));
+  // dec "auto": whole numbers as they are (e.g. an on/off channel), others with 4 significant digits
+  const fmt = (v, dec) => {
+    if (v == null || !isFinite(v)) return "–";
+    if (dec !== "auto") return Number(v).toFixed(dec);
+    if (Number.isInteger(v)) return String(v);
+    const a = Math.abs(v);
+    return a < 1e-3 || a >= 1e6 ? v.toExponential(3) : String(Number(v.toPrecision(4)));
+  };
 
   // Never throws: errors come back as a failed result.
   async function call(dev, action, args, opts = {}) {
@@ -132,17 +150,26 @@ const BLP = (() => {
       const ids = [...subs.keys()];
       const r = await fetch("/dashboard/api/devices" + (ids.length === 1 ? "?id=" + encodeURIComponent(ids[0]) : ""));
       if (!r.ok) return;
-      for (const d of await r.json()) for (const cb of subs.get(d.id) || []) { try { cb(d); } catch (err) { console.error(err); } }
+      for (const d of await r.json()) {
+        for (const s of [...(subs.get(d.id) || [])]) {
+          // a subscription tied to an element ends once the element has left the page
+          if (s.owner && !s.owner.isConnected) { subs.get(d.id).delete(s); continue; }
+          try { s.cb(d); } catch (err) { console.error(err); }
+        }
+        if (subs.get(d.id) && !subs.get(d.id).size) subs.delete(d.id);
+      }
     } catch {}
   }
-  function live(id, cb) {
+  // cb(device summary) every 2 s while the tab is visible; owner: an element whose removal ends it
+  function live(id, cb, owner) {
     if (!subs.has(id)) subs.set(id, new Set());
-    subs.get(id).add(cb);
+    const s = { cb, owner };
+    subs.get(id).add(s);
     if (!pollTimer) {
       pollTimer = setInterval(poll, 2000);
       document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") poll(); });
     }
-    return () => subs.get(id).delete(cb);
+    return () => { if (subs.has(id)) subs.get(id).delete(s); };
   }
 
   // -- widgets ----------------------------------------------------------------------------------
@@ -305,7 +332,13 @@ const BLP = (() => {
   // -- panel registry -----------------------------------------------------------------------------
   const types = [];
   function register(t) { types.push(t); }
-  function panelsFor(dev) { return types.flatMap((t) => (t.match(dev) || []).map((p) => ({ type: t.type, title: t.title, ...p }))); }
+  // where: "device" (the device page, which has its own screen, live values and action forms) or
+  // "bench" (every panel). A type lists where it is offered in "where"; default: both.
+  function panelsFor(dev, where = "device") {
+    return types
+      .filter((t) => !t.where || t.where.includes(where))
+      .flatMap((t) => (t.match(dev) || []).map((p) => ({ type: t.type, title: t.title, ...p })));
+  }
   function covers(p) { const t = types.find((x) => x.type === p.type); return (t && t.covers) || []; }
   function render(p, dev, ctx = {}) {
     const t = types.find((x) => x.type === p.type);
@@ -450,10 +483,11 @@ const BLP = (() => {
       for (const c of dev.telemetry || []) { const m = /^(.+)\.(v|on)$/.exec(c.name); if (m) block(m[1]); }
       if (!blocks.size && !multi) block("out1");
       if (dev.telemetry_latest) applyTelemetry(dev.telemetry_latest);
-      const stop = live(dev.id, (d) => {
-        if (!box.isConnected) { stop(); return; }
-        const was = dev.online;
-        dev.online = d.online;
+      // the previous state is kept here, not read from dev: other panels may share and update dev
+      let wasOnline = dev.online;
+      live(dev.id, (d) => {
+        const was = wasOnline;
+        wasOnline = dev.online = d.online;
         if (typeof d.read_only === "boolean") dev.read_only = d.read_only; // switched in another tab
         applyLock();
         if (d.telemetry_latest) applyTelemetry(d.telemetry_latest);
@@ -462,9 +496,183 @@ const BLP = (() => {
         if ((d.online && !was) || (alertKey !== undefined && k !== alertKey)) refresh();
         alertKey = k;
         showAge();
-      });
+      }, box);
       applyLock();
       refresh();
+      return box;
+    },
+  });
+
+  // -- picture: a screenshot (instruments) or a camera picture (camera/1), bench only ---------------
+  register({
+    type: "picture",
+    title: "Picture",
+    where: ["bench"],
+    match(dev) {
+      const A = byName(dev), out = [];
+      if (A.screenshot && (A.screenshot.access || "normal") !== "none") out.push({ key: "screenshot", title: "Screen" });
+      if ((dev.traits || []).includes("camera/1") && A.capture) {
+        const cams = ((A.capture.input_schema && A.capture.input_schema.properties && A.capture.input_schema.properties.camera) || {}).enum;
+        if (Array.isArray(cams) && cams.length > 1) for (const c of cams) out.push({ key: "capture:" + c, title: "Camera " + c, params: { camera: c } });
+        else out.push({ key: "capture", title: "Camera" });
+      }
+      return out;
+    },
+    render(dev, p) {
+      const action = p.key.split(":")[0], args = p.params && p.params.camera ? { camera: p.params.camera } : {};
+      const spec = byName(dev)[action] || {};
+      const img = el("img", { alt: p.title + " of " + dev.id, hidden: true });
+      const empty = el("span", { class: "mut" }, "No picture yet.");
+      const view = el("div", { class: "pic" }, img, empty);
+      if (dev.last_image_id && action === "screenshot") { img.src = "/dashboard/history/" + encodeURIComponent(dev.id) + "/" + dev.last_image_id + "/image"; img.hidden = false; empty.remove(); }
+      const take = el("button", { type: "button", class: "primary" }, action === "capture" ? "Take picture" : "Screenshot");
+      const auto = el("select", { title: "Refresh while this tab is visible; refreshed frames are not kept in the history" },
+        ...[["0", "auto: off"], ["2", "every 2 s"], ["5", "every 5 s"], ["10", "every 10 s"], ["live", "live"]].map(([v, t]) => el("option", { value: v }, t)));
+      const full = el("button", { type: "button", title: "Full screen" }, "⤢");
+      const st = el("span", { class: "mut", style: "font-size:12px" });
+      const box = el("div", { class: "panel picp", "data-panel": "picture" }, view, el("div", { class: "picbar" }, take, auto, full, st));
+      let busy = false, token = 0;
+      const locked = () => !dev.online || (spec.access || "normal") === "none";
+      async function shoot(keep) {
+        if (busy) return null;
+        busy = true;
+        try {
+          // a person pressed the button or started the refresh: that is the explicit request
+          const res = await call(dev, action, args, { history: keep, confirmed: (spec.access || "normal") === "explicit" });
+          const im = (res.content || []).find((c) => c.type === "image");
+          if (im) { img.src = "data:" + im.mime_type + ";base64," + im.data; img.hidden = false; empty.remove(); st.textContent = new Date().toLocaleTimeString() + " · " + res.duration_ms + " ms"; st.className = "mut"; }
+          else { st.textContent = "Error: " + (res.error || "no image"); st.className = "bad"; }
+          return res;
+        } finally { busy = false; }
+      }
+      take.addEventListener("click", () => shoot(true));
+      full.addEventListener("click", () => { if (!img.hidden && img.requestFullscreen) img.requestFullscreen(); });
+      async function loop(my) {
+        while (my === token && box.isConnected) {
+          const t0 = Date.now(), mode = auto.value;
+          let wait = 1000;
+          if (document.visibilityState === "visible" && !locked()) {
+            const res = await shoot(false);
+            if (my !== token) break;
+            if (res && res.auth) { auto.value = "0"; break; }
+            const period = mode === "live" ? 0 : Number(mode) * 1000;
+            wait = res && !res.ok ? Math.max(period, 3000) : Math.max(150, period - (Date.now() - t0));
+          }
+          await new Promise((r) => setTimeout(r, wait));
+        }
+      }
+      auto.addEventListener("change", () => { token++; if (auto.value !== "0") loop(token); });
+      const lock = () => { take.disabled = locked(); auto.disabled = !dev.online; take.title = !dev.online ? "the device is offline" : (spec.access || "normal") === "none" ? "pictures are switched off for this device" : ""; };
+      live(dev.id, (d) => { dev.online = d.online; lock(); }, box);
+      lock();
+      return box;
+    },
+  });
+
+  // -- readouts: the device's telemetry channels as big live values, bench only -----------------------
+  register({
+    type: "readouts",
+    title: "Live values",
+    where: ["bench"],
+    match(dev) { return (dev.telemetry || []).length ? [{ key: "readouts" }] : []; },
+    render(dev) {
+      const box = el("div", { class: "panel ros", "data-panel": "readouts" });
+      const ro = new Map();
+      for (const c of dev.telemetry.slice(0, 24)) { const r = readout(c.label || c.name, c.unit || "", "auto"); ro.set(c.name, r); box.append(r.node); }
+      const age = el("div", { class: "mut", style: "font-size:12px;flex-basis:100%" });
+      box.append(age);
+      const show = (latest) => {
+        if (!latest || !latest.values) return;
+        for (const [k, v] of Object.entries(latest.values)) { const r = ro.get(k); if (r) r.set(v); }
+        age.textContent = "newest sample " + new Date(latest.t).toLocaleTimeString();
+      };
+      show(dev.telemetry_latest);
+      live(dev.id, (d) => show(d.telemetry_latest), box);
+      return box;
+    },
+  });
+
+  // -- action: one action of any device as a small form or a single button, bench only ---------------
+  const human = (name) => name.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+  function field(name, spec, required) {
+    const ui = spec.ui || {}, unit = ui.unit || "";
+    const short = unit && name.toLowerCase().endsWith("_" + unit.toLowerCase()) ? name.slice(0, -unit.length - 1) : name;
+    const label = el("label", { title: spec.description || "" }, human(short) + (unit ? " (" + unit + ")" : "") + (required ? " *" : ""));
+    let input;
+    if (Array.isArray(spec.enum)) {
+      input = el("select", {});
+      if (!required && spec.default === undefined) input.append(el("option", { value: "" }, "—"));
+      for (const v of spec.enum) input.append(el("option", { value: JSON.stringify(v), selected: spec.default === v }, String(v)));
+      input.read = () => (input.value === "" ? undefined : JSON.parse(input.value));
+    } else if (spec.type === "boolean") {
+      input = el("select", {}, el("option", { value: "" }, "—"), el("option", { value: "true", selected: spec.default === true }, "yes"), el("option", { value: "false", selected: spec.default === false }, "no"));
+      input.read = () => (input.value === "" ? undefined : input.value === "true");
+    } else if (spec.type === "number" || spec.type === "integer") {
+      input = el("input", { type: "number", step: ui.step || (spec.type === "integer" ? 1 : "any"), min: spec.minimum, max: spec.maximum, value: spec.default, style: "width:7em" });
+      input.read = () => (input.value === "" ? undefined : Number(input.value));
+    } else if (spec.type === "object" || spec.type === "array") {
+      input = el("textarea", { rows: 2, cols: 18, placeholder: "JSON" });
+      input.read = () => (input.value.trim() === "" ? undefined : JSON.parse(input.value));
+    } else {
+      input = el("input", { type: "text", value: spec.default ?? "", style: "width:10em" });
+      input.read = () => (input.value === "" ? undefined : input.value);
+    }
+    input.dataset.name = name;
+    label.append(input);
+    return { label, input };
+  }
+  function resultNode(res) {
+    const box = el("div", { class: "actres" });
+    if (res.ok === false) box.append(el("div", { class: "bad" }, "Error: " + (res.error || "unknown error")));
+    for (const c of res.content || []) {
+      if (c.type === "text") box.append(el("pre", { class: "mono" }, c.text.slice(0, 2000)));
+      else if (c.type === "image") box.append(el("img", { src: "data:" + c.mime_type + ";base64," + c.data, alt: "image from device" }));
+      else if (c.type === "json") box.append(el("pre", { class: "mono" }, JSON.stringify(c.data, null, 1).slice(0, 2000)));
+    }
+    return box;
+  }
+  register({
+    type: "action",
+    title: "Action",
+    where: ["bench"],
+    match(dev) {
+      return (dev.actions || [])
+        // the screenshot and a camera's capture have the picture panel
+        .filter((a) => a.name !== "emergency_stop" && (a.access || "normal") !== "none" && a.name !== "screenshot" && !(a.name === "capture" && (dev.traits || []).includes("camera/1")))
+        .map((a) => ({ key: a.name, title: (a.ui && a.ui.label) || human(a.name) }));
+    },
+    render(dev, p) {
+      const a = byName(dev)[p.key];
+      const schema = (a && a.input_schema) || {}, req = new Set(schema.required || []);
+      const fields = Object.entries(schema.properties || {}).map(([n, s]) => field(n, s, req.has(n)));
+      // without arguments the button is the action itself ("Stop", "Single"); with them: "Run"
+      const label = fields.length ? "Run" : p.title;
+      const btn = el("button", { type: "button", class: a && a.mutating ? "" : "primary" }, label);
+      const out = el("div");
+      const access = (a && a.access) || "normal";
+      const box = el("div", { class: "panel actp", "data-panel": "action", "data-action": p.key },
+        a && a.description ? el("p", { class: "mut desc", title: a.description }, a.description) : null,
+        fields.length ? el("div", { class: "fields" }, ...fields.map((f) => f.label)) : null,
+        el("div", { class: "picbar" }, btn, access !== "normal" ? el("span", { class: "badge" + (access === "explicit" ? " warn" : "") }, access === "explicit" ? "asks first" : access) : null), out);
+      let running = false; // the device poll must not re-enable the button while a request runs
+      const lock = () => {
+        const why = !a ? "the device no longer has this action" : !dev.online ? "the device is offline" : a.mutating && dev.read_only ? "the device is read-only" : "";
+        btn.disabled = running || !!why; btn.title = running ? "running…" : why;
+      };
+      btn.addEventListener("click", async () => {
+        if (running) return;
+        let args = {};
+        try { for (const f of fields) { const v = f.input.read(); if (v !== undefined) args[f.input.dataset.name] = v; } }
+        catch { out.textContent = ""; out.append(el("div", { class: "bad" }, "invalid JSON in a field")); return; }
+        running = true; btn.textContent = "Running…"; lock();
+        try {
+          const res = await run(dev, p.key, args, { what: p.key });
+          if (res.cancelled) return;
+          out.textContent = ""; out.append(resultNode(res));
+        } finally { running = false; btn.textContent = label; lock(); }
+      });
+      live(dev.id, (d) => { dev.online = d.online; if (typeof d.read_only === "boolean") dev.read_only = d.read_only; lock(); }, box);
+      lock();
       return box;
     },
   });

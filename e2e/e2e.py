@@ -402,6 +402,46 @@ class CameraAgent(AgentProc):
                     f'[[device]]\nid = "cam-sim"\ndriver = "camera"\nkey = "{key}"\n[device.options]\nbackend = "sim"\n')
 
 
+def bench_check(admin: "Browser", csrf: str) -> None:
+    """Benches: create, save a layout through the API (with its checks), rename, delete."""
+    status, url, body = admin.follow("POST", HUB + "/dashboard/benches/new", {"name": "  e2e  bench ", "csrf": csrf}, headers={"Origin": HUB})
+    m = re.search(r"/benches/([A-Za-z0-9_-]+)\?edit=1$", url)
+    page = body.decode()
+    check("bench: new bench opens in edit mode", status == 200 and m is not None and "e2e bench" in page and '"edit":true' in page, url)
+    if not m:
+        return
+    bid = m.group(1)
+    data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
+    scope = next((d for d in data["devices"] if d["id"] == "mho934"), {})
+    check("bench: the page knows every device with its actions", any(a["name"] == "screenshot" for a in scope.get("actions", [])), str(list(data))[:200])
+    api = lambda body, h=None: admin.request("POST", f"{HUB}/dashboard/api/benches/{bid}", json.dumps(body),  # noqa: E731
+                                             dict({"Content-Type": "application/json", "Origin": HUB, "X-CSRF-Token": csrf}, **(h or {})))
+    tiles = [{"id": "a1", "device": "mho934", "type": "picture", "key": "screenshot", "x": 1, "y": 1, "w": 6, "h": 12},
+             {"id": "a2", "device": "mho934", "type": "action", "key": "run", "x": 7, "y": 1, "w": 3, "h": 4}]
+    st, _, b = api({"layout": {"tiles": tiles}})
+    check("bench: a layout is saved", st == 200 and json.loads(b)["ok"], b.decode()[:200])
+    page = admin.follow("GET", f"{HUB}/benches/{bid}")[2].decode()
+    data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
+    check("bench: the saved layout comes back", data["layout"]["tiles"] == tiles and data["edit"] is False, json.dumps(data["layout"])[:200])
+    st, _, b = api({"layout": {"tiles": [dict(tiles[0], x=10)]}})
+    check("bench: a tile outside the 12 columns is refused", st == 400 and "12 columns" in json.loads(b)["error"], b.decode()[:200])
+    st, _, b = api({"layout": {"tiles": tiles}}, {"X-CSRF-Token": "wrong"})
+    check("bench: saving without the CSRF token is refused", st == 403)
+    st, _, b = api({"layout": {"tiles": tiles}}, {"Origin": "https://evil.example"})
+    check("bench: saving from another origin is refused", st == 403)
+    st, _, b = Browser().request("POST", f"{HUB}/dashboard/api/benches/{bid}", json.dumps({"layout": {"tiles": []}}), {"Content-Type": "application/json"})
+    check("bench: saving without a login is refused", st == 401)
+    st, _, b = api({"name": " "})
+    check("bench: an empty name is refused", st == 400)
+    st, _, b = api({"name": "e2e bench renamed"})
+    page = admin.follow("GET", f"{HUB}/benches")[2].decode()
+    check("bench: rename shows in the list with the number of panels", st == 200 and "e2e bench renamed" in page and "2 panels" in page)
+    st, _, b = admin.request("GET", f"{HUB}/benches/doesNotExist1")
+    check("bench: an unknown bench is a 404", st == 404)
+    page = dash_post(admin, "/dashboard/benches/delete", csrf, bench_id=bid)
+    check("bench: delete", "was deleted" in page and f"/benches/{bid}" not in page)
+
+
 def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
     """camera/1 and the picture mode: explicit by default, free and off set in the dashboard."""
     page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="cam-sim", label="simulated camera")
@@ -688,6 +728,7 @@ def main() -> int:
     # simulated power supply: access levels, hard limits, events, telemetry
     psu_check(admin, csrf, mcp)
     camera_check(admin, csrf, mcp)
+    bench_check(admin, csrf)
 
     # 10 audit log
     audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="mho934", limit=100)))

@@ -17,10 +17,11 @@ import {
   sign,
   verify,
 } from "./auth";
+import * as benches from "./benches";
 import { devicePage } from "./control";
 import { activityPage, consentPage, homePage, loginPage, messagePage, type Flash } from "./dashboard";
 import * as db from "./db";
-import { emergencyStop, hub, listDeviceSummaries } from "./devices";
+import { emergencyStop, hub, listDeviceSummaries, listPanelDevices } from "./devices";
 import type { Env } from "./env";
 import { HISTORY_MAX_ENTRIES } from "./hub";
 import { CLOSE, DEVICE_ID_RE, type Access } from "./protocol";
@@ -314,6 +315,92 @@ app.post("/dashboard/estop", async (c) => {
   const lines = Object.entries(results).map(([id, res]) => `${id}: ${res.ok ? "stopped" : `FAILED (${res.error})`}`);
   const allOk = Object.values(results).every((x) => x.ok);
   return back(c.env, r.s, r.form, target, { kind: allOk ? "info" : "error", text: `Emergency stop: ${lines.join("; ") || "no devices"}` }, allOk ? 200 : 502);
+});
+
+// -- benches (worker/src/benches.ts) --------------------------------------------------------------
+
+async function renderBenches(env: Env, s: Session, flash?: Flash, status = 200): Promise<Response> {
+  let list: benches.BenchRow[] = [];
+  try {
+    list = await benches.listBenches(env.DB);
+  } catch (err) {
+    // the table comes with migrations/0002_benches.sql, applied by the deploy command (docs/SETUP.md)
+    flash = { kind: "error", text: `Benches are not available: ${String(err).slice(0, 200)}. Apply the database migrations (npx wrangler d1 migrations apply benchlink --remote).` };
+    status = 500;
+  }
+  return html(benches.benchListPage({ login: s.login, csrf: s.csrf, benches: list, flash }), status);
+}
+
+app.get("/benches", async (c) => {
+  const s = await readSession(c.env, c.req.raw);
+  if (!s) return redirect("/");
+  return renderBenches(c.env, s);
+});
+
+app.get("/benches/:id", async (c) => {
+  const s = await readSession(c.env, c.req.raw);
+  if (!s) return redirect("/");
+  const id = c.req.param("id");
+  const bench = benches.BENCH_ID_RE.test(id) ? await benches.getBench(c.env.DB, id).catch(() => null) : null;
+  if (!bench) return renderBenches(c.env, s, { kind: "error", text: "Unknown bench." }, 404);
+  const devices = await listPanelDevices(c.env);
+  return html(benches.benchPage({ login: s.login, csrf: s.csrf, bench, devices, edit: c.req.query("edit") === "1" }));
+});
+
+app.post("/dashboard/benches/new", async (c) => {
+  const r = await dashboardPost(c);
+  if (r instanceof Response) return r;
+  const name = benches.cleanName(r.form.get("name"));
+  if (!name) return renderBenches(c.env, r.s, { kind: "error", text: "Give the bench a name." }, 400);
+  let id: string;
+  try {
+    id = await benches.createBench(c.env.DB, name, r.s.login);
+  } catch (err) {
+    return renderBenches(c.env, r.s, { kind: "error", text: `Could not create the bench: ${String(err).slice(0, 200)}` }, 500);
+  }
+  return redirect(`/benches/${id}?edit=1`);
+});
+
+app.post("/dashboard/benches/delete", async (c) => {
+  const r = await dashboardPost(c);
+  if (r instanceof Response) return r;
+  const id = String(r.form.get("bench_id") ?? "");
+  const bench = benches.BENCH_ID_RE.test(id) ? await benches.getBench(c.env.DB, id) : null;
+  if (!bench) return renderBenches(c.env, r.s, { kind: "error", text: "Unknown bench." }, 404);
+  await benches.deleteBench(c.env.DB, id);
+  return renderBenches(c.env, r.s, { kind: "info", text: `Bench "${bench.name}" was deleted. Its devices and their data are unchanged.` });
+});
+
+/** Saves a bench's name and/or layout (JSON from the bench page; same checks as /dashboard/api/call). */
+app.post("/dashboard/api/benches/:id", async (c) => {
+  const s = await readSession(c.env, c.req.raw);
+  if (!s) return noStoreJson({ ok: false, error: "not logged in" }, 401);
+  const origin = c.req.header("Origin");
+  if (origin && origin !== new URL(c.req.url).origin) return noStoreJson({ ok: false, error: "cross-origin request refused" }, 403);
+  if (c.req.header("X-CSRF-Token") !== s.csrf) return noStoreJson({ ok: false, error: "invalid CSRF token, reload the page" }, 403);
+  const id = c.req.param("id");
+  if (!benches.BENCH_ID_RE.test(id)) return noStoreJson({ ok: false, error: "unknown bench" }, 404);
+  const text = await c.req.text();
+  if (text.length > 64 * 1024) return noStoreJson({ ok: false, error: "too large" }, 413);
+  let body: { name?: unknown; layout?: unknown };
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return noStoreJson({ ok: false, error: "body must be JSON" }, 400);
+  }
+  let name: string | null = null;
+  if (body.name !== undefined) {
+    name = benches.cleanName(body.name);
+    if (!name) return noStoreJson({ ok: false, error: "the name must not be empty" }, 400);
+  }
+  let lay: benches.BenchLayout | null = null;
+  if (body.layout !== undefined) {
+    const v = benches.validateLayout(body.layout);
+    if (typeof v === "string") return noStoreJson({ ok: false, error: v }, 400);
+    lay = v;
+  }
+  if (!(await benches.saveBench(c.env.DB, id, name, lay, s.login))) return noStoreJson({ ok: false, error: "unknown bench" }, 404);
+  return noStoreJson({ ok: true });
 });
 
 // -- manual control -----------------------------------------------------------------------------

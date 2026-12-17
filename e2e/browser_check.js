@@ -194,6 +194,77 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the panel never asked for a confirmation", dialogs === 0, String(dialogs));
     await sw.click();
     check("browser: the switch turns the output off", await until(async () => (await status()).enabled === false));
+    check("browser: the device page shows no bench-only panels", (await page.locator('#panels [data-panel="picture"], #panels [data-panel="action"], #panels [data-panel="readouts"]').count()) === 0);
+
+    // bench: build one in the browser, use it, reload it
+    await page.goto(`${HUB}/benches`);
+    await page.fill("input[name=name]", "browser bench");
+    await page.click("text=New bench");
+    await page.waitForURL(/\/benches\/[A-Za-z0-9_-]+\?edit=1$/);
+    const benchUrl = page.url().replace("?edit=1", "");
+    check("browser: a new bench opens empty in edit mode", (await page.locator(".bench.editing .bench-empty").count()) === 1 && (await page.isVisible("#addBtn")));
+    await page.click("#addBtn");
+    await page.locator(`#picker [data-add="${psu}|power_output|power_output"]`).click();
+    await page.click("#addBtn");
+    await page.locator(`#picker [data-add="${psu}|readouts|readouts"]`).click();
+    await page.click("#addBtn");
+    await page.locator(`#picker [data-add="${psu}|action|get_limits"]`).click();
+    const saved = async () => until(async () => (await page.textContent("#saveState")) === "saved");
+    check("browser: panels added from the picker are saved", (await page.locator(".tile").count()) === 3 && await saved());
+    // drag the readouts tile to the right of the power panel
+    const ro = page.locator('.tile[data-panel-type="readouts"]');
+    const head = ro.locator(".tile-head");
+    const hb = await head.boundingBox(), gb = await page.locator("#bench").boundingBox();
+    await page.mouse.move(hb.x + 40, hb.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(hb.x + 40 + gb.width * 6 / 12, hb.y + 10 - 400, { steps: 8 });
+    await page.mouse.up();
+    await saved();
+    const layoutNow = async () => page.evaluate(async (u) => { const h = await (await fetch(u)).text(); return JSON.parse(h.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1]).layout.tiles; }, benchUrl);
+    let tl = await layoutNow();
+    const rt = tl.find((t) => t.type === "readouts"), pt = tl.find((t) => t.type === "power_output");
+    const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    check("browser: dragging a tile moves it on the grid, without overlaps", rt.x >= 6 && rt.y === 1 && !tl.some((a) => tl.some((b) => a !== b && overlap(a, b))), JSON.stringify(tl));
+    await ro.locator(".tile-head button[title='Wider']").click();
+    await saved();
+    tl = await layoutNow();
+    check("browser: the size buttons change a tile's width", tl.find((t) => t.type === "readouts").w === rt.w + 1, JSON.stringify(tl));
+    await page.fill("#benchName", "browser bench 2");
+    await saved();
+    await page.click("#editBtn"); // done
+    // use it: the bench's power panel switches the supply
+    await page.goto(benchUrl);
+    const bp = page.locator('.tile [data-panel="power_output"]');
+    await until(async () => (await bp.locator(".sw").isEnabled()));
+    await bp.locator(".sw").click();
+    check("browser: the bench's power panel switches the output on", await until(async () => (await status()).enabled === true));
+    // a slow action: the 2 s device poll must not re-enable its button while it runs
+    await page.route("**/dashboard/api/call", async (route) => {
+      if ((route.request().postData() || "").includes('"get_limits"')) await new Promise((r) => setTimeout(r, 3500));
+      await route.continue().catch(() => {});
+    });
+    const actBtn = page.locator('.tile[data-panel-type="action"] .picbar button');
+    await actBtn.click();
+    await page.waitForTimeout(2800);
+    check("browser: an action's button stays disabled while it runs, even across a device poll", await actBtn.isDisabled());
+    await until(async () => !(await actBtn.isDisabled())); // the slow request has finished
+    await page.unroute("**/dashboard/api/call");
+    check("browser: a single-action panel runs its action and shows the result", await until(async () => (await page.locator('.tile[data-panel-type="action"] .actres').textContent()).includes("v_max")));
+    check("browser: the live values panel shows the supply's channels", await until(async () => (await page.locator('.tile [data-panel="readouts"]').textContent()).includes("Voltage")));
+    check("browser: the bench keeps its name and three panels after a reload", (await page.textContent("#benchTitle")) === "browser bench 2" && (await page.locator(".tile").count()) === 3);
+    // narrow screen: panels stack, and edit mode can still be left
+    await page.setViewportSize({ width: 760, height: 900 });
+    await page.click("#editBtn");
+    const doneVisible = await page.isVisible("#editBtn") && (await page.textContent("#editBtn")) === "Done";
+    await page.click("#editBtn");
+    check("browser: on a narrow screen edit mode can be entered and left", doneVisible && !(await page.locator(".bench.editing").count()));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.click("#stopBtn");
+    check("browser: the bench's emergency stop stops its devices", await until(async () => (await page.textContent("#stopLog")).includes(psu + ": stopped")) && (await status()).enabled === false);
+    await page.click("text=Manage bench");
+    await page.locator("button", { hasText: "Delete bench" }).click();
+    await page.waitForLoadState();
+    check("browser: the bench can be deleted", (await page.textContent("body")).includes("was deleted"));
 
     const devPage = await ctx.newPage();
     devPage.on("pageerror", (e) => errors.push(String(e)));

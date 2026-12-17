@@ -49,6 +49,9 @@ At `/`, behind the same login as the MCP endpoint (GitHub or Cloudflare Access):
   actions grouped into "read / measure" and "changes the instrument" (waveforms are plotted), an SCPI
   console, the **measurement history** (last 100 results of reading actions, from the dashboard and
   from Claude), and device management (keys, read-only switch, delete).
+- **Benches**: pages you arrange yourself from panels of several devices, like a lab bench (e.g.
+  a camera picture in the middle, a power supply's controls and an instrument's buttons next to
+  it), with one emergency stop for everything on the bench.
 - **Activity**: the audit log with filters (device, caller, errors only) and device events.
 
 ## MCP tools
