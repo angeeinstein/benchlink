@@ -7,7 +7,10 @@ Only the SCPI port is used; nothing else on the instrument is touched.
 from __future__ import annotations
 
 import asyncio
+import math
+import os
 import re
+import tempfile
 import time
 
 from .. import protocol, waveform
@@ -94,6 +97,26 @@ def generator_setpoint(header: str, arg: str) -> tuple[int, str, str] | None:
     return int(m.group(1) or 1), kind, arg.strip()
 
 
+# ARB upload (opt-in per device, arb_upload = true): a plain list of numbers, written by the agent
+# itself as a new file into the instrument's user folder, which :SOURce<n>:LOAD:ARBitrary reads as C:/.
+ARB_DIR = "/data/UserData"
+ARB_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+ARB_MAX_POINTS = 16384  # verified on the MHO934
+ARB_MIN_POINTS = 2
+
+
+def arb_text(values: list) -> str:
+    """The file: one number per line. Only finite numbers; nothing else ever goes into it."""
+    if not isinstance(values, list) or not ARB_MIN_POINTS <= len(values) <= ARB_MAX_POINTS:
+        raise ActionError(f"values: a list of {ARB_MIN_POINTS} to {ARB_MAX_POINTS} numbers")
+    out = []
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ActionError("values: only finite numbers")
+        out.append(repr(float(v)) if isinstance(v, float) else str(v))
+    return "\n".join(out) + "\n"
+
+
 def measure_unit(item: str) -> str | None:
     """Unit of a :MEASure:ITEM? result (phase in degrees)."""
     if item.endswith("PHASE"):
@@ -141,6 +164,12 @@ class RigolMhoDriver(ScpiRawDriver):
         self.csv_max_bytes = int(self.options.get("csv_max_bytes", 100_000))
         self.screenshot_timeout_s = float(self.options.get("screenshot_timeout_s", 10.0))
         self.generator_channels = int(self.options.get("generator_channels", 2))  # built-in AFG outputs
+        # ARB upload: off unless switched on; the PC agent pushes the file with adb to adb_serial
+        self.arb_upload = bool(config.get("arb_upload"))
+        self.adb_path = str(self.options.get("adb_path") or "adb")
+        self.adb_serial = str(config.get("adb_serial") or "")
+        if self.arb_upload and not self.adb_serial:
+            raise ValueError(f"device '{device_id}': arb_upload = true needs adb_serial (the scope's ADB address, e.g. host:5555)")
         # optional generator limits, checked on raw SCPI before anything is sent (options)
         self.gen_limits = {
             "ampl": self.options.get("generator_max_vpp"),
@@ -488,3 +517,70 @@ class RigolMhoDriver(ScpiRawDriver):
             out.extend(chunk)
             pos += len(chunk)
         return out
+
+    # -- ARB upload (opt-in) -----------------------------------------------------------------------
+    def action_enabled(self, name: str) -> bool:
+        return name != "upload_arb" or self.arb_upload
+
+    @action(
+        "upload_arb",
+        "Write an arbitrary waveform for the built-in generator as a new file on the scope: values is "
+        "a list of numbers (one period; the scope scales min..max to the amplitude and offset set, so "
+        "set those before loading). Only a new file is written (benchlink_<name>.txt in "
+        "/data/UserData, never overwritten); load it with the scpi tool using load_with from the result.",
+        {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "maxLength": 40},
+                "values": {"type": "array"},
+            },
+            "required": ["name", "values"],
+            "additionalProperties": False,
+        },
+        mutating=True,
+    )
+    async def upload_arb(self, name: str, values: list):
+        if not ARB_NAME_RE.match(name):
+            raise ActionError("name: 1 to 40 lowercase letters, digits, '-' or '_', starting with a letter or digit")
+        text = arb_text(values)
+        file = f"benchlink_{name}.txt"
+        await self._arb_write(f"{ARB_DIR}/{file}", text)
+        return protocol.json_content({
+            "file": f"{ARB_DIR}/{file}",
+            "points": len(values),
+            "load_with": f':SOURce<n>:LOAD:ARBitrary "C:/{file}"',
+            "note": "set amplitude and offset before loading; changing :VOLTage:HIGH/LOW after loading "
+                    "de-synchronises two channels (docs/RIGOL_MHO900.md)",
+        })
+
+    async def _arb_write(self, path: str, text: str) -> None:
+        """PC agent: push the file with adb, refusing an existing name. Nothing but this one push
+        and its existence check is ever run over ADB."""
+        async def adb(*args: str, timeout: float = 30) -> tuple[int, str]:
+            proc = await asyncio.create_subprocess_exec(self.adb_path, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            try:
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+            except asyncio.TimeoutError:
+                proc.kill()
+                raise ActionError(f"adb {args[0] if args else ''} timed out") from None
+            return proc.returncode or 0, out.decode(errors="replace").strip()
+
+        try:
+            if ":" in self.adb_serial:
+                await adb("connect", self.adb_serial)
+            code, out = await adb("-s", self.adb_serial, "shell", f"if [ -e {path} ]; then echo exists; else echo free; fi")
+        except FileNotFoundError:
+            raise ActionError(f"adb not found ('{self.adb_path}'): install Android platform-tools or set the option adb_path") from None
+        if code != 0 or out.splitlines()[-1:] != ["free"]:
+            if out.endswith("exists"):
+                raise ActionError(f"{path} exists already; files are never overwritten: choose another name")
+            raise ActionError(f"adb cannot reach the scope ({self.adb_serial}): {out[-300:]}")
+        fd, tmp = tempfile.mkstemp(suffix=".txt")
+        try:
+            with os.fdopen(fd, "w", encoding="ascii", newline="\n") as f:
+                f.write(text)
+            code, out = await adb("-s", self.adb_serial, "push", tmp, path, timeout=60)
+        finally:
+            os.unlink(tmp)
+        if code != 0:
+            raise ActionError(f"adb push failed: {out[-300:]}")

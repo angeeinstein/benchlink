@@ -56,7 +56,8 @@ Behaviour found while driving the scope through benchlink, including its generat
   period); `SYNChronize` and `:PHASe` do not fix it, re-loading both files and `SYNChronize` does.
   `AMPLitude`/`OFFSet` set before loading (and `OFFSet` changed after) are fine. The files have to
   be in `/data/UserData` on the scope (`C:/` for `:SOURce<n>:LOAD:ARBitrary`); SCPI cannot upload
-  them.
+  them. The driver's `upload_arb` (opt-in, `arb_upload = true`) writes such a file: the PC agent
+  with `adb push`, the Android app directly (to check on the instrument whether Android allows it).
 - XY: `:TIMebase:XY:ENABle ON` opens the XY window next to the YT view; `:TIMebase:XY:X` and `:Y`
   select the channels. Lissajous figures and ARB drawings worked.
 - Edge trigger at 0 V on a slow, slightly noisy sine fires on the wrong slope about 25 % of the
