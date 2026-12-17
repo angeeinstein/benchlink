@@ -25,11 +25,21 @@ cfg = open(agent.cfg).read().replace('id = "psu-sim"', 'id = "psu-browser"')
 with open(agent.cfg, "w") as f:
     f.write(cfg)
 agent.start()
+# A simulated scope whose remote screen is switched on (the agent runs the stand-in web control).
+e2e.delete_device(b, csrf, "scope-screen")
+skey = e2e.add_device(b, csrf, "scope-screen")
+scope = e2e.AgentProc(skey, 0, device_id="scope-screen")
+cfg = open(scope.cfg).read().replace("port = 0\n", "port = 0\nsimulate = true\nremote_screen = true\n")
+with open(scope.cfg, "w") as f:
+    f.write(cfg)
+scope.start()
 try:
-    env = dict(os.environ, BENCHLINK_PSU_DEVICE="psu-browser", BENCHLINK_DOWNLOAD_PATH=DOWNLOAD)
+    env = dict(os.environ, BENCHLINK_PSU_DEVICE="psu-browser", BENCHLINK_SCREEN_DEVICE="scope-screen", BENCHLINK_DOWNLOAD_PATH=DOWNLOAD)
     rc = subprocess.run(["node", os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser_check.js")], env=env).returncode
 finally:
     agent.stop()
+    scope.stop()
+    e2e.delete_device(b, csrf, "scope-screen")
     # devices the JS check created; normally it deletes its own, but not when it fails half-way
     for d in json.loads(b.request("GET", e2e.HUB + "/dashboard/api/devices")[2]):
         if d["id"].startswith("browser-"):

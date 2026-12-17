@@ -25,6 +25,9 @@ import {
   PONG_FRAME,
   PROTOCOL_VERSION,
   ProtocolError,
+  SCREEN_MAX_SESSION_MS,
+  parseScreenFrame,
+  screenInput,
   QUEUE_WAIT_MS,
   isQuery,
   normalizeContent,
@@ -66,6 +69,8 @@ interface Attachment {
   connectedAt: number;
   lastRx: number;
   agentVersion?: string;
+  /** Set on a dashboard viewer's socket (remote screen, PROTOCOL.md section 3.11), not a device's. */
+  viewer?: { login: string; sid: number; openedAt: number; blocked?: boolean };
 }
 
 interface Pending {
@@ -168,6 +173,8 @@ export class DeviceHub extends DurableObject<Env> {
       return new Response("expected a WebSocket upgrade", { status: 426 });
     }
     const deviceId = request.headers.get("X-Benchlink-Device") ?? "";
+    const viewerLogin = request.headers.get("X-Benchlink-Viewer");
+    if (viewerLogin) return this.openViewer(deviceId, viewerLogin);
     const keyId = request.headers.get("X-Benchlink-Key-Id") || null;
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
@@ -182,8 +189,23 @@ export class DeviceHub extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = ws.deserializeAttachment() as Attachment;
+    if (att.viewer) {
+      await this.handleViewerMessage(ws, att, message);
+      return;
+    }
     if (typeof message !== "string") {
-      this.closeWith(ws, CLOSE.PROTOCOL, "binary frames are not used", "bad_message");
+      // binary frames carry remote-screen data, only from a welcomed device that offers it
+      if (!att.welcomed || !(await this.remoteScreen())) {
+        this.closeWith(ws, CLOSE.PROTOCOL, "binary frames are only used for the remote screen", "bad_message");
+        return;
+      }
+      if (message.byteLength > MAX_FRAME_BYTES) {
+        this.closeWith(ws, CLOSE.TOO_LARGE, `frame larger than ${MAX_FRAME_BYTES} bytes`, "too_large");
+        return;
+      }
+      att.lastRx = Date.now();
+      ws.serializeAttachment(att);
+      this.forwardScreenData(ws, message);
       return;
     }
     if (message.length > MAX_FRAME_BYTES) {
@@ -231,6 +253,10 @@ export class DeviceHub extends DurableObject<Env> {
           break;
         case "pong":
           break;
+        case "screen_info":
+        case "screen_closed":
+          this.handleScreenMessage(ws, msg);
+          break;
         case "error":
           console.log(`device ${att.deviceId} reported error: ${String(msg.code)}: ${String(msg.message)}`);
           break;
@@ -247,6 +273,15 @@ export class DeviceHub extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    if ((ws.deserializeAttachment() as Attachment | null)?.viewer) {
+      await this.viewerGone(ws, "closed by the viewer");
+      try {
+        ws.close(1000, "bye");
+      } catch {
+        /* already closed */
+      }
+      return;
+    }
     await this.onGone(ws, `device disconnected (${code}${reason ? " " + reason : ""})`);
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, "bye");
@@ -256,6 +291,10 @@ export class DeviceHub extends DurableObject<Env> {
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
+    if ((ws.deserializeAttachment() as Attachment | null)?.viewer) {
+      await this.viewerGone(ws, "viewer connection error");
+      return;
+    }
     await this.onGone(ws, "device connection error");
   }
 
@@ -266,6 +305,14 @@ export class DeviceHub extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment | null;
       if (!att) continue;
+      if (att.viewer) {
+        if (now - att.viewer.openedAt > SCREEN_MAX_SESSION_MS) {
+          this.sendJson(ws, { type: "closed", reason: `sessions end after ${SCREEN_MAX_SESSION_MS / 60_000} min: open it again to continue` });
+          await this.viewerGone(ws, "time limit");
+          this.closeWith(ws, 1000, "time limit");
+        } else live++;
+        continue;
+      }
       if (!att.welcomed) {
         if (now - att.connectedAt > HELLO_TIMEOUT_MS) {
           this.closeWith(ws, CLOSE.TIMEOUT, "no hello received in time", "bad_message");
@@ -314,7 +361,7 @@ export class DeviceHub extends DurableObject<Env> {
     }
 
     // A new connection replaces the old one.
-    for (const other of this.ctx.getWebSockets()) {
+    for (const other of this.deviceSockets()) {
       if (other === ws) continue;
       this.failPendingFor(other, "device connection was replaced by a new one");
       this.closeWith(other, CLOSE.REPLACED, "replaced by a newer connection");
@@ -338,7 +385,7 @@ export class DeviceHub extends DurableObject<Env> {
       max_frame_bytes: MAX_FRAME_BYTES,
       chunk_bytes: CHUNK_BYTES,
       // Optional features this hub understands (PROTOCOL.md section 3.2).
-      features: ["telemetry", "event_levels"],
+      features: ["telemetry", "event_levels", "remote_screen"],
       telemetry_interval_s: this.telemetryIntervalS(),
     });
     await this.scheduleAlarm(Date.now() + ALARM_INTERVAL_MS);
@@ -423,7 +470,7 @@ export class DeviceHub extends DurableObject<Env> {
     const stored = await this.ctx.storage.get(["manifest", "agent_version", "connected_since", "last_seen"]);
     // Newest of: the stored value (set on disconnect) and any welcomed socket, even a stale one.
     let last = Date.parse((stored.get("last_seen") as string | undefined) ?? "") || 0;
-    for (const s of this.ctx.getWebSockets()) {
+    for (const s of this.deviceSockets()) {
       const att = s.deserializeAttachment() as Attachment | null;
       if (att?.welcomed) last = Math.max(last, this.lastTraffic(s, att));
     }
@@ -844,6 +891,11 @@ export class DeviceHub extends DurableObject<Env> {
 
   private async onGone(ws: WebSocket, reason: string): Promise<void> {
     this.failPendingFor(ws, reason);
+    for (const v of this.viewerSockets()) {
+      this.sendJson(v, { type: "closed", reason: "the device disconnected" });
+      await this.viewerGone(v, "device disconnected");
+      this.closeWith(v, 1000, "device disconnected");
+    }
     this.flushTelemetry(Date.now(), true);
     const att = ws.deserializeAttachment() as Attachment | null;
     if (att?.welcomed) {
@@ -859,9 +911,171 @@ export class DeviceHub extends DurableObject<Env> {
     }
   }
 
+  // -- remote screen (PROTOCOL.md section 3.11): one dashboard viewer at a time -------------------
+
+  private deviceSockets(): WebSocket[] {
+    return this.ctx.getWebSockets().filter((ws) => !(ws.deserializeAttachment() as Attachment | null)?.viewer);
+  }
+
+  private viewerSockets(): WebSocket[] {
+    return this.ctx.getWebSockets().filter((ws) => !!(ws.deserializeAttachment() as Attachment | null)?.viewer?.sid);
+  }
+
+  /** What the device declared for its remote screen (none: it offers none). */
+  private async remoteScreen() {
+    return (await this.ctx.storage.get<Manifest>("manifest"))?.remote_screen ?? null;
+  }
+
+  // screen data counted per stream, for the audit entry when the session ends
+  private screenStats = new Map<number, { frames: number; bytes: number }>();
+  // streams the device still sends although no viewer has them: told to stop once
+  private strayStreams = new Set<number>();
+
+  private async openViewer(deviceId: string, login: string): Promise<Response> {
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.ctx.acceptWebSocket(server, ["viewer"]);
+    const now = Date.now();
+    const att: Attachment = { deviceId, keyId: null, welcomed: false, connectedAt: now, lastRx: now, viewer: { login, sid: 0, openedAt: now } };
+    server.serializeAttachment(att);
+    const screen = await this.remoteScreen();
+    const dev = this.activeSocket();
+    if (!screen || !dev) {
+      this.sendJson(server, { type: "closed", reason: !screen ? "this device offers no remote screen (it is switched on in the agent's configuration)" : "the device is offline" });
+      this.closeWith(server, 1000, "unavailable");
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    // one viewer at a time (the instrument serves one): the newest takes over
+    for (const v of this.viewerSockets()) {
+      this.sendJson(v, { type: "closed", reason: "the remote screen was opened somewhere else" });
+      await this.viewerGone(v, "opened somewhere else");
+      this.closeWith(v, 1000, "replaced");
+    }
+    const sid = 1 + (crypto.getRandomValues(new Uint16Array(1))[0] % 65535);
+    att.viewer!.sid = sid;
+    server.serializeAttachment(att);
+    this.screenStats.set(sid, { frames: 0, bytes: 0 });
+    this.strayStreams.delete(sid);
+    this.sendJson(dev, { type: "screen_open", sid });
+    const readOnly = !!(await db.getDevice(this.env.DB, deviceId))?.read_only;
+    this.sendJson(server, { type: "ready", codec: screen.codec, width: screen.width, height: screen.height, read_only: readOnly, max_session_s: SCREEN_MAX_SESSION_MS / 1000 });
+    await this.auditScreen(login, deviceId, { event: "open" }, true, null, 0);
+    await this.scheduleAlarm(now + ALARM_INTERVAL_MS);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async handleViewerMessage(ws: WebSocket, att: Attachment, message: string | ArrayBuffer): Promise<void> {
+    if (typeof message !== "string" || message.length > 4096 || !att.viewer?.sid) return;
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(message);
+    } catch {
+      return;
+    }
+    if (msg.type === "close") {
+      await this.viewerGone(ws, "closed by the viewer");
+      this.closeWith(ws, 1000, "bye");
+      return;
+    }
+    if (msg.type !== "input") return;
+    const screen = await this.remoteScreen();
+    const input = screen ? screenInput(msg, screen) : null;
+    if (!input) {
+      this.sendJson(ws, { type: "error", message: "not a tap on the screen" });
+      return;
+    }
+    // a read-only device can be watched, not operated: taps are refused (checked when a touch starts)
+    if (input.event === "down") {
+      const readOnly = !!(await db.getDevice(this.env.DB, att.deviceId))?.read_only;
+      if (readOnly !== !!att.viewer.blocked) {
+        att.viewer.blocked = readOnly;
+        ws.serializeAttachment(att);
+      }
+      if (readOnly) {
+        this.sendJson(ws, { type: "refused", reason: "the device is read-only: its screen can be watched, not operated" });
+        return;
+      }
+    } else if (att.viewer.blocked) return;
+    const dev = this.activeSocket();
+    if (dev) this.sendJson(dev, { type: "screen_input", sid: att.viewer.sid, event: input.event, x: input.x, y: input.y });
+  }
+
+  private viewerFor(sid: unknown): WebSocket | null {
+    if (typeof sid !== "number") return null;
+    return this.viewerSockets().find((v) => (v.deserializeAttachment() as Attachment).viewer?.sid === sid) ?? null;
+  }
+
+  private forwardScreenData(dev: WebSocket, buf: ArrayBuffer): void {
+    const frame = parseScreenFrame(buf);
+    if (!frame) {
+      this.sendJson(dev, { type: "error", code: "bad_message", message: "unknown binary frame (remote screen data starts with 0x01)" });
+      return;
+    }
+    const viewer = this.viewerFor(frame.sid);
+    if (!viewer) {
+      // late frames after a close, or a stream nobody watches: ask the device once to stop it
+      if (!this.strayStreams.has(frame.sid)) {
+        this.strayStreams.add(frame.sid);
+        this.sendJson(dev, { type: "screen_close", sid: frame.sid });
+      }
+      return;
+    }
+    const st = this.screenStats.get(frame.sid);
+    if (st) {
+      st.frames++;
+      st.bytes += frame.payload.byteLength;
+    }
+    try {
+      viewer.send(frame.payload);
+    } catch {
+      /* viewer gone */
+    }
+  }
+
+  private handleScreenMessage(dev: WebSocket, msg: Record<string, unknown>): void {
+    const viewer = this.viewerFor(msg.sid);
+    if (!viewer) return;
+    if (msg.type === "screen_info") {
+      const w = msg.width, h = msg.height;
+      this.sendJson(viewer, { type: "info", width: typeof w === "number" ? w : undefined, height: typeof h === "number" ? h : undefined });
+      return;
+    }
+    const reason = typeof msg.reason === "string" ? msg.reason.slice(0, 200) : "the device closed the remote screen";
+    this.sendJson(viewer, { type: "closed", reason });
+    void this.viewerGone(viewer, "closed by the device: " + reason, false).then(() => this.closeWith(viewer, 1000, "closed by the device"));
+  }
+
+  /** Ends a viewer's session once: the device stops its stream, the audit log gets the summary. */
+  private async viewerGone(ws: WebSocket, why: string, tellDevice = true): Promise<void> {
+    const att = ws.deserializeAttachment() as Attachment | null;
+    const v = att?.viewer;
+    if (!att || !v?.sid) return;
+    const sid = v.sid;
+    v.sid = 0;
+    try {
+      ws.serializeAttachment(att);
+    } catch {
+      /* closed */
+    }
+    const dev = this.activeSocket();
+    if (dev && tellDevice) this.sendJson(dev, { type: "screen_close", sid });
+    const st = this.screenStats.get(sid);
+    this.screenStats.delete(sid);
+    const seconds = Math.round((Date.now() - v.openedAt) / 1000);
+    await this.auditScreen(v.login, att.deviceId, { event: "close", why, seconds, frames: st?.frames ?? null, bytes: st?.bytes ?? null }, true, null, Date.now() - v.openedAt);
+  }
+
+  private async auditScreen(login: string, deviceId: string, args: Record<string, unknown>, ok: boolean, error: string | null, ms: number): Promise<void> {
+    try {
+      await db.writeAudit(this.env.DB, { caller: `dashboard:${login}`, tool: "dashboard", device_id: deviceId, action: "remote_screen", args: JSON.stringify(args), ok, error, duration_ms: ms });
+    } catch (e) {
+      console.error("audit write failed", e);
+    }
+  }
+
   private activeSocket(): WebSocket | null {
     const now = Date.now();
-    for (const ws of this.ctx.getWebSockets()) {
+    for (const ws of this.deviceSockets()) {
       const att = ws.deserializeAttachment() as Attachment | null;
       if (!att?.welcomed || ws.readyState !== WebSocket.OPEN) continue;
       if (now - this.lastTraffic(ws, att) > OFFLINE_AFTER_S * 1000) continue;

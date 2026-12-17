@@ -80,7 +80,10 @@ export function DevicePage({ id }: { id: string }) {
             {m?.description && <p class="mut desc">{m.description}</p>}
             {alert && <div class={"alert" + (alert.level === "alarm" ? " alarm" : "")}>{alert.level}: {alert.name} · {ago(alert.ts)}</div>}
           </div>
-          <button class="stop big" onClick={stop}>STOP</button>
+          <div class="headbtns">
+            <button class="stop big" onClick={stop}>STOP</button>
+            {m?.remote_screen && online && <a class="btn" href={"/app/devices/" + encodeURIComponent(id) + "/screen"} data-remote-screen>Remote screen</a>}
+          </div>
         </div>
       </section>
 

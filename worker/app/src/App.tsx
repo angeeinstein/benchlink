@@ -8,6 +8,7 @@ import { BenchPage } from "./pages/Bench";
 import { BenchesPage } from "./pages/Benches";
 import { DevicePage } from "./pages/Device";
 import { DevicesPage } from "./pages/Devices";
+import { RemoteScreenPage } from "./pages/RemoteScreen";
 
 const icons = {
   devices: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></svg>,
@@ -58,6 +59,7 @@ export function App() {
   else if (tab?.path === "/benches") page = <BenchesPage />;
   else if (tab?.path === "/activity") page = <ActivityPage query={query} />;
   // keyed by id: another device gets a fresh page (no state or late answers of the previous one)
+  else if (/^\/devices\/[^/]+\/screen$/.test(path)) { const id = decodeURIComponent(path.split("/")[2]); page = <RemoteScreenPage key={id} id={id} />; }
   else if (path.startsWith("/devices/")) { const id = decodeURIComponent(path.slice("/devices/".length)); page = <DevicePage key={id} id={id} />; }
   else if (tab) page = <DevicesPage />;
   else page = <div class="notice">Page not found. <a href="/app/devices">Devices</a></div>;

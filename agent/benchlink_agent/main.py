@@ -60,6 +60,14 @@ async def start_simulators(cfg: config.Config) -> list:
         d.raw = dict(d.raw, host="127.0.0.1", port=port)
         sims.append(sim)
         log.info("%s: simulated Rigol MHO934 on 127.0.0.1:%d", d.id, port)
+        if d.raw.get("remote_screen"):
+            from .sim.fake_webcontrol import FakeWebControl
+
+            web = FakeWebControl()
+            web_port = await web.start("127.0.0.1", 0)
+            d.raw = dict(d.raw, remote_screen_url=f"ws://127.0.0.1:{web_port}")
+            sims.append(web)
+            log.info("%s: simulated web control (remote screen) on 127.0.0.1:%d", d.id, web_port)
     return sims
 
 

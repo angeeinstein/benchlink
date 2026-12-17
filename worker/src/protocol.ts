@@ -97,6 +97,14 @@ export interface Manifest {
   actions: ActionSpec[];
   traits?: string[];
   telemetry?: TelemetryChannel[];
+  /** The device can stream its screen to the dashboard and take taps (PROTOCOL.md section 3.11). */
+  remote_screen?: RemoteScreen;
+}
+
+export interface RemoteScreen {
+  codec: "h264";
+  width: number;
+  height: number;
 }
 
 export interface JsonSchema {
@@ -222,7 +230,40 @@ export function validateManifest(raw: unknown): Manifest {
     }
     if (chans.length) manifest.telemetry = chans;
   }
+  const rs = m.remote_screen as Record<string, unknown> | undefined;
+  if (rs && typeof rs === "object" && rs.codec === "h264" && isScreenSize(rs.width) && isScreenSize(rs.height)) {
+    manifest.remote_screen = { codec: "h264", width: rs.width as number, height: rs.height as number };
+  }
   return manifest;
+}
+
+// -- remote screen (PROTOCOL.md section 3.11) ------------------------------------------------------
+
+const isScreenSize = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 16 && v <= 8192;
+/** First byte of a binary frame with screen data; then the stream id (uint16, big-endian), then H.264. */
+export const SCREEN_DATA = 0x01;
+export const SCREEN_HEADER_BYTES = 3;
+/** One viewing session lasts at most this long; the viewer can open a new one. */
+export const SCREEN_MAX_SESSION_MS = 30 * 60_000;
+
+/** A binary frame from the device: the stream id and the H.264 bytes, or null if it is not one. */
+export function parseScreenFrame(buf: ArrayBuffer): { sid: number; payload: Uint8Array } | null {
+  if (buf.byteLength <= SCREEN_HEADER_BYTES) return null;
+  const b = new Uint8Array(buf);
+  if (b[0] !== SCREEN_DATA) return null;
+  return { sid: (b[1] << 8) | b[2], payload: b.subarray(SCREEN_HEADER_BYTES) };
+}
+
+export type ScreenEvent = "down" | "move" | "up";
+/** A tap from the viewer, checked: a known event and a point on the screen. */
+export function screenInput(raw: unknown, screen: RemoteScreen): { event: ScreenEvent; x: number; y: number } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const m = raw as Record<string, unknown>;
+  if (m.event !== "down" && m.event !== "move" && m.event !== "up") return null;
+  const x = m.x, y = m.y;
+  if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  if (x < 0 || y < 0 || x > screen.width || y > screen.height) return null;
+  return { event: m.event, x: Math.round(x), y: Math.round(y) };
 }
 
 export const TRAIT_RE = /^[a-z][a-z0-9_]{0,40}\/[0-9]{1,3}$/;

@@ -52,6 +52,9 @@ STOP ALL is always in the top bar; on phones the pages are in a bottom navigatio
   (waveforms are plotted), an SCPI console, the **measurement history** (last 100 results of
   reading actions, from the dashboard and from Claude), and **Manage**: keys, read-only, who may
   run what, delete.
+- **Remote screen** (optional, per device): the instrument's own screen, live, operated by tapping
+  it, e.g. a Rigol MHO900's web control relayed by its agent (screen stream and taps only;
+  dashboard only, never Claude). See `docs/SETUP.md` section 10.
 - **Benches**: pages you arrange yourself from elements of several devices, like a lab bench (e.g.
   a camera picture in the middle, a power supply's switch, a voltage knob and an instrument's
   buttons next to it), with frames around elements that belong together and one emergency stop

@@ -1,0 +1,152 @@
+"""Remote screen (PROTOCOL.md section 3.11): relays an instrument's web-control screen and taps
+between the hub and the instrument, for one device link.
+
+Only two addresses are ever opened, both on the instrument: <base>/ws/display (the screen as H.264)
+and <base>/ws/control (taps). Nothing else of the instrument's web interface is reachable through
+benchlink. The device's owner switches it on in agent.toml (`remote_screen = true`); the hub offers
+it in the dashboard only, never to Claude.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import logging
+import time
+
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
+
+SCREEN_DATA = 0x01
+FLUSH_S = 0.1  # screen data is sent at most 10 times a second (fewer hub requests)
+RETRIES = 5  # display connections that may fail in a row before the stream is given up
+EVENT_TYPES = {"down": "onmousedown", "move": "onmousemove", "up": "onmouseup"}
+
+
+def _connect_kwargs() -> dict:
+    kwargs = dict(compression=None, max_size=4 * 1024 * 1024, open_timeout=10, close_timeout=2, ping_interval=20)
+    # the instrument is on the local network: never through a proxy (the option exists from websockets 15)
+    if "proxy" in inspect.signature(connect.__init__).parameters:
+        kwargs["proxy"] = None
+    return kwargs
+
+
+class ScreenRelay:
+    def __init__(self, base_url: str, send_text, send_bytes, max_frame_bytes: int, log: logging.Logger):
+        self.base = base_url.rstrip("/")
+        self._send_text = send_text
+        self._send_bytes = send_bytes
+        self.max_payload = max(4096, max_frame_bytes - 1024)
+        self.log = log
+        self.sid: int | None = None
+        self._task: asyncio.Task | None = None
+        self._tap_task: asyncio.Task | None = None
+        self._taps: asyncio.Queue = asyncio.Queue(maxsize=200)
+        self._control = None
+        self._kwargs = _connect_kwargs()
+
+    # -- from the hub ----------------------------------------------------------------------------
+    async def open(self, sid: int) -> None:
+        await self.close(None)
+        self.sid = sid
+        self._task = asyncio.ensure_future(self._run(sid))
+        self._tap_task = asyncio.ensure_future(self._send_taps())
+        self.log.info("remote screen %d opened", sid)
+
+    async def close(self, sid: int | None) -> None:
+        if sid is not None and sid != self.sid:
+            return
+        for task in (self._task, self._tap_task):
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self._task = self._tap_task = None
+        while not self._taps.empty():
+            self._taps.get_nowait()
+        if self._control is not None:
+            await self._control.close()
+            self._control = None
+        if self.sid is not None:
+            self.log.info("remote screen %d closed", self.sid)
+        self.sid = None
+
+    def input(self, sid: int, event: str, x: float, y: float) -> None:
+        """Queues a tap; taps reach the instrument one after the other, in order."""
+        if sid != self.sid or event not in EVENT_TYPES:
+            return
+        try:
+            self._taps.put_nowait(json.dumps({"type": EVENT_TYPES[event], "downDelta": None, "clientX": x, "clientY": y}))
+        except asyncio.QueueFull:
+            self.log.warning("remote screen: too many taps waiting; one dropped")
+
+    async def _send_taps(self) -> None:
+        while True:
+            msg = await self._taps.get()
+            for attempt in (1, 2):
+                try:
+                    if self._control is None:
+                        self._control = await connect(self.base + "/ws/control", **self._kwargs)
+                    await self._control.send(msg)
+                    break
+                except (OSError, ConnectionClosed, asyncio.TimeoutError) as exc:
+                    self._control = None
+                    if attempt == 2:
+                        self.log.warning("remote screen: tap not delivered: %s", exc)
+
+    # -- the stream ------------------------------------------------------------------------------
+    async def _run(self, sid: int) -> None:
+        failures = 0
+        reason = "the instrument's screen stream ended"
+        while failures < RETRIES:
+            started = time.monotonic()
+            try:
+                await self._stream(sid)
+                reason = "the instrument closed its screen stream"
+            except asyncio.CancelledError:
+                raise
+            except (OSError, ConnectionClosed, asyncio.TimeoutError, ValueError) as exc:
+                reason = f"no connection to the instrument's screen: {exc}"
+                self.log.warning("remote screen: %s", reason)
+            # the instrument ends a stream now and then (its own page reconnects as well)
+            failures = 0 if time.monotonic() - started > 10 else failures + 1
+            await asyncio.sleep(0.5 * failures)
+        await self._send_text({"type": "screen_closed", "sid": sid, "reason": reason})
+        self.sid = None
+
+    async def _stream(self, sid: int) -> None:
+        header = bytes([SCREEN_DATA, sid >> 8, sid & 0xFF])
+        async with connect(self.base + "/ws/display", **self._kwargs) as disp:
+            await disp.send(json.dumps({"type": "SET_ENCODER", "size": None, "rate": None}))
+            buf = bytearray()
+            last = time.monotonic()
+
+            async def flush():
+                nonlocal last
+                if buf:
+                    await self._send_bytes(header + bytes(buf))
+                    buf.clear()
+                last = time.monotonic()
+
+            while True:
+                try:
+                    msg = await asyncio.wait_for(disp.recv(), max(0.01, FLUSH_S - (time.monotonic() - last)) if buf else 30)
+                except asyncio.TimeoutError:
+                    if not buf:
+                        raise
+                    await flush()
+                    continue
+                if isinstance(msg, str):
+                    info = json.loads(msg)
+                    if info.get("action") == "init":
+                        await flush()
+                        await self._send_text({"type": "screen_info", "sid": sid, "width": info.get("width"), "height": info.get("height")})
+                    continue
+                if len(buf) + len(msg) > self.max_payload:
+                    await flush()
+                if len(msg) > self.max_payload:
+                    self.log.warning("remote screen: %d-byte frame from the instrument is too large to relay; skipped", len(msg))
+                    continue
+                buf += msg
+                if time.monotonic() - last >= FLUSH_S:
+                    await flush()

@@ -43,6 +43,8 @@ class RigolMhoDriver(ScpiRawDriver):
     kind = "oscilloscope"
     description = "Rigol MHO900 series oscilloscope (12-bit, 4 channels)."
     supports_scpi = True
+    # its web control serves the screen as H.264 at /ws/display and takes taps at /ws/control
+    remote_screen_size = (1024, 600)
 
     def __init__(self, device_id: str, config: dict):
         super().__init__(device_id, config)

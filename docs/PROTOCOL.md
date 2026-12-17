@@ -4,8 +4,9 @@ This document is the contract between the benchlink hub (the Cloudflare Worker) 
 "device" is anything that connects to the hub: the Python `benchlink-agent` speaking for one
 instrument, an agent running on the instrument itself, or firmware on a microcontroller.
 
-The protocol is deliberately small: JSON text frames over one WebSocket, no binary frames, short
-messages, and nothing a small C implementation on an ESP32 cannot do.
+The protocol is deliberately small: JSON text frames over one WebSocket, short messages, and
+nothing a small C implementation on an ESP32 cannot do. Binary frames are used only by the optional
+remote screen (section 3.11).
 
 Keywords: **must**, **should** and **may** have their usual meaning.
 
@@ -135,6 +136,7 @@ before.
 | `actions[].confirm` | bool | the dashboard asks before running it |
 | `actions[].ui` | object | dashboard hints: `group` (section name), `widget` (`readout`: show the result inside the action), `unit`, `label`, `order` |
 | `input_schema.properties.<arg>.ui` | object | per-argument hints: `widget` (`slider` for numbers with `minimum` and `maximum`, `toggle` for booleans), `unit`, `step` |
+| `remote_screen` | object | the device can show its screen in the dashboard and take taps (section 3.11): `{"codec": "h264", "width": 1024, "height": 600}`. Only when the device's owner switched it on. |
 
 **Access levels** (`actions[].access`):
 
@@ -171,7 +173,7 @@ before.
   "offline_after_s": 60,
   "max_frame_bytes": 262144,
   "chunk_bytes": 49152,
-  "features": ["telemetry", "event_levels"],
+  "features": ["telemetry", "event_levels", "remote_screen"],
   "telemetry_interval_s": 5
 }
 ```
@@ -179,7 +181,8 @@ before.
 The device should use `ping_interval_s` and `chunk_bytes` from `welcome` instead of hard-coded
 values when present.
 
-`features` lists optional message types and fields the hub understands. A device sends
+`features` lists optional message types and fields the hub understands. A device uses the remote
+screen (section 3.11) only if `features` contains `"remote_screen"`. A device sends
 `telemetry` messages (section 3.10) only if `features` contains `"telemetry"`; older hubs send no
 `features` and would answer them with `unknown_type`. `telemetry_interval_s` is the shortest
 interval between telemetry messages the hub wants (default 5 s).
@@ -376,6 +379,41 @@ on Cloudflare), keeps full resolution for 24 hours (`TELEMETRY_RETENTION_H`), an
 series with the MCP tool `get_telemetry` (samples, or min/max/mean per bucket above `max_points`).
 Up to one interval of samples can be lost if the hub restarts.
 
+### 3.11 Remote screen (optional, only if `welcome.features` has `"remote_screen"`)
+
+A device whose manifest has `remote_screen` can show its own screen in the dashboard and take
+taps on it, e.g. an oscilloscope whose web control serves the screen as an H.264 stream. It is
+meant for a person at the dashboard: **MCP clients have no way to it.** The device's owner switches
+it on in the device's own configuration (the Python agent: `remote_screen = true`); the hub offers
+it to one dashboard viewer at a time, records every session in the audit log (action
+`remote_screen`, `open` and `close` with its length and data volume) and ends a session after
+30 minutes (the viewer can open a new one). On a read-only device the screen can be watched, but
+the hub passes no taps.
+
+```json
+{ "type": "screen_open",  "sid": 4711 }                                          // hub → device
+{ "type": "screen_info",  "sid": 4711, "width": 1024, "height": 600 }           // device → hub, optional
+{ "type": "screen_input", "sid": 4711, "event": "down", "x": 512, "y": 300 }    // hub → device
+{ "type": "screen_close", "sid": 4711 }                                          // hub → device
+{ "type": "screen_closed", "sid": 4711, "reason": "the instrument closed its stream" }  // device → hub
+```
+
+- `sid` (1–65535) names one viewing session. After `screen_open` the device sends the screen as
+  **binary frames**: byte 0 is `0x01`, bytes 1–2 the `sid` (big-endian), then H.264 in Annex B
+  format (start codes, whole NAL units; SPS and PPS before each key picture). A frame may hold
+  several pictures; the device should bundle them so it sends at most about 10 frames per second,
+  and each frame is at most `max_frame_bytes`.
+- `screen_input` events are `down`, `move` and `up`, with `x`/`y` in screen pixels (0 to
+  `width`/`height`); the hub has checked them. They arrive in order and must be applied in order.
+- `screen_close` ends the stream; frames for a `sid` that is not open are dropped by the hub,
+  which then sends `screen_close` for it once. `screen_closed` tells the hub (and the viewer) that
+  the device could not start or had to end the stream.
+- A device that offers no remote screen and receives `screen_open` answers `screen_closed`.
+- A binary frame from a device whose manifest has no `remote_screen`, or one that does not start
+  with `0x01`, is a protocol violation: the connection is closed with `4400`.
+- The device relays only the screen and the taps of its own web control (the Python agent: only
+  `ws://<host>/ws/display` and `/ws/control`), never anything else of its web interface.
+
 ---
 
 ## 4. The reserved action `scpi`
@@ -417,7 +455,7 @@ refused.
 | Code | Sent by | Meaning | Device should |
 |---|---|---|---|
 | `1000` | either | normal close (e.g. agent shutdown) | – |
-| `4400` | hub | protocol violation (binary frame, bad hello, version) | fix and reconnect with backoff |
+| `4400` | hub | protocol violation (binary frame without a remote screen, bad hello, version) | fix and reconnect with backoff |
 | `4401` | hub | unauthorized | **not** retry quickly; use the maximum backoff (60 s) |
 | `4403` | hub | key revoked | stop, or retry with maximum backoff |
 | `4408` | hub | no hello in time / no traffic for `offline_after_s` | reconnect |

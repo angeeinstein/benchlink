@@ -111,6 +111,9 @@ class Driver:
     telemetry_channels: list[dict] = []
     #: Seconds between telemetry samples (option telemetry_period_s overrides it).
     telemetry_period_s: float = 1.0
+    #: (width, height) of the screen a driver can relay from the instrument's web control
+    #: (remote_screen.py); None: it cannot. Used only if the device sets remote_screen = true.
+    remote_screen_size: tuple[int, int] | None = None
     MAX_PENDING_EVENTS = 100
 
     def __init__(self, device_id: str, config: dict):
@@ -124,6 +127,17 @@ class Driver:
             self.telemetry_period_s = max(0.1, float(self.options["telemetry_period_s"]))
         self._events: list[dict] = []
         self._event_signal: asyncio.Event | None = None
+        #: ws:// address of the instrument's web control, if the owner switched the remote screen on
+        self.remote_screen_url: str | None = None
+        if config.get("remote_screen"):
+            if self.remote_screen_size is None:
+                self.log.warning("remote_screen = true is ignored: driver %s has no remote screen", type(self).__name__)
+            else:
+                host = config.get("host", "")
+                url = str(config.get("remote_screen_url") or f"ws://{host}")
+                if not url.startswith(("ws://", "wss://")) or not url.split("://", 1)[1]:
+                    raise ValueError(f"remote_screen_url must be ws://host[:port], not {url!r}")
+                self.remote_screen_url = url
 
     # -- events and telemetry -------------------------------------------------------------
     def emit_event(self, name: str, data: Any = None, level: str = "info") -> None:
@@ -187,6 +201,9 @@ class Driver:
             manifest["traits"] = list(self.traits)
         if self.telemetry_channels:
             manifest["telemetry"] = [dict(c) for c in self.telemetry_channels]
+        if self.remote_screen_url and self.remote_screen_size:
+            w, h = self.remote_screen_size
+            manifest["remote_screen"] = {"codec": "h264", "width": w, "height": h}
         return manifest
 
     async def handle(self, action_name: str, args: Any) -> list[dict]:

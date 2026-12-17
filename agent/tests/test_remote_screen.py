@@ -1,0 +1,104 @@
+"""Remote screen: the relay between the hub and the instrument's web control (simulated)."""
+
+import asyncio
+import json
+import logging
+import unittest
+
+from benchlink_agent.drivers import create_driver
+from benchlink_agent.remote_screen import SCREEN_DATA, ScreenRelay
+from benchlink_agent.sim.fake_webcontrol import FakeWebControl, access_units
+
+
+async def until(cond, timeout=5.0):
+    end = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < end:
+        if cond():
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+class RemoteScreenTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.web = FakeWebControl()
+        port = await self.web.start()
+        self.texts, self.frames = [], []
+
+        async def send_text(m):
+            self.texts.append(m)
+
+        async def send_bytes(b):
+            self.frames.append(b)
+
+        self.relay = ScreenRelay(f"ws://127.0.0.1:{port}", send_text, send_bytes, 256 * 1024, logging.getLogger("test"))
+
+    async def asyncTearDown(self):
+        await self.relay.close(None)
+        await self.web.stop()
+
+    async def test_stream_taps_and_close(self):
+        await self.relay.open(0x1234)
+        self.assertTrue(await until(lambda: len(self.frames) >= 3))
+        self.assertEqual(self.web.encoder_messages[0]["type"], "SET_ENCODER")
+        self.assertIn({"type": "screen_info", "sid": 0x1234, "width": 1024, "height": 600}, self.texts)
+        first = self.frames[0]
+        self.assertEqual(first[:3], bytes([SCREEN_DATA, 0x12, 0x34]))
+        self.assertEqual(first[3:7], b"\x00\x00\x00\x01")  # Annex B, whole access units
+        self.assertTrue(all(len(f) <= 256 * 1024 for f in self.frames))
+        # taps arrive in order, as the web control expects them
+        for ev in ("down", "move", "up"):
+            self.relay.input(0x1234, ev, 100, 200)
+        self.relay.input(0x9999, "down", 1, 1)  # another stream: ignored
+        self.assertTrue(await until(lambda: len(self.web.taps) == 3))
+        self.assertEqual([t["type"] for t in self.web.taps], ["onmousedown", "onmousemove", "onmouseup"])
+        self.assertEqual((self.web.taps[0]["clientX"], self.web.taps[0]["clientY"]), (100, 200))
+        self.assertEqual(self.web.colour, "blue")
+        # closing stops the stream
+        await self.relay.close(0x1234)
+        n = len(self.frames)
+        await asyncio.sleep(0.4)
+        self.assertEqual(len(self.frames), n)
+        self.assertIsNone(self.relay.sid)
+
+    async def test_unreachable_instrument_ends_the_stream(self):
+        async def send_text(m):
+            self.texts.append(m)
+
+        relay = ScreenRelay("ws://127.0.0.1:9", send_text, None, 256 * 1024, logging.getLogger("test"))
+        import benchlink_agent.remote_screen as rs
+
+        old = rs.RETRIES
+        rs.RETRIES = 2
+        try:
+            await relay.open(7)
+            self.assertTrue(await until(lambda: any(t.get("type") == "screen_closed" for t in self.texts), 10))
+        finally:
+            rs.RETRIES = old
+            await relay.close(None)
+        closed = next(t for t in self.texts if t.get("type") == "screen_closed")
+        self.assertEqual(closed["sid"], 7)
+        self.assertIn("no connection", closed["reason"])
+
+    def test_access_units_group_parameter_sets_with_the_picture(self):
+        units = self.web.clips["red"]
+        self.assertEqual(len(units), 10)
+        self.assertEqual([u[4] & 0x1F for u in units[:2]], [7, 1])  # SPS first; then a P picture
+        self.assertEqual(access_units(b"".join(units)), units)
+
+
+class DriverOptInTest(unittest.TestCase):
+    def test_only_switched_on_devices_announce_the_remote_screen(self):
+        off = create_driver("rigol_mho", "s", {"host": "10.0.0.5"})
+        self.assertNotIn("remote_screen", off.manifest())
+        on = create_driver("rigol_mho", "s", {"host": "10.0.0.5", "remote_screen": True})
+        self.assertEqual(on.manifest()["remote_screen"], {"codec": "h264", "width": 1024, "height": 600})
+        self.assertEqual(on.remote_screen_url, "ws://10.0.0.5")
+        psu = create_driver("sim_psu", "p", {"remote_screen": True})
+        self.assertNotIn("remote_screen", psu.manifest())  # this driver has none
+        with self.assertRaises(ValueError):
+            create_driver("rigol_mho", "s", {"host": "h", "remote_screen": True, "remote_screen_url": "http://h"})
+
+
+if __name__ == "__main__":
+    unittest.main()
