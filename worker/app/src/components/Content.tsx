@@ -1,4 +1,5 @@
 // What an action returned: text, images, JSON; waveforms and other series are also plotted.
+import { useEffect, useState } from "preact/hooks";
 import type { CallResult, ContentItem } from "../api";
 
 type Series = { t_s: number[]; v: (number | null)[]; v_lo?: (number | null)[] };
@@ -45,9 +46,32 @@ export function SeriesPlot({ s }: { s: Series }) {
   );
 }
 
-/** An image that opens full screen when tapped. */
+/** An image that opens full screen when tapped; where the browser cannot (e.g. iPhone Safari) it
+ *  opens in a page-filling viewer instead, where it can be pinch-zoomed. */
 export function Zoomable({ src, alt }: { src: string; alt: string }) {
-  return <img class="zoom" src={src} alt={alt} onClick={(e) => { const el = e.currentTarget as HTMLImageElement; el.requestFullscreen?.().catch(() => window.open(src, "_blank")); }} />;
+  const [overlay, setOverlay] = useState(false);
+  useEffect(() => {
+    if (!overlay) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setOverlay(false); };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [overlay]);
+  function open(e: MouseEvent) {
+    const el = e.currentTarget as HTMLImageElement;
+    if (typeof el.requestFullscreen === "function") el.requestFullscreen().catch(() => setOverlay(true));
+    else setOverlay(true);
+  }
+  return (
+    <>
+      <img class="zoom" src={src} alt={alt} onClick={open} />
+      {overlay && (
+        <div class="viewer" role="dialog" aria-label={alt} onClick={() => setOverlay(false)}>
+          <img src={src} alt={alt} />
+          <button type="button" class="close" aria-label="Close" onClick={() => setOverlay(false)}>✕</button>
+        </div>
+      )}
+    </>
+  );
 }
 
 export function ContentItems({ items }: { items: ContentItem[] }) {

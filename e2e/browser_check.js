@@ -323,7 +323,8 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await ap.waitForURL(`${HUB}/app/devices/${psu}`);
     const pp = ap.locator('.devpage [data-panel="power_output"]');
     check("browser: the app's device page shows the power panel and live values", await until(async () => (await pp.count()) === 1 && (await ap.locator('#tele [data-ch="out1.v"]').count()) === 1));
-    await until(async () => await pp.locator(".sw").isEnabled());
+    // wait until the switch shows the stop above (the page may first show older values)
+    await until(async () => (await pp.locator(".sw").isEnabled()) && (await pp.locator(".sw").getAttribute("aria-checked")) === "false", 15000);
     await pp.locator(".sw").tap();
     check("browser: the app's power panel switches the output on", await until(async () => (await status()).enabled === true));
     const vIn = pp.locator(".sp").first().locator(".sp-num");
