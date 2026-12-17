@@ -123,10 +123,20 @@ describe("device page for a power supply: panels", () => {
 
 describe("panel library", () => {
   // the library only touches the DOM when a panel is rendered
-  const BLP = new Function(`${PANELS_JS}; return BLP;`)() as { decimals(step: number): number; panelsFor(dev: unknown): { type: string }[] };
+  const BLP = new Function(`${PANELS_JS}; return BLP;`)() as { decimals(step: number): number; snap(x: number, lo: number, hi: number, step: number): number; panelsFor(dev: unknown): { type: string }[] };
 
   it("keeps every decimal place of a declared step", () => {
     expect([0.25, 0.05, 0.01, 0.001, 0.1, 1, 1.5, 2, 1e-7, 2.5e-3].map((s) => BLP.decimals(s))).toEqual([2, 2, 2, 3, 1, 0, 1, 0, 7, 4]);
+  });
+
+  it("snaps to the step without leaving the limits", () => {
+    expect(BLP.snap(80, 0, 5.006, 0.01)).toBe(5); // a limit off the grid: the last step inside it
+    expect(BLP.snap(5.006, 0, 5.006, 0.01)).toBe(5);
+    expect(BLP.snap(12.345, 0, 25, 0.01)).toBe(12.35);
+    expect(BLP.snap(0.3, 0, 25, 0.25)).toBe(0.25);
+    expect(BLP.snap(25, 0, 25, 0.01)).toBe(25); // a limit on the grid is reachable
+    expect(BLP.snap(-3, 0.013, 1, 0.01)).toBe(0.02); // a minimum off the grid: the first step inside it
+    expect(BLP.snap(0.7, 0, 1, 0.1)).toBe(0.7);
   });
 
   it("offers the power panel only to devices with power_output/1, get_status and set_output", () => {

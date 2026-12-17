@@ -85,6 +85,15 @@ const BLP = (() => {
     return Math.min(12, Math.max(0, frac - (exp ? Number(exp) : 0)));
   };
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  // nearest multiple of step within [lo, hi]; a limit off the step grid (5.006 with step 0.01)
+  // gives the last step inside it (5.00), never one above it
+  const snap = (x, lo, hi, step) => {
+    const dec = decimals(step), eps = 1e-9;
+    let n = Math.round(clamp(x, lo, hi) / step);
+    if (n * step > hi + eps * step) n = Math.floor(hi / step + eps);
+    if (n * step < lo - eps * step) n = Math.ceil(lo / step - eps);
+    return Number((n * step).toFixed(dec));
+  };
   const fmt = (v, dec) => (v == null || !isFinite(v) ? "–" : Number(v).toFixed(dec));
 
   // Never throws: errors come back as a failed result.
@@ -203,7 +212,7 @@ const BLP = (() => {
     const step = o.step || 1, dec = decimals(step), unit = o.unit || "";
     let applied = o.value ?? null, local = applied, top = o.limit != null ? Math.min(o.max, o.limit) : o.max;
     let dirty = false, busy = false, again = false, timer = null, disabled = false, why = "";
-    const round = (x) => Number((Math.round(clamp(x, o.min, top) / step) * step).toFixed(dec));
+    const round = (x) => snap(x, o.min, top, step);
     const num = el("input", { type: "number", class: "sp-num", step, min: o.min, max: top, inputmode: "decimal", "aria-label": o.label + (unit ? " (" + unit + ")" : "") });
     const range = el("input", { type: "range", class: "sp-range", min: o.min, max: top, step, "aria-label": o.label });
     const minus = el("button", { type: "button", class: "sp-step", title: "−" + step + " " + unit + " (Shift: ×10)" }, "−");
@@ -460,6 +469,6 @@ const BLP = (() => {
     },
   });
 
-  return { register, panelsFor, render, covers, call, run, live, widgets: { onOff, setpoint, knob, readout }, el, decimals };
+  return { register, panelsFor, render, covers, call, run, live, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap };
 })();
 `;
