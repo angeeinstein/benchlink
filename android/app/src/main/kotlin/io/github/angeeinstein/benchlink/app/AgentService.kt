@@ -1,0 +1,147 @@
+package io.github.angeeinstein.benchlink.app
+
+import io.github.angeeinstein.benchlink.R
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import io.github.angeeinstein.benchlink.core.Agent
+import io.github.angeeinstein.benchlink.core.ConfigException
+import io.github.angeeinstein.benchlink.core.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Foreground service holding the hub connections (one per configured device). Runs until stopped;
+ * restarts the agent after a failure, and Android restarts the service (START_STICKY).
+ */
+class AgentService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var agentJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var lastText = ""
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    // The wake lock is held for as long as the service runs, on purpose: an instrument on mains power
+    // that sleeps would drop off the hub. It is released in onDestroy.
+    @android.annotation.SuppressLint("WakelockTimeout")
+    override fun onCreate() {
+        super.onCreate()
+        goForeground("starting")
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "benchlink:link")
+            .apply { setReferenceCounted(false); acquire() }
+        scope.launch {
+            while (isActive) {
+                val text = AgentState.summary()
+                if (text != lastText) {
+                    lastText = text
+                    goForeground(text)
+                }
+                delay(2000)
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopAgent()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_RESTART -> {
+                stopAgent()
+                startAgent()
+            }
+            else -> if (agentJob?.isActive != true) startAgent()
+        }
+        return START_STICKY
+    }
+
+    private fun startAgent() {
+        val cfg = try {
+            Settings.load(this)
+        } catch (e: ConfigException) {
+            AgentState.problem = "no usable configuration: ${e.message}"
+            Log.e("benchlink", AgentState.problem!!)
+            stopSelf()
+            return
+        }
+        AgentState.problem = null
+        AgentState.running = true
+        agentJob = scope.launch {
+            while (isActive) {
+                try {
+                    Agent(cfg) { AgentState.links = it }.run()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // a driver or configuration problem: report it, try again later
+                    AgentState.problem = "agent stopped: ${e.message ?: e.javaClass.simpleName}"
+                    AgentState.links = emptyList()
+                    Log.e("benchlink", "${AgentState.problem}; restarting in 30 s")
+                    delay(30_000)
+                }
+            }
+        }
+    }
+
+    private fun stopAgent() {
+        agentJob?.cancel()
+        agentJob = null
+        AgentState.links = emptyList()
+        AgentState.running = false
+    }
+
+    override fun onDestroy() {
+        stopAgent()
+        scope.cancel()
+        wakeLock?.release()
+        super.onDestroy()
+    }
+
+    private fun goForeground(text: String) {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, BenchlinkApp.CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
+        val n = b.setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(text.lineSequence().first())
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(NOTIFICATION, n)
+    }
+
+    companion object {
+        private const val NOTIFICATION = 1
+        const val ACTION_STOP = "io.github.angeeinstein.benchlink.STOP"
+        const val ACTION_RESTART = "io.github.angeeinstein.benchlink.RESTART"
+
+        /** Starts (or restarts) the service; false if Android refused (background start limits). */
+        fun send(ctx: Context, action: String? = null): Boolean = try {
+            val i = Intent(ctx, AgentService::class.java).setAction(action)
+            if (action == ACTION_STOP) ctx.startService(i)
+            else if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+            true
+        } catch (e: Exception) { // IllegalStateException / ForegroundServiceStartNotAllowedException
+            Log.w("benchlink", "cannot start the service now: ${e.message}")
+            false
+        }
+    }
+}

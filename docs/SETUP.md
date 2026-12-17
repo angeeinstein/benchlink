@@ -276,6 +276,10 @@ only; Claude cannot open it.
    interface, such as its network settings, is reachable through benchlink.
 2. Restart the agent. The device page shows **Remote screen** while the scope is online.
 
+With the benchlink app on the scope itself (`android/README.md`), add `remote_screen = true` to the
+device in its config and hand the config over again with the setup script; the app relays the
+same two addresses on the scope (`ws://127.0.0.1`).
+
 What to expect:
 
 - One viewer at a time: opening it on another device ends the first one. A session ends after

@@ -38,17 +38,20 @@ PC. This is the design (status at the end); `PROTOCOL.md` is the contract it imp
   scpi               TCP SCPI client: queries, IEEE 488.2 binary blocks, timeouts
   profiles           declarative actions from JSON, argument checks
   modules            built-in code for what a profile cannot express (e.g. Rigol waveforms)
-  config             agent.toml subset (the dashboard's device file)
+  screen relay       the remote screen (opt-in): the web control's screen stream and taps
+  config             agent.toml (the dashboard's device file), read with tomlj
 :app   (Android)
-  BenchlinkService   foreground service holding the links (one per device)
-  BootReceiver       starts the service after boot
-  Watchdog           periodic job (every 15 min) that restarts the service if it is not running
-  ConfigReceiver     receives settings from ADB (protected, see below)
+  AgentService       foreground service holding the links (one per device)
+  BootReceiver       starts the service after boot and after an app update
+  WatchdogJob        periodic job (every 15 min) that restarts the service if it is not running
+  ConfigReceiver     receives settings and start/stop/status from ADB (protected, see below)
+  MainActivity       status, log, start/stop (optional: nothing needs the touchscreen)
   StatusOverlay      optional small indicator while benchlink sends commands (off by default)
 ```
 
-- Kotlin, `minSdk 24`, no Google Play services. Libraries: OkHttp (WebSocket, TLS) and
-  kotlinx.serialization (JSON); nothing else in `:core`.
+- Kotlin, `minSdk 24` (the MHO900 runs Android 7.1, API 25), no Google Play services. Libraries:
+  OkHttp (WebSocket, TLS; its okio does Base64, which Android 7 lacks), kotlinx.serialization
+  (JSON), kotlinx.coroutines and tomlj (TOML: the same `agent.toml` as the Python agent).
 - `:core` has no Android dependencies, so the protocol, SCPI and profile code is tested on the JVM
   in CI, including against the simulated Rigol from the Python agent over real TCP.
 - One link per configured device, as in the Python agent. A device can also be a SCPI instrument
@@ -103,9 +106,17 @@ A script for Windows (PowerShell) and Linux/macOS (shell) does everything over A
    started).
 4. Check the state (the app's status, or the device card in the dashboard).
 
-The configuration is passed to a broadcast receiver that only the ADB shell may call (protected by
-a permission that the shell has and normal apps do not). To verify on the first instruments; the
-fallback is pushing the file into the app's own directory and sending a "reload".
+The configuration is passed to a broadcast receiver that only the ADB shell may call (it requires
+`android.permission.DUMP`, which the shell has and ordinary apps cannot get):
+
+```
+adb shell am broadcast -f 0x20 -n io.github.angeeinstein.benchlink/.app.ConfigReceiver --es config <base64 of agent.toml>
+adb shell am broadcast -f 0x20 -n io.github.angeeinstein.benchlink/.app.ConfigReceiver --es command status|start|stop|restart
+```
+
+The app checks a configuration before saving it (a broken one is refused, the old one stays) and
+answers in the broadcast result. The scripts are `android/scripts/benchlink-android-setup.sh` and
+`.ps1`; how to use them: `android/README.md`.
 
 Updates: the same script with the new APK (`adb install -r` keeps the settings). Removal:
 `adb uninstall`.
@@ -114,15 +125,17 @@ Updates: the same script with the new APK (`adb install -r` keeps the settings).
 
 Android only installs an update over an existing app if both are signed with the same key. CI
 builds and tests the APK on every pull request; release builds are signed with a key kept as a
-GitHub Actions secret, which the repository owner creates once. Releases are published like the
-single-file agent (a fixed `latest` download), next to the setup scripts.
+GitHub Actions secret, which the repository owner creates once (`android/README.md`, "Releases
+and signing"). Releases are published like the single-file agent: the `android-latest` release
+holds the newest APK and the setup scripts.
 
 ## Tests
 
 - **JVM (CI):** protocol, chunking, config parsing, profiles, the SCPI client and the Rigol module
   against the simulated scope; the test tool from `DEVICE_SDK.md` against the `:core` link.
-- **Emulator (CI, later):** install, configure over ADB, connect to a local Worker, survive a
-  restart of the emulator.
+- **Emulator (CI):** Android 7.1 like the MHO900; install and configure with the setup script,
+  connect to a local Worker, actions against the simulated scope on the host, stop and start over
+  ADB, a refused configuration, and coming back after a reboot (`e2e/android_check.py`).
 - **On the instrument** (with the owner, in this order):
   1. read-only checks: Android version, whether SCPI answers on `127.0.0.1:5555` from the device;
   2. install, configure, start; device online in the dashboard;
@@ -138,11 +151,18 @@ single-file agent (a fixed `latest` download), next to the setup scripts.
 - Whether the SCPI server accepts connections from `127.0.0.1` (it might only listen on the LAN
   interface).
 - Older Android versions with stricter or looser background rules than expected.
+- TLS: Android 7 may lack the newer root certificates that Cloudflare's certificates chain to. The
+  app trusts the system's roots plus the current Let's Encrypt (ISRG Root X1, X2) and Google Trust
+  Services (GTS Root R1, R3, R4) roots, which it bundles (public certificates).
 
 ## Status and order
 
-1. `:core` with protocol, config, SCPI client and profiles, tested on the JVM.
-2. `rigol_waveform` module and the MHO900 profile, compared with the Python driver.
-3. `:app` (service, boot, watchdog, config receiver), CI build, setup scripts.
-4. Signing key and releases (owner).
-5. Checks and install on the MHO934 (owner present).
+1. Done: `:core` with protocol, config, SCPI client, the link, the generic `scpi_raw` driver and
+   `rigol_mho` (code, not a profile yet: the MHO900 actions and the waveform module, compared with
+   the Python driver on the simulated scope: same results, same SCPI commands), tested on the JVM
+   and against the device test tool; `:app` (service, boot, watchdog, config receiver, status
+   screen); CI build, lint, emulator test; setup scripts; release job.
+   The remote screen relay (opt-in, as in the Python agent).
+2. Next: JSON profiles for other instruments.
+3. Signing key (owner): until it exists, CI builds and tests the app but publishes no release.
+4. Checks and install on the MHO934 (owner present).
