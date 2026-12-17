@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -84,6 +85,7 @@ class AgentService : Service() {
         AgentState.problem = null
         AgentState.running = true
         agentJob = scope.launch {
+            waitForNetwork()
             while (isActive) {
                 try {
                     Agent(cfg) { AgentState.links = it }.run()
@@ -97,6 +99,17 @@ class AgentService : Service() {
                     delay(30_000)
                 }
             }
+        }
+    }
+
+    /** After boot the network (WLAN) often comes up a few seconds later: wait for it (at most a minute). */
+    @Suppress("DEPRECATION") // activeNetworkInfo: the simple check that works from Android 7 on
+    private suspend fun waitForNetwork() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        for (i in 0 until 60) {
+            if (cm.activeNetworkInfo?.isConnected == true) return
+            if (i == 0) Log.i("benchlink", "waiting for the network")
+            delay(1000)
         }
     }
 

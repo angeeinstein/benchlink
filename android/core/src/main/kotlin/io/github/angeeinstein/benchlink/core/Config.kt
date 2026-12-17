@@ -29,17 +29,21 @@ data class Config(
     val devices: List<DeviceConfig>,
 ) {
     companion object {
-        fun load(file: File, env: (String) -> String? = System::getenv): Config {
+        /**
+         * [defaultHost]: for a device whose `host` is missing or empty (the Android app passes
+         * 127.0.0.1: it runs on the instrument itself, and the dashboard's PC config leaves it empty).
+         */
+        fun load(file: File, env: (String) -> String? = System::getenv, defaultHost: String? = null): Config {
             val text = try {
                 file.readText(Charsets.UTF_8)
             } catch (e: IOException) {
                 throw ConfigException("cannot read config file $file: ${e.message}")
             }
-            return parse(text, file.absoluteFile.parentFile ?: File("."), env)
+            return parse(text, file.absoluteFile.parentFile ?: File("."), env, defaultHost)
         }
 
-        fun parse(text: String, base: File = File("."), env: (String) -> String? = System::getenv): Config =
-            fromJson(tomlToJson(text), base, env)
+        fun parse(text: String, base: File = File("."), env: (String) -> String? = System::getenv, defaultHost: String? = null): Config =
+            fromJson(tomlToJson(text), base, env, defaultHost)
 
         /** TOML text as a JSON object (tables become objects, arrays of tables arrays). */
         fun tomlToJson(text: String): JsonObject {
@@ -64,7 +68,7 @@ data class Config(
             else -> JsonPrimitive(v.toString()) // dates and times
         }
 
-        fun fromJson(data: JsonObject, base: File = File("."), env: (String) -> String? = System::getenv): Config {
+        fun fromJson(data: JsonObject, base: File = File("."), env: (String) -> String? = System::getenv, defaultHost: String? = null): Config {
             val hub = data["hub"] as? JsonObject ?: JsonObject(emptyMap())
             var url = hub.strOrNull("url")
             if (url == null || !(url.startsWith("ws://") || url.startsWith("wss://"))) {
@@ -77,7 +81,8 @@ data class Config(
             val seen = mutableSetOf<String>()
             val out = mutableListOf<DeviceConfig>()
             for (el in devices) {
-                val dev = el as? JsonObject ?: throw ConfigException("[[device]] must be a table")
+                var dev = el as? JsonObject ?: throw ConfigException("[[device]] must be a table")
+                if (defaultHost != null && dev.strOrNull("host").isNullOrBlank()) dev = JsonObject(dev + ("host" to JsonPrimitive(defaultHost)))
                 val id = dev.strOrNull("id")
                 if (id == null || !Protocol.DEVICE_ID_RE.matches(id)) {
                     throw ConfigException("invalid device id '${id ?: ""}' (lowercase letters, digits, '-', '_')")

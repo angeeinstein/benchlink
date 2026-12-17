@@ -25,6 +25,7 @@ class ActionSpec:
     confirm: bool = False
     ui: dict | None = None
     access_min: str | None = None
+    history: bool = False
 
     def manifest_entry(self) -> dict:
         entry = {
@@ -40,6 +41,8 @@ class ActionSpec:
             entry["access_min"] = self.access_min
         if self.confirm:
             entry["confirm"] = True
+        if self.history:
+            entry["history"] = True
         if self.ui:
             entry["ui"] = self.ui
         return entry
@@ -57,6 +60,7 @@ def action(
     confirm: bool = False,
     ui: dict | None = None,
     access_min: str | None = None,
+    history: bool = False,
 ):
     """Decorator marking a driver method as a manifest action.
 
@@ -86,6 +90,7 @@ def action(
             confirm=confirm,
             ui=ui,
             access_min=access_min,
+            history=history,
         )
         return fn
 

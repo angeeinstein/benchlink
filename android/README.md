@@ -26,20 +26,32 @@ its settings).
 
 1. In the benchlink dashboard, add the instrument as a device (or give it a new key) and download
    its agent config with the device type **Rigol MHO900, benchlink app on the scope itself**
-   (`driver = "rigol_mho"`, `host = "127.0.0.1"`, `port = 5555`: the scope's own SCPI port). For
-   another SCPI instrument use `driver = "scpi_raw"` with its address.
-2. Download the setup script for your computer from the
+   (`driver = "rigol_mho"`, `host = "127.0.0.1"`, `port = 5555`: the scope's own SCPI port). The
+   file is called `benchlink-<device id>.toml`. A config made for the PC agent works too: in the
+   app an empty `host` means the instrument itself. For another SCPI instrument use
+   `driver = "scpi_raw"` with its address.
+2. **One agent per device.** If the PC agent runs this device as well, stop it there (or give the
+   app its own device in the dashboard): two agents with the same key keep replacing each other.
+   The device's events show it as `connection_replaced` (a warning when the agents differ).
+3. Download the setup script for your computer from the
    [android-latest release](https://github.com/angeeinstein/benchlink/releases/tag/android-latest):
-   `benchlink-android-setup.sh` (Linux, macOS) or `benchlink-android-setup.ps1` (Windows).
-3. Run it with the instrument's address and the config file:
+   `benchlink-android-setup.sh` (Linux, macOS), or on Windows `benchlink-android-setup.cmd`
+   **and** `benchlink-android-setup.ps1` into the same folder (the `.cmd` starts the PowerShell
+   script without changing the execution policy).
+4. Run it with the instrument's address and the config file:
 
 ```bash
-sh benchlink-android-setup.sh -s 192.0.2.10:5555 agent.toml
+sh benchlink-android-setup.sh -s 192.0.2.10:5555 benchlink-mho934.toml
 ```
 
-```powershell
-.\benchlink-android-setup.ps1 -Serial 192.0.2.10:5555 agent.toml
+```bat
+benchlink-android-setup.cmd -Serial 192.0.2.10:5555 benchlink-mho934.toml
 ```
+
+(Or `powershell -ExecutionPolicy Bypass -File benchlink-android-setup.ps1 ...`: a default Windows
+install does not run downloaded `.ps1` files directly.) The Windows script finds `adb.exe` on
+`PATH` or in the usual places (an unzipped `platform-tools` in Downloads, `C:\platform-tools`, the
+Android SDK, winget or scoop); otherwise pass `-AdbPath C:\path\to\platform-tools`.
 
 The script downloads the app, installs it, hands over the configuration and shows the connection
 state. The device card in the dashboard turns online. The app starts again by itself after a
@@ -53,7 +65,7 @@ Other commands (same `-s` / `-Serial`):
 | `stop` / `start` | `-Command stop` / `start` | stop stays in effect after a reboot, until `start` |
 | `restart` | `-Command restart` | reconnect with the saved configuration |
 | `uninstall` | `-Command uninstall` | remove the app and its settings |
-| `agent.toml` again | `agent.toml` again | a new configuration (e.g. a new device key) |
+| the config file again | the config file again | a new configuration (e.g. a new device key) |
 
 Updates: run the script again without a config file; the app keeps its settings.
 
@@ -96,12 +108,24 @@ release builds with a key from the repository secrets and publishes them on ever
 as the `android-latest` release (APK and setup scripts). Without the secrets nothing is published.
 
 The repository owner creates the key once, on their own computer, and keeps a backup of it (with
-a lost key, existing installs can only be updated after an uninstall):
+a lost key, existing installs can only be updated after an uninstall). `keytool` comes with any
+JDK (e.g. `winget install EclipseAdoptium.Temurin.21.JDK`; then **open a new terminal**, or call it
+as `"C:\Program Files\Eclipse Adoptium\jdk-21*\bin\keytool.exe"`).
+
+Linux, macOS:
 
 ```bash
 keytool -genkeypair -v -keystore benchlink-release.jks -alias benchlink \
   -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=benchlink"
 base64 -w0 benchlink-release.jks > benchlink-release.jks.b64     # macOS: base64 -i benchlink-release.jks
+```
+
+Windows (PowerShell):
+
+```powershell
+keytool -genkeypair -v -keystore benchlink-release.jks -alias benchlink -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=benchlink"
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\benchlink-release.jks")) | Set-Content -NoNewline benchlink-release.jks.b64
+Get-Content benchlink-release.jks.b64 -Raw | Set-Clipboard      # ready to paste as the secret
 ```
 
 Then in GitHub, **Settings > Secrets and variables > Actions > New repository secret**:
@@ -111,3 +135,6 @@ Then in GitHub, **Settings > Secrets and variables > Actions > New repository se
 
 Never commit the key or put it anywhere else in the repository (`*.jks` and `*.keystore` are
 ignored).
+
+After adding the secrets no full CI run is needed: in **Actions**, open the last run on `main` and
+re-run only the job **Publish the Android app (release android-latest)**.

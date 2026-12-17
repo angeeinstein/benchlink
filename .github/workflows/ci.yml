@@ -371,13 +371,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           notes="benchlink app for Android instruments (e.g. the Rigol MHO900). Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d), version 0.1.$GITHUB_RUN_NUMBER.
-          Install and configure it over ADB with the setup script for your computer (Linux/macOS: .sh, Windows: .ps1). See android/README.md."
+          Install and configure it over ADB with the setup script for your computer (Linux/macOS: .sh, Windows: .cmd, which runs the .ps1). See android/README.md."
           if gh release view android-latest > /dev/null 2>&1; then
             gh release edit android-latest --notes "$notes"
           else
             gh release create android-latest --title "benchlink Android app (latest)" --notes "$notes" --target "$GITHUB_SHA"
           fi
-          gh release upload android-latest android/benchlink-agent.apk android/scripts/benchlink-android-setup.sh android/scripts/benchlink-android-setup.ps1 --clobber
+          gh release upload android-latest android/benchlink-agent.apk android/scripts/benchlink-android-setup.sh android/scripts/benchlink-android-setup.ps1 android/scripts/benchlink-android-setup.cmd --clobber
 
   publish-agent:
     # One fixed download link for the newest single-file agent:

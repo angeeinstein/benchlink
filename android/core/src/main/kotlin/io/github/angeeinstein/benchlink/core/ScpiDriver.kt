@@ -25,15 +25,7 @@ open class ScpiDriver(deviceId: String, config: DeviceConfig) : Driver(deviceId,
 
     init {
         action(ActionSpec("scpi", "Send a raw SCPI command; queries return the answer.", SCPI_SCHEMA, mutating = true)) { a ->
-            val timeout = a.num("timeout_ms")?.let { it / 1000.0 }
-            val ans = try {
-                scpiClient.execute(a.str("command"), timeout)
-            } catch (e: IllegalArgumentException) {
-                throw ActionException(e.message ?: "invalid command")
-            } catch (e: ScpiException) {
-                throw ActionException("SCPI error: ${e.message}")
-            }
-            answerToContent(ans)
+            rawScpi(a.str("command"), a.num("timeout_ms")?.let { it / 1000.0 })
         }
         action(ActionSpec("identify", "Return the instrument identity (*IDN?).")) {
             scpi { queryText("*IDN?") }
@@ -42,6 +34,31 @@ open class ScpiDriver(deviceId: String, config: DeviceConfig) : Driver(deviceId,
             if (emergencyStopCommands.isEmpty()) "No emergency stop commands are configured for this device; nothing was sent."
             else runEmergencyCommands(emergencyStopCommands)
         }
+    }
+
+    /** One raw SCPI command; a timeout is explained by the instrument's error queue if it can. */
+    protected suspend fun rawScpi(command: String, timeoutS: Double?): List<JsonObject> {
+        val ans = try {
+            scpiClient.execute(command, timeoutS)
+        } catch (e: IllegalArgumentException) {
+            throw ActionException(e.message ?: "invalid command")
+        } catch (e: ScpiTimeoutException) {
+            // Instruments often do not answer an unknown query at all; their error queue says why.
+            throw ActionException("SCPI error: ${e.message}${errorQueueNote()}")
+        } catch (e: ScpiException) {
+            throw ActionException("SCPI error: ${e.message}")
+        }
+        return answerToContent(ans)
+    }
+
+    private suspend fun errorQueueNote(): String {
+        val err = try {
+            scpiClient.queryText(":SYSTem:ERRor?", 2.0).trim()
+        } catch (e: ScpiException) {
+            return ""
+        }
+        if (err.isEmpty() || err.startsWith("0,") || err.startsWith("+0,")) return ""
+        return "; the instrument reports: $err"
     }
 
     /** Run [block] on the instrument; SCPI errors become action errors. */
@@ -76,6 +93,19 @@ open class ScpiDriver(deviceId: String, config: DeviceConfig) : Driver(deviceId,
             put("additionalProperties", false)
         }
 
+        /** The block as text if it is text (UTF-8, printable characters and line breaks), else null. */
+        fun printableText(data: ByteArray): String? {
+            val dec = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            val text = try {
+                dec.decode(java.nio.ByteBuffer.wrap(data)).toString()
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                return null
+            }
+            return text.takeIf { t -> t.all { it == '\r' || it == '\n' || it == '\t' || (!Character.isISOControl(it) && Character.getType(it) != Character.UNASSIGNED.toInt()) } }
+        }
+
         /** A SCPI answer as protocol content (docs/PROTOCOL.md section 4). */
         fun answerToContent(answer: Answer?): List<JsonObject> {
             return when (answer) {
@@ -84,10 +114,14 @@ open class ScpiDriver(deviceId: String, config: DeviceConfig) : Driver(deviceId,
                 is Answer.Block -> {
                     val data = answer.data
                     val mime = Protocol.sniffImageMime(data)
+                    val text = if (data.size <= BLOCK_INLINE_LIMIT) printableText(data) else null
                     when {
                         mime == "image/png" || mime == "image/jpeg" -> listOf(Protocol.image(data, mime))
+                        text != null -> listOf(Protocol.text(text)) // e.g. a decoded bus table
                         data.size > BLOCK_INLINE_LIMIT -> listOf(Protocol.jsonContent(buildJsonObject {
                             put("block_bytes", data.size); put("head_base64", b64encode(data.copyOf(64)))
+                            put("note", "binary block larger than ${BLOCK_INLINE_LIMIT / 1024} KiB: only its first 64 bytes are shown. " +
+                                "For waveform data use the get_waveform action, which converts and summarises it.")
                         }))
                         else -> listOf(Protocol.jsonContent(buildJsonObject {
                             put("block_bytes", data.size); put("base64", b64encode(data))

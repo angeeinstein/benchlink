@@ -79,6 +79,9 @@ export interface ActionSpec {
   access_default?: Access;
   /** The dashboard asks before running it. */
   confirm?: boolean;
+  /** Keep the results in the measurement history although the action is mutating (e.g. a
+   *  measurement that also changes the instrument's display). */
+  history?: boolean;
   ui?: UiHints;
 }
 
@@ -200,6 +203,7 @@ export function validateManifest(raw: unknown): Manifest {
       if (accessRank(lo) < accessRank(access)) spec.access_min = lo;
     }
     if (act.confirm === true) spec.confirm = true;
+    if (act.history === true) spec.history = true;
     const ui = sanitizeUi(act.ui);
     if (ui) spec.ui = ui;
     actions.push(spec);

@@ -117,6 +117,95 @@ class RigolSimTest(unittest.IsolatedAsyncioTestCase):
         d = (await self.call("measure", {"item": "FREQUENCY", "source": "CHAN2"}))[0]["data"]
         self.assertIsNone(d["value"])  # 9.9E37 -> invalid
 
+    async def test_measure_restores_what_it_switched_on(self):
+        self.assertTrue(next(a for a in self.drv.manifest()["actions"] if a["name"] == "measure")["mutating"])
+        self.assertEqual(self.sim.ch[4]["disp"], 0)
+        d = (await self.call("measure", {"item": "VMAX", "source": "CHAN4"}))[0]["data"]
+        self.assertEqual(self.sim.ch[4]["disp"], 0, "CH4 was off: switched off again")
+        self.assertEqual(d["restored"], [":CHANnel4:DISPlay OFF"])
+        self.assertEqual(d["unit"], "V")
+        d = (await self.call("measure", {"item": "VMAX", "source": "CHAN1"}))[0]["data"]
+        self.assertNotIn("restored", d)  # CH1 was on
+        self.assertEqual(self.sim.ch[1]["disp"], 1)
+        await self.call("measure", {"item": "VMAX", "source": "D0"})
+        self.assertEqual(self.sim.la_enabled, 0, "the logic analyser was off: switched off again")
+
+    async def test_measure_retries_an_invalid_first_value_and_needs_source2_for_delays(self):
+        n = len(self.sim.commands)
+        d = (await self.call("measure", {"item": "FREQUENCY", "source": "CHAN2"}))[0]["data"]
+        self.assertIsNone(d["value"])
+        self.assertEqual(sum(c.startswith(":MEASure:ITEM?") for c in self.sim.commands[n:]), 2)  # one retry
+        with self.assertRaises(ActionError) as cm:
+            await self.call("measure", {"item": "RRDELAY", "source": "CHAN1"})
+        self.assertIn("source2", str(cm.exception))
+        d = (await self.call("measure", {"item": "RRPHASE", "source": "CHAN1", "source2": "CHAN3"}))[0]["data"]
+        self.assertEqual(d["unit"], "deg")
+
+    async def test_norm_window_and_time_axis(self):
+        full = (await self.call("get_waveform", {"output": "decimated", "max_points": 1000}))[0]["data"]
+        self.assertEqual(full["record_points"], 1000)
+        part = (await self.call("get_waveform", {"start": 481, "points": 40, "output": "decimated", "max_points": 1000}))[0]["data"]
+        self.assertEqual((part["start"], part["points_read"], part["truncated"]), (481, 40, False))
+        dec = part["decimated"]
+        pre = part["preamble"]
+        self.assertAlmostEqual(dec["t0_s"], pre["xorigin"] + 480 * pre["xincrement"], places=9)
+        self.assertEqual(len(dec["v"]), 40)
+        with self.assertRaises(ActionError):
+            await self.call("get_waveform", {"start": 1001})
+
+    async def test_raw_truncation_is_reported(self):
+        drv = create_driver("rigol_mho", "m", {"host": "127.0.0.1", "port": self.sim.server.sockets[0].getsockname()[1],
+                                                 "options": {"raw_max_points": 4000, "raw_window_points": 3000}})
+        try:
+            await drv.handle("stop", {})
+            d = (await drv.handle("get_waveform", {"mode": "RAW"}))[0]["data"]
+            self.assertEqual((d["record_points"], d["points_read"], d["truncated"]), (10000, 4000, True))
+            self.assertEqual(d["preamble"]["points"], 10000)  # the record, not the last read window
+            self.assertIn("start = 4001", d["note"])
+            d = (await drv.handle("get_waveform", {"mode": "RAW", "start": 4001, "points": 2000}))[0]["data"]
+            self.assertEqual((d["points_read"], d["truncated"]), (2000, False))
+        finally:
+            await drv.close()
+
+    async def test_scpi_text_blocks_unknown_queries_and_big_binary(self):
+        out = await self.call("scpi", {"command": ":BUS1:DATA?"})
+        self.assertEqual(out[0]["type"], "text")
+        self.assertTrue(out[0]["text"].startswith("RS232\nTime,Tx/Rx"))
+        with self.assertRaises(ActionError) as cm:
+            await self.call("scpi", {"command": ":SOURce1:OUTPut:IMPedance?", "timeout_ms": 300})
+        self.assertIn("Undefined header", str(cm.exception))  # read from :SYSTem:ERRor? after the timeout
+
+    async def test_generator_limits_and_read_back(self):
+        port = self.sim.server.sockets[0].getsockname()[1]
+        drv = create_driver("rigol_mho", "m", {"host": "127.0.0.1", "port": port,
+                                                 "options": {"generator_max_vpp": 5, "generator_max_frequency_hz": 1e6}})
+        try:
+            for cmd in (":SOURce1:VOLTage:AMPLitude 6", ":SOUR2:VOLT 7.5", ":SOUR1:FREQ 2MHz", ":SOUR1:VOLT MAX", ":SOUR1:FUNC SIN;:SOUR1:VOLT 10",
+                        ":SOUR1:VOLT\t10", ":SOUR1:FUNC SIN;VOLT 10", ":SOUR1:APPLy:SIN 1000,10", ":SOUR2:MOD:FREQ 5", ":SOUR1:VOLT:HIGH 2", ":SOUR1:VOLT:LOW -2"):
+                with self.assertRaises(ActionError, msg=cmd) as cm:
+                    await drv.handle("scpi", {"command": cmd})
+                self.assertIn("refused", str(cm.exception))
+            self.assertEqual(self.sim.gen[1]["AMPL"], 5.0)  # nothing was sent
+            out = await drv.handle("scpi", {"command": ":SOUR1:VOLT:AMPL 2.5"})
+            self.assertEqual(out[1]["data"]["generator_readback"]["SOUR1:ampl"]["now"], 2.5)
+        finally:
+            await drv.close()
+        # without limits the scope clamps silently; the read-back shows it
+        out = await self.call("scpi", {"command": ":SOUR1:VOLT:AMPL 20"})
+        rb = out[1]["data"]["generator_readback"]["SOUR1:ampl"]
+        self.assertEqual((rb["sent"], rb["now"]), ("20", 10))
+
+    async def test_screenshot_delay_and_settings_extras(self):
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        await self.call("screenshot", {"delay_ms": 300})
+        self.assertGreaterEqual(loop.time() - t0, 0.3)
+        s = (await self.call("get_settings"))[0]["data"]
+        self.assertEqual((s["trigger"]["slope"], s["trigger"]["noise_reject"]), ("POS", 0))
+        self.assertEqual(s["generator"]["SOUR1"]["output"], 1)
+        self.assertEqual(s["generator"]["SOUR1"]["function"], "SIN")
+        self.assertNotIn("errors", s)
+
     async def test_emergency_stop(self):
         self.assertEqual(self.sim.gen_out[1], 1)
         out = await self.call("emergency_stop")

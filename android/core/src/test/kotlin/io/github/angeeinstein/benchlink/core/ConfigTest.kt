@@ -49,14 +49,21 @@ class ConfigTest {
         assertTrue(drv.manifest().bool("supports_scpi")!!)
     }
 
+    @Test fun emptyHostCanDefault() {
+        val t = base.replace("host = \"127.0.0.1\"", "host = \"\"")
+        assertFailsWith<ConfigException> { Drivers.create(Config.parse(t).devices[0]) } // the PC agent needs one
+        assertEquals("127.0.0.1", Config.parse(t, defaultHost = "127.0.0.1").devices[0].str("host"))
+        assertEquals("127.0.0.1", Drivers.create(Config.parse(t, defaultHost = "127.0.0.1").devices[0]).let { (it as ScpiDriver).host })
+    }
+
     @Test fun keyFromEnvOrFile() {
         val dir = Files.createTempDirectory("cfg").toFile()
         File(dir, "scope.key").writeText("from-file\n")
         val t = base.replace("key = \" k1 \"", "key_file = \"scope.key\"")
         assertEquals("from-file", Config.parse(t, dir).devices[0].key)
         val e = base.replace("key = \" k1 \"", "key_env = \"SCOPE_KEY\"")
-        assertEquals("from-env", Config.parse(e, dir) { if (it == "SCOPE_KEY") "from-env" else null }.devices[0].key)
-        assertFailsWith<ConfigException> { Config.parse(e, dir) { null } }
+        assertEquals("from-env", Config.parse(e, dir, env = { if (it == "SCOPE_KEY") "from-env" else null }).devices[0].key)
+        assertFailsWith<ConfigException> { Config.parse(e, dir, env = { null }) }
     }
 
     @Test fun rejectsBadConfigs() {

@@ -21,7 +21,7 @@ Keywords: **must**, **should** and **may** have their usual meaning.
 | Binary frames | not used; the hub closes the connection with `4400` if it receives one |
 | Max frame size, device → hub | 256 KiB (the hub closes with `4413` on larger frames) |
 | Max frame size, hub → device | 64 KiB (requests are small) |
-| Connections per device | one; a new authenticated connection for the same device replaces the old one |
+| Connections per device | one; a new authenticated connection for the same device replaces the old one (the hub records the event `connection_replaced` with both agent versions: level `warning` if they differ, else `info`) |
 
 Every message has a string field `type`. Field names are `snake_case`.
 
@@ -134,6 +134,7 @@ before.
 | `actions[].access` | string | who may run the action, enforced by the hub (table below). Default `"normal"`. |
 | `actions[].access_min` | string | the loosest level the device's owner may choose in the dashboard (e.g. a camera: `access` `"explicit"`, `access_min` `"normal"` for its free mode). Only a known level looser than `access` counts. Without it the owner can only make the action stricter. |
 | `actions[].confirm` | bool | the dashboard asks before running it |
+| `actions[].history` | bool | keep the results in the measurement history although the action is `mutating` (e.g. a measurement that also switches a channel on); optional |
 | `actions[].ui` | object | dashboard hints: `group` (section name), `widget` (`readout`: show the result inside the action), `unit`, `label`, `order` |
 | `input_schema.properties.<arg>.ui` | object | per-argument hints: `widget` (`slider` for numbers with `minimum` and `maximum`, `toggle` for booleans), `unit`, `step` |
 | `remote_screen` | object | the device can show its screen in the dashboard and take taps (section 3.11): `{"codec": "h264", "width": 1024, "height": 600}`. Only when the device's owner switched it on. |

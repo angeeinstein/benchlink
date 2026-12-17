@@ -32,9 +32,16 @@ channels = 4
 # Commands sent by emergency_stop on a separate connection. Default for rigol_mho:
 # emergency_stop_commands = [":SOURce1:OUTPut:STATe OFF", ":SOURce2:OUTPut:STATe OFF"]
 # word_byteorder = "little"     # WORD sample byte order; verify on the instrument
-# raw_max_points = 1000000      # cap for RAW reads (memory and time on small hosts)
+# raw_max_points = 1000000      # per get_waveform call in RAW (truncated=true says more is there)
 # raw_window_points = 250000    # points per :WAV:DATA? in RAW mode
 # csv_max_bytes = 100000
+# generator_channels = 2        # built-in generator outputs reported by get_settings (0: none)
+# Generator limits: raw scpi commands setting more than this are refused before anything is sent
+# (the scope itself clamps silently at its own maximum, e.g. 10 Vpp):
+# generator_max_vpp = 5
+# generator_max_frequency_hz = 1000000
+# generator_max_abs_v = 5       # offset, high and low level (with generator_max_vpp set, HIGH/LOW are refused:
+#                               # together they set the amplitude; use AMPLitude and OFFSet)
 
 # A simulated power supply (nothing real connected), to try limits, access levels and telemetry:
 # [[device]]

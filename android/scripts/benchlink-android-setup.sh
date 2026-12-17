@@ -2,11 +2,12 @@
 # Installs and configures the benchlink app on an Android instrument over ADB
 # (docs/ANDROID_AGENT.md, "Setup without a touchscreen"). Linux and macOS.
 #
-#   ./benchlink-android-setup.sh [-s SERIAL|HOST:PORT] [-a benchlink-agent.apk] [agent.toml]
+#   ./benchlink-android-setup.sh [-s SERIAL|HOST:PORT] [-a benchlink-agent.apk] [benchlink-<id>.toml]
 #
 #   -s   the instrument: an ADB serial, or HOST:PORT for ADB over the network (adb connect)
 #   -a   the APK; default: download the latest release from GitHub
-#   agent.toml   the device file from the dashboard (Devices > the device > Download agent config);
+#   benchlink-<id>.toml   the device file from the dashboard (Devices > the device > new key >
+#                Download agent config, type "Rigol MHO900, benchlink app on the scope itself");
 #                without it, the app is installed or updated and keeps its settings
 #
 # Other commands:  ./benchlink-android-setup.sh [-s ...] status|start|stop|uninstall
@@ -21,7 +22,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -s) SERIAL="$2"; shift 2 ;;
     -a) APK="$2"; shift 2 ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     status|start|stop|restart|uninstall) CMD="$1"; shift ;;
     *) CONFIG="$1"; shift ;;
   esac

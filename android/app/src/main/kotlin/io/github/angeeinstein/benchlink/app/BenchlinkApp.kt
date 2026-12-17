@@ -54,11 +54,14 @@ object Settings {
 
     fun hasConfig(ctx: Context) = configFile(ctx).isFile
 
-    fun load(ctx: Context): Config = Config.load(configFile(ctx), env = { null })
+    /** The app runs on the instrument: a device without a host is this instrument (127.0.0.1). */
+    const val THIS_INSTRUMENT = "127.0.0.1"
+
+    fun load(ctx: Context): Config = Config.load(configFile(ctx), env = { null }, defaultHost = THIS_INSTRUMENT)
 
     /** Checks the text, then replaces the file atomically. Throws ConfigException. */
     fun save(ctx: Context, text: String): Config {
-        val cfg = Config.parse(text, ctx.filesDir, env = { null })
+        val cfg = Config.parse(text, ctx.filesDir, env = { null }, defaultHost = THIS_INSTRUMENT)
         // the drivers too (known driver, host given, ...): a config the agent cannot run is refused
         // here, and the working one stays
         for (d in cfg.devices) {

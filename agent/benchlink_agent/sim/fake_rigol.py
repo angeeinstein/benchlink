@@ -87,6 +87,9 @@ class FakeRigol:
             4: {"disp": 0, "scale": 1.0, "offset": 0.0, "coup": "DC", "probe": 1},
         }
         self.gen_out = {1: 1, 2: 0}
+        # generator setpoints; like the real MHO934, out-of-range values are clamped silently
+        self.gen = {n: {"FUNC": "SIN", "FREQ": 1000.0, "AMPL": 5.0, "OFFS": 0.0} for n in (1, 2)}
+        self.la_enabled = 0
         self.wav = {"SOUR": "CHAN1", "MODE": "NORM", "FORM": "ASC", "POIN": 1000, "STAR": 1, "STOP": 1000}
         self.png = make_png()
         self.server: asyncio.base_events.Server | None = None
@@ -261,9 +264,47 @@ class FakeRigol:
             return self.samples(1, self.wav["POIN"])
         if h == ":MEAS:ITEM?":
             parts = [p.strip() for p in arg.split(",")]
+            # like the real scope, measuring a source switches it on (a D source: the logic analyser)
+            for src in parts[1:]:
+                m = re.match(r"CHAN(?:NEL)?(\d)$", src.upper())
+                if m:
+                    self.ch[int(m.group(1))]["disp"] = 1
+                elif re.match(r"D\d+$", src.upper()):
+                    self.la_enabled = 1
             return (self.measure(parts[0], parts[1] if len(parts) > 1 else "CHAN1") + "\n").encode()
+        if h == ":BUS1:DATA?":  # a decoded bus table: text in a binary block
+            return block(b"RS232\nTime,Tx/Rx,Data,Error,\n-1.000000E-03,Tx,0x41,\n")
+        if h in (":LA:ENAB", ":LA:ENAB?"):
+            if q:
+                return f"{self.la_enabled}\n".encode()
+            self.la_enabled = int(arg.upper() in ("1", "ON"))
+            return ok()
+        if h == ":TRIG:EDGE:SLOP?":
+            return b"POS\n"
+        if h == ":TRIG:COUP?":
+            return b"DC\n"
+        if h == ":TRIG:NREJ?":
+            return b"0\n"
+        m = re.match(r":SOUR(\d)?:(FUNC|FREQ|VOLT|VOLT:AMPL|VOLT:OFFS)(\?)?$", h)
+        if m:
+            n = int(m.group(1) or 1)
+            key = {"FUNC": "FUNC", "FREQ": "FREQ", "VOLT": "AMPL", "VOLT:AMPL": "AMPL", "VOLT:OFFS": "OFFS"}[m.group(2)]
+            if q:
+                v = self.gen[n][key]
+                return (v if isinstance(v, str) else f"{v:.6E}").encode() + b"\n"
+            if key == "FUNC":
+                self.gen[n][key] = arg.upper()
+                return ok()
+            try:
+                v = float(arg)
+            except ValueError:
+                self.errors.append('-224,"Illegal parameter value"')
+                return ok()
+            lim = {"FREQ": (1e-3, 100e6), "AMPL": (0.002, 10.0), "OFFS": (-5.0, 5.0)}[key]
+            self.gen[n][key] = min(max(v, lim[0]), lim[1])
+            return ok()
         self.errors.append(f'-113,"Undefined header";{line}')
-        return INVALID.encode() + b"\n" if q else None
+        return None  # like the real MHO934: no answer at all to an unknown query (the error is queued)
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:

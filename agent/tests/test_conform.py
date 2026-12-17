@@ -207,8 +207,10 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
             await sim.stop()
         st = statuses(report)
         self.assertFalse(report.failed, "\n".join(tool.lines))
-        for name in ("large answers", "request: screenshot", "request: scpi", "request: missing argument"):
+        for name in ("large answers", "request: screenshot", "request: scpi"):
             self.assertIn(name, st["pass"], "\n".join(tool.lines))
+        # measure changes the scope's display (it is mutating), and the tool calls no mutating action
+        self.assertIn("request: missing argument", st.get("skip", set()), "\n".join(tool.lines))
         self.assertTrue(any("key in the hello" in c.detail for c in report.checks))
 
     async def test_refused_manifest_ends_the_run(self):

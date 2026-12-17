@@ -668,6 +668,14 @@ def main() -> int:
     # 2
     r = mcp.tool("scpi", device_id="mho934", command="*IDN?")
     check("2. scpi *IDN? returns the identity", "MHO934" in text_of(r), text_of(r))
+    # several commands at once, with the instrument's error queue read after each
+    r = mcp.tool("scpi", device_id="mho934", commands=[":WAV:SOUR CHAN2", ":WAV:SOUR?", ":NO:SUCH:CMD 1", "*IDN?"])
+    batch = json.loads(text_of(r))
+    check("scpi commands: answers in order, the bad command shows the instrument's error, the rest is skipped",
+          r.get("isError") and batch["results"][1]["answer"] == "CHAN2" and "Undefined header" in str(batch["results"][2].get("instrument_errors"))
+          and batch["results"][3].get("skipped") and batch["failed"] == 1, json.dumps(batch)[:400])
+    r = mcp.tool("scpi", device_id="mho934", command="*IDN?", commands=["*IDN?"])
+    check("scpi: command and commands together are refused", r.get("isError"), text_of(r))
     # 3
     r = mcp.tool("call", device_id="mho934", action="screenshot")
     imgs = [c for c in r["content"] if c["type"] == "image"]
@@ -742,10 +750,12 @@ def main() -> int:
     check("device API has the actions, SCPI support and the last screenshot",
           any(a["name"] == "get_waveform" for a in det["manifest"]["actions"]) and det["manifest"].get("supports_scpi") and det.get("last_image_id") is not None, str(det)[:200])
 
-    # measurement history: reading actions (MCP and dashboard), not raw SCPI, not mutating actions
+    # measurement history: reading actions (MCP and dashboard), not raw SCPI, not mutating actions;
+    # measure changes the scope's display (mutating) but declares history, so it is kept
+    mcp.tool("call", device_id="mho934", action="measure", args={"item": "VPP"})
     st, _, body = admin.request("GET", HUB + "/dashboard/api/history/mho934")
     hist = json.loads(body) if st == 200 else []
-    check("history lists the reading actions", st == 200 and {"screenshot", "get_settings", "get_waveform"} <= {h["action"] for h in hist}, str([h["action"] for h in hist])[:200])
+    check("history lists the reading actions and measure", st == 200 and {"screenshot", "get_settings", "get_waveform", "measure"} <= {h["action"] for h in hist}, str([h["action"] for h in hist])[:200])
     check("history leaves out scpi and refused or mutating calls", not ({"scpi", "stop", "run", "emergency_stop"} & {h["action"] for h in hist}))
     shot = next(h for h in hist if h["action"] == "screenshot")
     st, hdrs, body = admin.request("GET", HUB + f"/dashboard/history/mho934/{shot['id']}/image")
@@ -813,6 +823,17 @@ def main() -> int:
             pass
         check("a device without a remote screen is closed for a binary frame (4400); the hub offers the feature",
               c.close_code == 4400 and "remote_screen" in welcome.get("features", []), f"{c.close_code} {welcome.get('features')}")
+
+    # two different agents with one device key replace each other: the hub records a warning event
+    with wsc.connect(ws_url + "?device_id=esp32-test", proxy=None) as c1:
+        c1.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "esp32-test", "agent_version": "agent-one", "key": key2, "manifest": manifest}))
+        c1.recv(timeout=5)
+        with wsc.connect(ws_url + "?device_id=esp32-test", proxy=None) as c2:
+            c2.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "esp32-test", "agent_version": "agent-two", "key": key2, "manifest": manifest}))
+            c2.recv(timeout=5)
+            ev = json.loads(text_of(mcp.tool("get_events", device_id="esp32-test", level="warning")))
+            check("a second agent with the same key: warning event connection_replaced naming both agents",
+                  any(e["name"] == "connection_replaced" and e["data"].get("previous_agent") == "agent-one" and e["data"].get("new_agent") == "agent-two" for e in ev), str(ev)[:300])
 
     kid = next(k["id"] for k in device_detail(admin, "mho934")["keys"] if not k["revoked_at"])
     st, r = jpost(admin, f"/dashboard/api/keys/{kid}/revoke", csrf)
