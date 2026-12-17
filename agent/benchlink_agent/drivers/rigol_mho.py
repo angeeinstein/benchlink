@@ -328,9 +328,10 @@ class RigolMhoDriver(ScpiRawDriver):
                 chans[f"CHAN{n}"] = ch
             out["channels"] = chans
             if self.generator_channels:
-                out["generator"] = {
-                    f"SOUR{n}": {k: await get(cmd.format(n=n)) for k, cmd in gen.items()} for n in range(1, self.generator_channels + 1)
-                }
+                generator = {}
+                for n in range(1, self.generator_channels + 1):  # a loop: nested await comprehensions need Python 3.11
+                    generator[f"SOUR{n}"] = {k: await get(cmd.format(n=n)) for k, cmd in gen.items()}
+                out["generator"] = generator
         if errors:
             out["errors"] = errors
         return protocol.json_content(out)
