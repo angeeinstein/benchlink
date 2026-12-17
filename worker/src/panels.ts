@@ -483,9 +483,11 @@ const BLP = (() => {
       for (const c of dev.telemetry || []) { const m = /^(.+)\.(v|on)$/.exec(c.name); if (m) block(m[1]); }
       if (!blocks.size && !multi) block("out1");
       if (dev.telemetry_latest) applyTelemetry(dev.telemetry_latest);
+      // the previous state is kept here, not read from dev: other panels may share and update dev
+      let wasOnline = dev.online;
       live(dev.id, (d) => {
-        const was = dev.online;
-        dev.online = d.online;
+        const was = wasOnline;
+        wasOnline = dev.online = d.online;
         if (typeof d.read_only === "boolean") dev.read_only = d.read_only; // switched in another tab
         applyLock();
         if (d.telemetry_latest) applyTelemetry(d.telemetry_latest);

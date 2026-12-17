@@ -246,7 +246,8 @@ function tileNode(t) {
   let content;
   if (!dev) content = el("p", {}, "Device '" + t.device + "' no longer exists. Remove this panel in Edit layout.");
   else if (!p) content = el("p", {}, dev.actions.length ? "'" + t.device + "' does not offer this panel any more (" + t.type + " " + t.key + ")." : "'" + t.device + "' has not connected yet; its panels appear once it has.");
-  else content = BLP.render(p, dev, {});
+  // each panel gets its own copy of the device's state (panels update online/read_only as they poll)
+  else content = BLP.render(p, { ...dev }, {});
   const n = el("div", { class: "tile" + (p ? "" : " missing"), "data-tile": t.id, "data-panel-type": t.type }, head, el("div", { class: "tile-body" }, content), el("div", { class: "resize", title: "Drag to resize" }));
   head.addEventListener("pointerdown", (ev) => startDrag(ev, t, "move"));
   n.querySelector(".resize").addEventListener("pointerdown", (ev) => startDrag(ev, t, "resize"));
