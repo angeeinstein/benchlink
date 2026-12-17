@@ -105,6 +105,14 @@ class RigolParityTest {
         ["measure",{"item":"VPP"}],["measure",{"item":"frequency","source":"CHAN3"}],["measure",{"item":"RRDELAY","source":"CHAN1","source2":"CHAN3"}],
         ["measure",{"item":"NOPE"}],["scpi",{"command":"*IDN?"}],["scpi",{"command":":WAV:DATA?"}]]""")
 
+    @Test fun fieldTestFixes() = compare("field test", """[["measure",{"item":"VMAX","source":"CHAN4"}],["measure",{"item":"VMAX","source":"D0"}],
+        ["measure",{"item":"FREQUENCY","source":"CHAN2"}],["measure",{"item":"RRDELAY","source":"CHAN1"}],
+        ["measure",{"item":"RRPHASE","source":"CHAN1","source2":"CHAN3"}],
+        ["get_waveform",{"start":481,"points":40,"output":"decimated","max_points":1000}],["get_waveform",{"start":1001}],
+        ["scpi",{"command":":BUS1:DATA?"}],["scpi",{"command":":SOURce1:OUTPut:IMPedance?","timeout_ms":300}],
+        ["scpi",{"command":":SOUR1:VOLT:AMPL 20;:SOURce2:FREQuency 500e6"}],["get_settings",{}],["screenshot",{"delay_ms":100}],
+        ["stop",{}],["get_waveform",{"mode":"RAW","start":2001,"points":3000,"output":"decimated"}]]""")
+
     @Test fun runStopSingle() = compare("trigger", """[["stop",{}],["run",{}],["single",{}],["stop",{}],["emergency_stop",{}]]""")
 
     @Test fun waveformsNorm() = compare("norm", """[["get_waveform",{}],["get_waveform",{"channel":"CHAN3","output":"decimated"}],

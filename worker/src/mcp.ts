@@ -7,6 +7,7 @@ import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries } from "./devices";
 import type { Env, UserProps } from "./env";
 import { DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, SCPI_ACTION, toMcpContent } from "./protocol";
+import { MAX_BATCH, scpiBatch } from "./scpibatch";
 
 type ToolResult = { content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[]; isError?: boolean };
 
@@ -127,20 +128,30 @@ export function createServer(env: Env): McpServer {
     "scpi",
     {
       description:
-        "Send a raw SCPI command to a device that supports SCPI. Queries (header ending in '?', e.g. *IDN?) return the answer; other commands return OK. On read-only devices only queries are allowed.",
+        "Send raw SCPI to a device that supports SCPI. Queries (header ending in '?', e.g. *IDN?) return the answer; other commands return OK. On read-only devices only queries are allowed. " +
+        `Several commands: pass commands (a list, at most ${MAX_BATCH}) instead of command; each is sent in turn and, with check_errors (default true), the instrument's error queue (:SYSTem:ERRor?) is read after it, because many instruments report an invalid command only there. The batch stops at the first failure unless stop_on_error is false. The result lists each command with its answer or error.`,
       inputSchema: z.object({
         device_id: deviceIdSchema,
-        command: z.string().min(1).max(4096),
+        command: z.string().min(1).max(4096).optional(),
+        commands: z.array(z.string().min(1).max(4096)).min(1).max(MAX_BATCH).optional(),
+        check_errors: z.boolean().optional().describe("with commands: read :SYSTem:ERRor? after each command (default true)"),
+        stop_on_error: z.boolean().optional().describe("with commands: stop at the first failed command (default true)"),
         timeout_ms: z.number().int().min(100).max(MAX_TIMEOUT_MS).optional(),
       }),
     },
-    async ({ device_id, command, timeout_ms }) => {
+    async ({ device_id, command, commands, check_errors, stop_on_error, timeout_ms }) => {
       const err = await ensureDevice(device_id);
       if (err) return text(err, true);
-      const args: Record<string, unknown> = { command };
-      if (timeout_ms) args.timeout_ms = timeout_ms;
-      const r = await hub(env, device_id).call({ deviceId: device_id, action: "scpi", args, timeoutMs: timeout_ms ? timeout_ms + 1000 : undefined, caller: caller(), tool: "scpi", source: "mcp" });
-      return deviceResult(r);
+      if ((command === undefined) === (commands === undefined)) return text("give either command or commands", true);
+      const one = (cmd: string) => {
+        const args: Record<string, unknown> = { command: cmd };
+        if (timeout_ms) args.timeout_ms = timeout_ms;
+        return hub(env, device_id).call({ deviceId: device_id, action: "scpi", args, timeoutMs: timeout_ms ? timeout_ms + 1000 : undefined, caller: caller(), tool: "scpi", source: "mcp" });
+      };
+      if (command !== undefined) return deviceResult(await one(command));
+      const r = await scpiBatch(one, commands!, check_errors !== false, stop_on_error !== false);
+      const summary = { sent: r.entries.filter((e) => !e.skipped).length, failed: r.failed, results: r.entries };
+      return { content: [{ type: "text", text: JSON.stringify(summary, null, 1) }, ...toMcpContent(r.images)], ...(r.failed ? { isError: true } : {}) };
     },
   );
 

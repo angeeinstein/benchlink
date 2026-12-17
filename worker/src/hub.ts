@@ -361,8 +361,20 @@ export class DeviceHub extends DurableObject<Env> {
     }
 
     // A new connection replaces the old one. A screen stream belonged to the old connection.
-    if (this.deviceSockets().some((o) => o !== ws && (o.deserializeAttachment() as Attachment | null)?.welcomed)) {
+    const replaced = this.deviceSockets().filter((o) => o !== ws && (o.deserializeAttachment() as Attachment | null)?.welcomed);
+    if (replaced.length) {
       await this.endViewers("the device reconnected");
+      // Usually the same agent reconnecting; two agents using one device key (say the PC agent and
+      // the app on the instrument) take turns this way, so the owner sees it in the device's events.
+      const before = (replaced[0].deserializeAttachment() as Attachment).agentVersion ?? null;
+      const now = typeof msg.agent_version === "string" ? msg.agent_version.slice(0, 100) : null;
+      // A reconnect after a network glitch replaces a stale connection of the same agent: info.
+      // Another agent (e.g. PC agent and the app) is worth a warning: they would take turns.
+      if (before !== now) {
+        await this.storeEvent("connection_replaced", { previous_agent: before, new_agent: now, hint: "two different agents use this device's key and replace each other: stop one, or give it its own device" }, "warning");
+      } else {
+        await this.storeEvent("connection_replaced", { previous_agent: before, new_agent: now }, "info");
+      }
     }
     for (const other of this.deviceSockets()) {
       if (other === ws) continue;
@@ -451,8 +463,12 @@ export class DeviceHub extends DurableObject<Env> {
     if (!name) throw new ProtocolError("bad_message", "event needs a name");
     let data = (msg.data ?? null) as JsonValue;
     if (JSON.stringify(data).length > MAX_EVENT_BYTES) data = { truncated: true };
+    await this.storeEvent(name, data, normalizeLevel(msg.level));
+  }
+
+  private async storeEvent(name: string, data: JsonValue, level: StoredEvent["level"]): Promise<void> {
     const events = ((await this.ctx.storage.get<StoredEvent[]>("events")) ?? []).slice(-(MAX_EVENTS - 1));
-    events.push({ ts: new Date().toISOString(), name, data, level: normalizeLevel(msg.level) });
+    events.push({ ts: new Date().toISOString(), name, data, level });
     await this.ctx.storage.put("events", events);
   }
 

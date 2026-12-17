@@ -27,6 +27,60 @@ Quirks seen on the instrument:
 - Several `:MEASure:ITEM?` queries chained with `;` in one command all return the value of the
   **last** item. Query measurements one at a time (the `measure` action does).
 
+## Field test 2026-12-16/17 (MHO934, Android app and PC agent)
+
+Behaviour found while driving the scope through benchlink, including its generator (AFG):
+
+- **Out-of-range values are clamped silently**, without an SCPI error: `:CHAN1:SCAL 100` → 10,
+  `:SOUR1:FREQ 500e6` → 100e6, `:SOUR1:VOLT:AMPL 20` → 10 Vpp. Always read back. The driver's raw
+  `scpi` reads generator setpoints back after setting them (`generator_readback`) and can refuse
+  values beyond limits from the agent config (`generator_max_vpp`, `generator_max_frequency_hz`,
+  `generator_max_abs_v`) before anything is sent.
+- **Unknown queries get no answer at all** (e.g. `:SOURce1:OUTPut:IMPedance?`): the read times out.
+  The error is only in `:SYSTem:ERRor?`, which the driver reads after a timeout and reports. Invalid
+  enum values likewise (e.g. `-222` for `:FUNC ECG`). Every SCPI error also shows a "Remote Cmd
+  Error" message on the scope's screen. The MCP `scpi` tool takes a list of `commands` and reads the
+  error queue after each one.
+- Command names found by trial: `:LA:ENABle` (not `:LA:STATe` → -100), `:MEASure:DELete` (not
+  `:MEASure:CLEar ALL` → -108).
+- Generator function names: `SIN, SQU, RAMP, NOIS, DC, ARB, EXPR, EXPF, ECG1, GAUS, LOR, HAV, SINC`.
+  Output impedance is `:SOURce<n>:IMPedance OMEG|FIFTy` (`:OUTPut:IMPedance` and `:OUTPut:LOAD` do
+  not exist). `:SOURce<n>:OUTPut:STATe OFF` (the emergency stop) verified.
+- Modulation (`:SOURce<n>:MOD:...`) only works with basic waveforms (e.g. `SIN`); with `ECG1` or
+  `ARB` the commands are accepted without error and ignored.
+- `:SOURce<n>:PHASe:SYNChronize` aligns the carriers only; the two internal modulation sources keep a
+  fixed offset (about 8 % of the modulation period).
+- ARB files: plain text, one value per line, floats fine, 16384 points worked. The scope normalises
+  each file (min..max → the set amplitude/offset); absolute values in the file are ignored. Changing
+  `:VOLTage:HIGH`/`:LOW` after loading de-synchronises the two channels permanently (about 1/4
+  period); `SYNChronize` and `:PHASe` do not fix it, re-loading both files and `SYNChronize` does.
+  `AMPLitude`/`OFFSet` set before loading (and `OFFSet` changed after) are fine. The files have to
+  be in `/data/UserData` on the scope (`C:/` for `:SOURce<n>:LOAD:ARBitrary`); SCPI cannot upload
+  them.
+- XY: `:TIMebase:XY:ENABle ON` opens the XY window next to the YT view; `:TIMebase:XY:X` and `:Y`
+  select the channels. Lissajous figures and ARB drawings worked.
+- Edge trigger at 0 V on a slow, slightly noisy sine fires on the wrong slope about 25 % of the
+  time; a screenshot and `:WAV:DATA?` can then show different acquisitions (looks like an inverted
+  channel). `:TRIGger:NREJect ON` fixed it; `get_settings` now reports slope, coupling and noise
+  reject.
+- Verified working: `:ACQ:TYPE AVER` with `:ACQ:AVER 16`, `:ACQ:MDEP 1M` and `10M`,
+  `:CHAN<n>:PROB 10` (conversion right in data, measure and `get_settings`), `:CHAN<n>:INV`,
+  `:MATH1:OPER MULT` with `:SOUR1`/`:SOUR2`/`:DISP` (a math preamble with a non-zero `yorigin`
+  converts correctly), `:BUS1:MODE RS232`, `:DISP:DATA? PNG`.
+- `:BUS1:DATA?` returns the decoded table as text inside a binary block; the driver returns
+  printable blocks as text. Large binary blocks in raw `scpi` (e.g. RAW `:WAV:DATA?`) are cut to
+  their first 64 bytes with a pointer to `get_waveform`.
+- RAW reads: 1,000,000 points take 1.6 s in the Android app on the scope (2.0 s from a PC over the
+  LAN). The preamble's `points` reflects the last `:WAV:STARt`/`:STOP` window, not the record:
+  `get_waveform` reports the record length (`record_points`, and `preamble.points`) and whether it
+  read everything (`truncated`, at most `raw_max_points` per call).
+- NORM reads: the driver reads the whole screen (1000 points, `:WAV:STARt 1`/`:STOP 1000`) and
+  cuts `start`/`points` itself, with the time axis shifted by `start` (`:WAV:STARt`/`:STOP` in NORM
+  gave a window about 20 points off on the instrument).
+- The scope always boots with default settings (generator off, 5 Vpp / 1 kHz sine preset, CH1
+  50 mV/div, 2 µs/div); it does not restore the last state. It delivers `BOOT_COMPLETED` to apps:
+  the benchlink app was connected about 4 s after boot.
+
 ## Transport
 
 - Raw TCP socket, port 5555, commands terminated with `\n`.
@@ -96,9 +150,16 @@ PWIDth NWIDth PDUTy NDUTy TVMAX TVMIN PSLewrate NSLewrate VUPPer VMID VLOWer PVR
 PEDGes NEDGes RRDelay RFDelay FRDelay FFDelay RRPHase RFPHase FRPHase FFPHase ACRMs`.
 Sources: `CHANnel1..4`, `MATH1..4`, `D0..D15`. Delay/phase items take two sources.
 
-The query form only reads; the non-query form `:MEASure:ITEM <item>,<src>` adds the item to the
-screen and is not needed. Invalid measurements (e.g. no signal) usually return a very large value
-such as `9.9E37`; the driver reports these as `null`.
+**The query is not read-only** (field test, see below): `:MEASure:ITEM?` adds the item to the
+measurement panel and switches its source on (measuring `CHAN3` turns CH3 on, measuring `D0` turns
+the whole logic analyser on). The `measure` action is therefore `mutating`; it switches a source
+that was off back off afterwards (`:CHANnel<n>:DISPlay OFF`, `:LA:ENABle OFF`) and reports that in
+`restored`. It does not delete the panel item (`:MEASure:DELete` would also remove the owner's own).
+
+Invalid measurements (e.g. no signal) usually return a very large value such as `9.9E37`; the driver
+reports these as `null`. The first value after a setting change is often invalid: the driver tries
+once more after 0.3 s. Delay and phase items without a second source silently use one the scope
+chooses, so the driver requires `source2` for them. Phase is in degrees (`unit` in the result).
 
 ## Settings used by `get_settings`
 
@@ -112,7 +173,9 @@ such as `9.9E37`; the driver reports these as `null`.
 | `:TRIGger:SWEep?` | `AUTO`, `NORM`, `SING` |
 | `:TRIGger:MODE?` | `EDGE`, … |
 | `:TRIGger:EDGE:SOURce?`, `:TRIGger:EDGE:LEVel?` | for edge trigger |
+| `:TRIGger:EDGE:SLOPe?`, `:TRIGger:COUPling?`, `:TRIGger:NREJect?` | slope, coupling, noise reject |
 | `:CHANnel<n>:DISPlay?`, `:SCALe?`, `:OFFSet?`, `:COUPling?`, `:PROBe?` | per channel |
+| `:SOURce<n>:OUTPut:STATe?`, `:FUNCtion?`, `:FREQuency?`, `:VOLTage:AMPLitude?`, `:VOLTage:OFFSet?` | generator, `n` = 1, 2 (option `generator_channels`, 0 for none) |
 
 ## Run control
 

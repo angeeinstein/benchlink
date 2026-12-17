@@ -31,6 +31,15 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
     private val csvMaxBytes = options.num("csv_max_bytes")?.toInt() ?: 100_000
     private val screenshotTimeoutS = options.num("screenshot_timeout_s") ?: 10.0
     private val estop: List<String> = if ("emergency_stop_commands" in options) emergencyStopCommands else DEFAULT_ESTOP
+    private val generatorChannels = options.num("generator_channels")?.toInt() ?: 2 // built-in AFG outputs
+    // optional generator limits, checked on raw SCPI before anything is sent (options)
+    private val genLimits: Map<String, Double?> = mapOf(
+        "ampl" to options.num("generator_max_vpp"),
+        "freq" to options.num("generator_max_frequency_hz"),
+        "offs" to options.num("generator_max_abs_v"),
+        "high" to options.num("generator_max_abs_v"),
+        "low" to options.num("generator_max_abs_v"),
+    )
 
     init {
         // replaces the generic one: the MHO900's generator outputs off unless configured otherwise
@@ -38,7 +47,24 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
             if (estop.isEmpty()) "No emergency stop commands are configured for this device; nothing was sent."
             else runEmergencyCommands(estop)
         }
-        action(ActionSpec("screenshot", "Capture the current screen as a PNG image.")) {
+        // raw SCPI with generator limits and read-back
+        action(ActionSpec("scpi", "Send a raw SCPI command; queries return the answer.", SCPI_SCHEMA, mutating = true)) { a ->
+            scpiWithLimits(a.str("command"), a.num("timeout_ms")?.let { it / 1000.0 })
+        }
+        action(ActionSpec(
+            "screenshot",
+            "Capture the current screen as a PNG image. delay_ms waits first, e.g. after a change at a " +
+                "slow timebase, in roll mode or XY, where the screen needs a few seconds to show it.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("delay_ms") { put("type", "integer"); put("minimum", 0); put("maximum", 30000); put("default", 0) }
+                }
+                put("additionalProperties", false)
+            },
+        )) { a ->
+            val delayMs = a.num("delay_ms")?.toLong() ?: 0L
+            if (delayMs > 0) delay(delayMs)
             val data = try {
                 scpiClient.queryBlock(":DISPlay:DATA? PNG", screenshotTimeoutS)
             } catch (e: ScpiException) {
@@ -53,31 +79,26 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         action(ActionSpec(
             "measure",
             "Read one of the scope's built-in measurements (:MEASure:ITEM?). Returns null if the " +
-                "measurement is invalid (e.g. no edges). Delay/phase items need source2.",
+                "measurement is invalid (e.g. no edges); value with its unit (phase in degrees). Delay and " +
+                "phase items need source2. On the scope this adds the item to the measurement panel and " +
+                "switches the source on; a source that was off is switched off again afterwards.",
             schema(
                 "item" to enumOf(MEASURE_ITEMS),
                 "source" to enumOf(MEASURE_SOURCES, default = "CHAN1"),
                 "source2" to enumOf(MEASURE_SOURCES),
                 required = listOf("item"),
             ),
-        )) { a ->
-            val item = a.str("item")
-            val source = a.str("source")
-            val source2 = a.strOrNull("source2")
-            var cmd = ":MEASure:ITEM? $item,${SCPI_SOURCE[source] ?: source}"
-            if (source2 != null) cmd += ",${SCPI_SOURCE[source2] ?: source2}"
-            val ans = scpi { queryText(cmd) }
-            Protocol.jsonContent(buildJsonObject {
-                put("item", item); put("source", source); put("source2", source2?.let { JsonPrimitive(it) } ?: JsonNull)
-                put("value", num(ans)); put("raw", ans)
-            })
-        }
+            mutating = true, // adds the item to the panel and switches its sources on (restored if they were off)
+        )) { a -> measure(a) }
         action(ActionSpec("get_settings", "Compact JSON with timebase, acquisition, trigger and per-channel settings.")) { getSettings() }
         action(ActionSpec(
             "get_waveform",
             "Read a channel's waveform, converted to volts/seconds. Only changes the waveform export " +
                 "settings (:WAV:SOUR/MODE/FORM/POIN/STAR/STOP), not the acquisition. mode NORM reads the " +
-                "screen (<= 1000 points); RAW reads the acquisition memory and needs the scope stopped. " +
+                "screen (1000 points); RAW reads the acquisition memory and needs the scope stopped (at most " +
+                "raw_max_points per call, default 1,000,000: truncated=true says more is in memory, read it " +
+                "with start/points). start (1-based) and points select a window in both modes; " +
+                "record_points is the length of the screen or memory record. " +
                 "output: summary (default; min/max/mean/RMS/Vpp/frequency), decimated (at most max_points " +
                 "voltages, default 100: time axis as t0_s plus dt_s, or with more points a min/max " +
                 "envelope per bucket of bucket_s) or csv (size-capped).",
@@ -95,6 +116,79 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
             },
         )) { a -> getWaveform(a) }
     }
+
+    private suspend fun measure(a: JsonObject): JsonObject {
+        val item = a.str("item")
+        val source = a.str("source")
+        val source2 = a.strOrNull("source2")
+        if ((item.endsWith("DELAY") || item.endsWith("PHASE")) && source2 == null) {
+            throw ActionException("$item compares two sources: give source2 (else the scope picks one itself)")
+        }
+        var cmd = ":MEASure:ITEM? $item,${SCPI_SOURCE[source] ?: source}"
+        if (source2 != null) cmd += ",${SCPI_SOURCE[source2] ?: source2}"
+        val restored = mutableListOf<String>()
+        fun isOff(v: JsonElement) = v is JsonPrimitive && v !is JsonNull && (v.content == "0" || v.content == "OFF")
+        val ans = scpi {
+            // what the measurement switches on (a channel's display, the logic analyser)
+            val off = mutableListOf<String>()
+            for (x in listOfNotNull(source, source2).distinct()) {
+                if (x.startsWith("CHAN")) {
+                    if (isOff(num(queryText(":CHANnel${x.substring(4)}:DISPlay?")))) off += ":CHANnel${x.substring(4)}:DISPlay OFF"
+                } else if (x.startsWith("D") && ":LA:ENABle OFF" !in off) {
+                    if (isOff(num(queryText(":LA:ENABle?")))) off += ":LA:ENABle OFF"
+                }
+            }
+            var ans = queryText(cmd)
+            if (num(ans) is JsonNull) {
+                delay(MEASURE_RETRY_MS)
+                ans = queryText(cmd)
+            }
+            for (c in off) {
+                write(c)
+                queryText(c.substringBefore(' ') + "?") // confirms it (and keeps the order)
+                restored += c
+            }
+            ans
+        }
+        return Protocol.jsonContent(buildJsonObject {
+            put("item", item); put("source", source); put("source2", source2?.let { JsonPrimitive(it) } ?: JsonNull)
+            put("value", num(ans)); put("unit", measureUnit(item)?.let { JsonPrimitive(it) } ?: JsonNull); put("raw", ans)
+            if (restored.isNotEmpty()) put("restored", JsonArray(restored.map { JsonPrimitive(it) }))
+        })
+    }
+
+    private suspend fun scpiWithLimits(command: String, timeoutS: Double?): List<JsonObject> {
+        val sets = ScpiText.splitCommands(command).mapNotNull { generatorSetpoint(it) }
+        for ((n, kind, arg) in sets) {
+            val limit = genLimits[kind] ?: continue
+            val v = parseScpiNumber(arg, freq = kind == "freq")
+            val name = mapOf("ampl" to "amplitude", "freq" to "frequency", "offs" to "offset", "high" to "high level", "low" to "low level")[kind]
+            if (v == null) throw ActionException("refused: generator $name '$arg' is not a number, and a limit is set for it (options in the agent config)")
+            if (kotlin.math.abs(v) > limit) {
+                val unit = mapOf("ampl" to "Vpp", "freq" to "Hz")[kind] ?: "V"
+                throw ActionException("refused: generator $name $arg on SOURce$n exceeds the limit ${fmtLimit(limit)} $unit set in the agent config; nothing was sent")
+            }
+        }
+        val content = rawScpi(command, timeoutS)
+        if (sets.isEmpty()) return content
+        // the MHO900 clamps out-of-range values silently: say what it actually took
+        val readback = LinkedHashMap<String, JsonElement>()
+        try {
+            for ((n, kind, arg) in sets.distinct()) {
+                readback["SOUR$n:$kind"] = buildJsonObject {
+                    put("sent", arg); put("now", num(scpiClient.queryText(GEN_QUERY.getValue(kind).replace("{n}", n.toString()), 2.0)))
+                }
+            }
+        } catch (e: ScpiException) {
+            readback["error"] = JsonPrimitive("read-back failed: ${e.message}")
+        }
+        return content + Protocol.jsonContent(buildJsonObject {
+            put("generator_readback", JsonObject(readback))
+            put("note", "the instrument clamps values it cannot set without an error: compare sent and now")
+        })
+    }
+
+    private fun fmtLimit(d: Double) = if (d == Math.floor(d) && kotlin.math.abs(d) < 1e15) d.toLong().toString() else d.toString()
 
     private suspend fun simple(cmd: String): JsonObject {
         // The MHO934 reports the new trigger status a few hundred ms after the command, so poll
@@ -134,6 +228,16 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
             "mode" to ":TRIGger:MODE?",
             "source" to ":TRIGger:EDGE:SOURce?",
             "level_v" to ":TRIGger:EDGE:LEVel?",
+            "slope" to ":TRIGger:EDGE:SLOPe?",
+            "coupling" to ":TRIGger:COUPling?",
+            "noise_reject" to ":TRIGger:NREJect?",
+        )
+        val gen = linkedMapOf(
+            "output" to ":SOURce{n}:OUTPut:STATe?",
+            "function" to ":SOURce{n}:FUNCtion?",
+            "frequency_hz" to ":SOURce{n}:FREQuency?",
+            "amplitude_vpp" to ":SOURce{n}:VOLTage:AMPLitude?",
+            "offset_v" to ":SOURce{n}:VOLTage:OFFSet?",
         )
         val errors = mutableListOf<String>()
         val out = scpiClient.locked {
@@ -160,6 +264,15 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
                     chans["CHAN$n"] = JsonObject(ch)
                 }
                 put("channels", JsonObject(chans))
+                if (generatorChannels > 0) {
+                    val g = LinkedHashMap<String, JsonElement>()
+                    for (n in 1..generatorChannels) {
+                        val one = LinkedHashMap<String, JsonElement>()
+                        for ((k, cmd) in gen) one[k] = get(cmd.replace("{n}", n.toString()))
+                        g["SOUR$n"] = JsonObject(one)
+                    }
+                    put("generator", JsonObject(g))
+                }
             }
         }
         val result = LinkedHashMap(out)
@@ -179,6 +292,7 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         lateinit var pre: Waveform.Preamble
         lateinit var raw: IntArray
         var startIndex = 0
+        var available = 0
         try {
             scpiClient.locked {
                 if (mode == "RAW") {
@@ -194,14 +308,24 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
                 write(":WAVeform:MODE $mode")
                 write(":WAVeform:FORMat WORD")
                 if (mode == "NORM") {
-                    write(":WAVeform:POINts ${minOf(points ?: 1000, 1000)}")
+                    // the whole screen, then the window here: the same whatever the scope does with
+                    // STARt/STOP in NORM (and no leftovers from an earlier RAW read)
+                    write(":WAVeform:POINts $NORM_POINTS")
+                    write(":WAVeform:STARt 1")
+                    write(":WAVeform:STOP $NORM_POINTS")
                     pre = parsePre(queryText(":WAVeform:PREamble?"))
-                    raw = Waveform.decodeWords(queryBlock(":WAVeform:DATA?", 10.0), littleEndian)
+                    val screen = Waveform.decodeWords(queryBlock(":WAVeform:DATA?", 10.0), littleEndian)
+                    available = screen.size
+                    val first = maxOf(1, start)
+                    if (first > available) throw ActionException("start $first is beyond the $available points on the screen")
+                    val n = minOf(points ?: available, available - first + 1)
+                    raw = screen.copyOfRange(first - 1, first - 1 + n)
+                    startIndex = first - 1
                 } else {
                     pre = parsePre(queryText(":WAVeform:PREamble?"))
                     // Points in memory: :ACQuire:MDEPth? when numeric, else the preamble.
                     val depth = (num(queryText(":ACQuire:MDEPth?")) as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()
-                    val available = if (depth != null && depth > 0) depth.toInt() else pre.points
+                    available = if (depth != null && depth > 0) depth.toInt() else pre.points
                     val first = maxOf(1, start)
                     if (first > available) throw ActionException("start $first is beyond the $available points in memory")
                     val n = minOf(points ?: available, available - first + 1, rawMaxPoints)
@@ -217,10 +341,23 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         val meta = LinkedHashMap<String, JsonElement>()
         meta["channel"] = JsonPrimitive(channel)
         meta["mode"] = JsonPrimitive(mode)
-        meta["preamble"] = pre.toJson()
+        var preamble = pre.toJson()
+        if (mode == "RAW" && pre.points != available) {
+            // the scope's preamble reflects the last STARt/STOP window, not the record
+            preamble = JsonObject(preamble + ("points" to JsonPrimitive(available)) + ("points_reported" to JsonPrimitive(pre.points)))
+        }
+        val wanted = minOf(points ?: available, available - startIndex)
+        meta["preamble"] = preamble
+        meta["record_points"] = JsonPrimitive(available)
+        meta["start"] = JsonPrimitive(startIndex + 1)
+        meta["points_read"] = JsonPrimitive(volts.size)
+        meta["truncated"] = JsonPrimitive(volts.size < wanted)
         meta["read_time_s"] = JsonPrimitive(Math.round((System.nanoTime() - t0) / 1e6) / 1000.0)
-        if (mode == "RAW" && points == null && pre.points > rawMaxPoints) {
-            meta["note"] = JsonPrimitive("memory holds ${pre.points} points; read the first ${volts.size} (raw_max_points)")
+        if (volts.size < wanted) {
+            meta["note"] = JsonPrimitive(
+                "read ${volts.size} of $wanted points from point ${startIndex + 1} (limit raw_max_points = " +
+                    "$rawMaxPoints); read the rest with start = ${startIndex + 1 + volts.size}",
+            )
         }
         return when (output) {
             "summary" -> Protocol.jsonContent(JsonObject(meta + ("summary" to Waveform.summarize(volts, pre, startIndex))))
@@ -270,6 +407,63 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         val MEASURE_SOURCES = CHANNELS + (0 until 16).map { "D$it" }
         val SCPI_SOURCE = (1..4).associate { "CHAN$it" to "CHANnel$it" }
         val DEFAULT_ESTOP = listOf(":SOURce1:OUTPut:STATe OFF", ":SOURce2:OUTPut:STATe OFF")
+        const val NORM_POINTS = 1000 // NORM reads the screen: 1000 points
+        const val MEASURE_RETRY_MS = 300L // the first value after a setting change is often invalid: one retry
+
+        /** Unit of a :MEASure:ITEM? result (phase in degrees). */
+        fun measureUnit(item: String): String? = when {
+            item.endsWith("PHASE") -> "deg"
+            item.endsWith("DELAY") || item in setOf("PERIOD", "RTIME", "FTIME", "PWIDTH", "NWIDTH", "TVMAX", "TVMIN") -> "s"
+            item == "FREQUENCY" -> "Hz"
+            item in setOf("PDUTY", "NDUTY", "OVERSHOOT", "PRESHOOT") -> "%"
+            item in setOf("MAREA", "MPAREA") -> "V*s"
+            item in setOf("PSLEWRATE", "NSLEWRATE") -> "V/s"
+            item in setOf("PPULSES", "NPULSES", "PEDGES", "NEDGES") -> null // counts
+            else -> "V"
+        }
+
+        // Generator setpoints in raw SCPI (short or long form, any case): what limits and read-back cover.
+        private val GEN_SET_RE = Regex(
+            "^:?SOUR(?:CE)?([12])?:(?:" +
+                "(?<freq>FREQ(?:UENCY)?(?::FIX(?:ED)?)?)" +
+                "|VOLT(?:AGE)?(?::LEV(?:EL)?)?(?::IMM(?:EDIATE)?)?(?:(?<ampl>:AMPL(?:ITUDE)?)|(?<offs>:OFFS(?:ET)?)|(?<high>:HIGH)|(?<low>:LOW))?" +
+                ")$",
+            RegexOption.IGNORE_CASE,
+        )
+        val GEN_QUERY = mapOf(
+            "freq" to ":SOURce{n}:FREQuency?", "ampl" to ":SOURce{n}:VOLTage:AMPLitude?", "offs" to ":SOURce{n}:VOLTage:OFFSet?",
+            "high" to ":SOURce{n}:VOLTage:HIGH?", "low" to ":SOURce{n}:VOLTage:LOW?",
+        )
+        private val SI = mapOf("G" to 1e9, "MA" to 1e6, "K" to 1e3, "M" to 1e-3, "U" to 1e-6, "N" to 1e-9)
+
+        /** A SCPI number with optional SI prefix and unit (5, 5V, 500mV, 1kHz, 1MHz, 1E3); null if it is
+         *  not one (MAX, MIN, ...). As in SCPI, M is milli, except MHZ (mega). */
+        fun parseScpiNumber(text: String, freq: Boolean = false): Double? {
+            val m = Regex("""\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*([A-Za-z]*)\s*""").matchEntire(text) ?: return null
+            val v = m.groupValues[1].toDouble()
+            var unit = m.groupValues[2].uppercase()
+            for (u in listOf("VPP", "HZ", "V")) {
+                if (unit.endsWith(u)) {
+                    if (u == "HZ" && unit == "MHZ") return v * 1e6
+                    unit = unit.dropLast(u.length)
+                    break
+                }
+            }
+            if (unit.isEmpty()) return v
+            if (freq && unit == "M") return v * 1e-3 // bare "M" on a frequency: milli, as SCPI says
+            return SI[unit]?.let { v * it }
+        }
+
+        /** (channel, kind, value text) if a SCPI command part sets a generator value. */
+        fun generatorSetpoint(part: String): Triple<Int, String, String>? {
+            val t = part.trim()
+            val header = t.substringBefore(' ')
+            val arg = if (' ' in t) t.substringAfter(' ').trim() else ""
+            val m = GEN_SET_RE.matchEntire(header) ?: return null
+            if (header.endsWith("?") || arg.isEmpty()) return null
+            val kind = listOf("freq", "ampl", "offs", "high", "low").firstOrNull { m.groups[it] != null } ?: "ampl"
+            return Triple(m.groupValues[1].toIntOrNull() ?: 1, kind, arg)
+        }
 
         /** A SCPI number as JSON like the Python driver: integers as integers, invalid (9.9E37) as null. */
         fun num(text: String): JsonElement {
