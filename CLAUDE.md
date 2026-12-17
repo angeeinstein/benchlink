@@ -2,12 +2,12 @@
 
 ## Merging into `main`
 
-- **Fixes and small improvements** (bug fixes, test or CI fixes, docs, config corrections, small
-  changes to existing behaviour): open a pull request, address CI failures and review findings
-  (Codex reviews every PR), and **merge it yourself** once CI is green, review findings are handled
-  and there is no merge conflict. No need to ask first.
-- **New features or larger changes** that the owner should try out first: open the pull request,
-  get it green, then **ask before merging**.
+- **Early development (now): merge every pull request yourself**, new features and larger changes
+  included: open the pull request, address CI failures and review findings (Codex reviews every PR;
+  re-request `@codex review` after fixing its findings), and merge once CI is green, Codex has no
+  open findings and there is no merge conflict. No need to ask first.
+- This changes once benchlink is in real use: then new features and larger changes wait for the
+  owner's OK before merging. The owner says when that point is reached.
 - Every push to `main` deploys to production (`https://benchlink.angeeinstein.stream`) through
   Cloudflare Workers Builds (root directory `worker`). There is no separate staging yet.
 
