@@ -158,6 +158,7 @@ export interface AuditQuery {
   /** Substring of the caller (case-insensitive). */
   caller?: string;
   errorsOnly?: boolean;
+  source?: "claude" | "dashboard";
   limit: number;
 }
 
@@ -173,6 +174,9 @@ export async function queryAudit(db: D1Database, q: AuditQuery): Promise<AuditRo
     binds.push(q.caller);
   }
   if (q.errorsOnly) where.push("ok = 0");
+  // who: requests from the dashboard (caller "dashboard:<login>") or from Claude (everything else)
+  if (q.source === "dashboard") where.push("caller LIKE 'dashboard:%'");
+  else if (q.source === "claude") where.push("caller NOT LIKE 'dashboard:%'");
   binds.push(Math.max(1, Math.min(500, Math.floor(q.limit) || 50)));
   const sql = `SELECT * FROM audit_log${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`;
   return (await db.prepare(sql).bind(...binds).all<AuditRow>()).results;

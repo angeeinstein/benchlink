@@ -304,8 +304,12 @@ Ideas, roughly in order:
      new key, revoke, read-only, who may run what, delete);
    - done: `/` opens the app (sign-in page in the app's look, account menu with the MCP address
      and log out); the server-rendered pages are gone (their addresses lead into the app);
+   - done (polish): Activity with quick filters (everyone, Claude, dashboard, errors) and identical
+     requests in a row folded into one line, "Show more"; the device page's jump bar; on/off
+     channels shown as ON/OFF (also in charts, as steps); charts start at the first sample and are
+     easier to read; a notice while benchlink cannot be reached; long texts wrap on phones;
    - next: the panel library (`worker/src/panels.ts`, plain JavaScript shared with the earlier
-     pages) as TypeScript components of the app; offline-friendly app shell.
+     pages) as TypeScript components of the app.
 
 The dashboard has grown to the point where a client-side app is worth it: see item 8.
 

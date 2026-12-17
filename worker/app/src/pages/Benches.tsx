@@ -22,8 +22,12 @@ export function BenchesPage() {
     <>
       <h1>Benches</h1>
       <p class="mut" style="margin-top:-6px">Pages you arrange yourself from elements of several devices, like a lab bench.</p>
+      <form class="newbench" onSubmit={create}>
+        <input value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} placeholder="New bench, e.g. Coffee machine project" maxLength={80} aria-label="Name of the new bench" />
+        <button class="primary" type="submit">Create</button>
+      </form>
       {err && <div class="notice err">{err}</div>}
-      {benches && !benches.length && <div class="empty">No bench yet.</div>}
+      {benches && !benches.length && <div class="empty">No bench yet. Give it a name above and create it; then add elements from the library.</div>}
       <div class="cards">
         {(benches ?? []).map((b) => (
           <a class="card bench-item" href={"/app/benches/" + encodeURIComponent(b.id)} data-bench={b.id}>
@@ -35,10 +39,6 @@ export function BenchesPage() {
           </a>
         ))}
       </div>
-      <form class="newbench" onSubmit={create}>
-        <input value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} placeholder="New bench, e.g. Coffee machine project" maxLength={80} aria-label="Name of the new bench" />
-        <button class="primary" type="submit">Create</button>
-      </form>
     </>
   );
 }

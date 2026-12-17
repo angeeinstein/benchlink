@@ -346,10 +346,12 @@ const BLP = (() => {
   }
 
   // Big measured value.
-  function readout(label, unit, dec) {
-    const b = el("b", {}, "–", unit ? el("small", {}, unit) : null);
+  // onOff: a 1/0 channel (telemetry/1: <output>.on) shown as ON or OFF
+  const isOnOff = (name) => /(^|\.)on$/.test(name || "");
+  function readout(label, unit, dec, onOff) {
+    const b = el("b", {}, "–", unit && !onOff ? el("small", {}, unit) : null);
     const node = el("div", { class: "ro" }, b, el("span", {}, label));
-    return { node, set(v) { b.firstChild.textContent = fmt(v, dec); }, hot(h) { node.classList.toggle("hot", !!h); } };
+    return { node, set(v) { b.firstChild.textContent = onOff ? (v == null ? "–" : v ? "ON" : "OFF") : fmt(v, dec); }, hot(h) { node.classList.toggle("hot", !!h); } };
   }
 
   // -- previews: small drawings for the bench's panel picker ------------------------------------------
@@ -748,7 +750,7 @@ const BLP = (() => {
     render(dev) {
       const box = el("div", { class: "panel ros", "data-panel": "readouts" });
       const ro = new Map();
-      for (const c of dev.telemetry.slice(0, 24)) { const r = readout(c.label || c.name, c.unit || "", "auto"); ro.set(c.name, r); box.append(r.node); }
+      for (const c of dev.telemetry.slice(0, 24)) { const r = readout(c.label || c.name, c.unit || "", "auto", isOnOff(c.name)); ro.set(c.name, r); box.append(r.node); }
       const age = el("div", { class: "mut", style: "font-size:12px;flex-basis:100%" });
       box.append(age);
       const show = (latest) => {
@@ -771,7 +773,7 @@ const BLP = (() => {
     preview: (dev, p) => pv.value(((dev.telemetry || []).find((c) => c.name === p.key) || {}).unit || ""),
     render(dev, p) {
       const c = (dev.telemetry || []).find((x) => x.name === p.key) || { name: p.key };
-      const r = readout(c.label || c.name, c.unit || "", "auto");
+      const r = readout(c.label || c.name, c.unit || "", "auto", isOnOff(c.name));
       const age = el("div", { class: "mut", style: "font-size:11px" });
       const box = el("div", { class: "panel valp", "data-panel": "value" }, r.node, age);
       let last = "";

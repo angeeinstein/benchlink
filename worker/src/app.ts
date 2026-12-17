@@ -427,7 +427,8 @@ async function activityData(env: Env, q: (k: string) => string | undefined) {
     limit: [50, 100, 200, 500].includes(Number(q("limit"))) ? Number(q("limit")) : 100,
   };
   const devices = await db.listDevices(env.DB);
-  const audit = await db.queryAudit(env.DB, { deviceId: filters.device || undefined, caller: filters.caller || undefined, errorsOnly: filters.errors, limit: filters.limit });
+  const source = q("source") === "claude" || q("source") === "dashboard" ? (q("source") as "claude" | "dashboard") : undefined;
+  const audit = await db.queryAudit(env.DB, { deviceId: filters.device || undefined, caller: filters.caller || undefined, errorsOnly: filters.errors, limit: filters.limit, source });
   const ids = filters.device ? [filters.device] : devices.map((d) => d.id);
   const events = (
     await Promise.all(

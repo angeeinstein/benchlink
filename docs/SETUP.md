@@ -181,7 +181,9 @@ The round button with your initial (top right) shows the address to add benchlin
 (`https://<host>/mcp`) and **Log out**.
 
 Requests from the dashboard use the same queue, read-only rules and audit log as Claude's (caller
-`dashboard:<login>`). **Activity** shows the audit log with filters and the device events.
+`dashboard:<login>`). **Activity** shows the audit log and the device events, with quick filters
+(everyone, Claude, the dashboard, errors only, one device); identical requests in a row are shown
+as one line with a count.
 
 To try a power supply without hardware, add a device (e.g. `psu-sim`) and give it the driver
 `sim_psu` in the agent (commented example in `agent/agent.example.toml`). It has hard limits that

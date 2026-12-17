@@ -483,6 +483,11 @@ def app_check(admin: "Browser", csrf: str) -> None:
     check("app: /dashboard/api/me gives the login and the CSRF token", me.get("login") == "alice" and me.get("csrf") == csrf, str(me)[:100])
     act = json.loads(admin.request("GET", HUB + "/dashboard/api/activity?device=mho934&limit=50")[2])
     check("app: the activity API filters by device", act["audit"] and all(a["device_id"] == "mho934" for a in act["audit"]), str(act)[:200])
+    dash = json.loads(admin.request("GET", HUB + "/dashboard/api/activity?source=dashboard&limit=200")[2])["audit"]
+    claude = json.loads(admin.request("GET", HUB + "/dashboard/api/activity?source=claude&limit=200")[2])["audit"]
+    check("app: the activity API filters by who made the request (dashboard or Claude)",
+          dash and claude and all(a["caller"].startswith("dashboard:") for a in dash) and not any(a["caller"].startswith("dashboard:") for a in claude),
+          f"{len(dash)} {len(claude)}")
     post = lambda path, body, h=None: admin.request("POST", HUB + path, json.dumps(body), dict({"Content-Type": "application/json", "Origin": HUB, "X-CSRF-Token": csrf}, **(h or {})))  # noqa: E731
     st, _, b = post("/dashboard/api/benches", {"name": "app bench"})
     bid = json.loads(b).get("id")

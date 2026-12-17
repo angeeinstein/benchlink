@@ -1,13 +1,14 @@
 // One device: state and emergency stop, its picture (screen or camera), controls, live values with
 // charts, actions, SCPI console, measurement history, recent requests and events.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { foldRuns, whenText, whoText } from "../activityText";
 import { Manage } from "./DeviceManage";
 import BLP, { type PanelDev } from "virtual:panels";
 import { api, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
 import { ContentItems, Result, Zoomable } from "../components/Content";
 import { PanelMount } from "../components/PanelMount";
 import { TeleChart, type Pt } from "../components/TeleChart";
-import { ago, every, fmtNum } from "../util";
+import { ago, every, fmtChannel, isOnOff } from "../util";
 
 const human = (n: string) => n.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 const accessOf = (a: ActionSpec): Access => a.access ?? "normal";
@@ -75,7 +76,6 @@ export function DevicePage({ id }: { id: string }) {
             <div class="badges">
               <span class={"badge" + (readOnly ? " warn" : "")}>{readOnly ? "read-only" : "read/write"}</span>
               {(m?.traits ?? []).map((t) => <span class="badge" title="a shared convention this device follows">{t}</span>)}
-              <a class="badge link" href="#manage">Manage</a>
             </div>
             {m?.description && <p class="mut desc">{m.description}</p>}
             {alert && <div class={"alert" + (alert.level === "alarm" ? " alarm" : "")}>{alert.level}: {alert.name} · {ago(alert.ts)}</div>}
@@ -84,11 +84,16 @@ export function DevicePage({ id }: { id: string }) {
         </div>
       </section>
 
+      <nav class="jump" aria-label="Sections of this page">
+        {([[view, "picture", view?.name === "capture" ? "Camera" : "Screen"], [panels.length > 0, "controls", "Controls"], [m?.telemetry?.length || d.telemetry_latest, "tele", "Values"], [true, "actions", "Actions"], [true, "history", "History"], [true, "recent", "Activity"], [true, "manage", "Manage"]] as [unknown, string, string][])
+          .filter(([show]) => !!show).map(([, to, label]) => <a href={"#" + to}>{label}</a>)}
+      </nav>
+
       <div class="devgrid">
         <div class="col">
           {view && <Picture id={id} spec={view} online={online} lastImage={d.last_image_id} onAccess={load} onKept={() => setHistKey((k) => k + 1)} />}
           {panels.length > 0 && (
-            <section class="card">
+            <section class="card" id="controls">
               <h2>Controls</h2>
               <div class="panels">{panels.map((p) => <PanelMount panel={p} dev={dev} log={(a, args, res) => addLog(a, args, res as CallResult)} />)}</div>
             </section>
@@ -113,13 +118,13 @@ export function DevicePage({ id }: { id: string }) {
       </div>
 
       <History id={id} key={histKey} />
-      <section class="card">
+      <section class="card" id="recent">
         <h2>Recent requests and events</h2>
         <div class="log">
-          {d.audit.map((a) => (
-            <div class={"entry" + (a.ok ? "" : " err")}>
-              <div class="l1"><span class="act">{a.action}</span><span class={a.ok ? "ok" : "bad"}>{a.ok ? "ok" : "error"}</span><span class="mut" style="margin-left:auto">{ago(a.ts)} · {a.duration_ms} ms</span></div>
-              <div class="mut">{a.caller}</div>
+          {foldRuns(d.audit).map(({ row: a, count, oldest }) => (
+            <div class={"entry" + (a.ok ? "" : " err")} data-count={count}>
+              <div class="l1"><span class="act">{a.action}</span>{count > 1 && <span class="badge" title={`${count} identical requests in a row`}>×{count}</span>}<span class={a.ok ? "ok" : "bad"}>{a.ok ? "ok" : "error"}</span><span class="mut" style="margin-left:auto">{whenText(a.ts, oldest, count, a.duration_ms)}</span></div>
+              <div class="mut">{whoText(a)}</div>
               {!a.ok && a.error && <div class="bad">{a.error.slice(0, 200)}</div>}
             </div>
           ))}
@@ -191,7 +196,7 @@ function Picture({ id, spec, online, lastImage, onAccess, onKept }: { id: string
   const order: Access[] = ["normal", "explicit", "dashboard", "none"];
   const modes: [Access, string, string][] = [["explicit", "Only when you ask", "Claude takes a picture only when you ask for one"], ["normal", "Free", "Claude takes pictures whenever it wants to"], ["none", "Off", "nobody can take pictures through benchlink"]];
   return (
-    <section class="card picture">
+    <section class="card picture" id="picture">
       <h2>{isCam ? "Camera" : "Screen"}</h2>
       {isCam && (
         <div class="seg" role="group" aria-label="Pictures for Claude">
@@ -242,7 +247,7 @@ function Telemetry({ id, channels, latest }: { id: string; channels: { name: str
     <section class="card" id="tele">
       <h2>Live values</h2>
       <div class="ros">
-        {names.slice(0, 12).map((n) => <div class="ro" data-ch={n}><b>{fmtNum(latest?.values[n])}{byName[n]?.unit && <small>{byName[n].unit}</small>}</b><span>{byName[n]?.label ?? n}</span></div>)}
+        {names.slice(0, 12).map((n) => <div class="ro" data-ch={n}><b>{fmtChannel(n, latest?.values[n])}{byName[n]?.unit && !isOnOff(n) && <small>{byName[n].unit}</small>}</b><span>{byName[n]?.label ?? n}</span></div>)}
         {!latest && <span class="mut">No telemetry received yet.</span>}
       </div>
       <div class="row bar">
@@ -252,7 +257,7 @@ function Telemetry({ id, channels, latest }: { id: string; channels: { name: str
       {/* charts: open on wide screens, folded on phones (they make the page long) */}
       <details class="chartbox" open={chartsOpen} onToggle={(e) => setChartsOpen((e.currentTarget as HTMLDetailsElement).open)}>
         <summary>Charts <span class="mut">({names.length})</span></summary>
-        <div class="charts">{names.map((n) => <TeleChart title={(byName[n]?.label ?? n) + (byName[n]?.unit ? ` [${byName[n].unit}]` : "")} pts={pts[n] ?? []} from={range[0]} to={range[1]} />)}</div>
+        <div class="charts">{names.map((n) => <TeleChart title={(byName[n]?.label ?? n) + (byName[n]?.unit ? ` [${byName[n].unit}]` : "")} pts={pts[n] ?? []} from={range[0]} to={range[1]} onOff={isOnOff(n)} />)}</div>
       </details>
     </section>
   );
@@ -272,9 +277,9 @@ function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string
     for (const list of g.values()) list.sort((x, y) => (x.ui?.order ?? 0) - (y.ui?.order ?? 0));
     return [...g.entries()];
   }, [actions]);
-  if (!actions.length) return <section class="card"><h2>Actions</h2><p class="mut">No manifest yet: the device has never connected.</p></section>;
+  if (!actions.length) return <section class="card" id="actions"><h2>Actions</h2><p class="mut">No manifest yet: the device has never connected.</p></section>;
   return (
-    <section class="card">
+    <section class="card" id="actions">
       <h2>Actions</h2>
       {groups.map(([g, list]) => {
         const inPanel = list.every((a) => covered.has(a.name));
@@ -384,7 +389,7 @@ function Scpi({ id, readOnly, online }: { id: string; readOnly: boolean; online:
     setTimeout(() => box.current && (box.current.scrollTop = box.current.scrollHeight), 0);
   }
   return (
-    <section class="card">
+    <section class="card" id="scpi">
       <details class="group"><summary>Advanced: SCPI console</summary>
         <div class="console mono" ref={box}>
           {lines.map((l) => <div><div>&gt; {l.cmd}</div>{l.refused ? <div class="bad">{l.refused}</div> : l.res && (l.res.ok ? <ContentItems items={l.res.content as ContentItem[]} /> : <div class="bad">{l.res.error}</div>)}</div>)}
@@ -412,7 +417,7 @@ function History({ id }: { id: string }) {
   const [open, setOpen] = useState<(HistoryEntry & { content: ContentItem[] }) | null>(null);
   useEffect(() => { api.history(id).then(setList, () => setList([])); }, [id]);
   return (
-    <section class="card">
+    <section class="card" id="history">
       <h2>Measurement history</h2>
       <p class="mut small" style="margin-top:-6px">The last 100 results of reading actions, from the dashboard and from Claude.</p>
       {open && (
