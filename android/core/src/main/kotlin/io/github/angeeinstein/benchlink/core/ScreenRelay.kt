@@ -53,7 +53,7 @@ class ScreenRelay(
     private var tapJob: Job? = null
     private val taps = ArrayDeque<Pair<String, String>>() // (event, message); guarded by itself
     private val tapSignal = Channel<Unit>(Channel.CONFLATED)
-    @Volatile private var control: WebSocket? = null
+    @Volatile private var control: Conn? = null
     @Volatile private var pictureSince: Long? = null // when the current stream sent its first picture
 
     // -- from the hub ---------------------------------------------------------------------------
@@ -79,7 +79,7 @@ class ScreenRelay(
     /** No input may reach the instrument once a session is over: pending taps go, and the control connection. */
     private fun dropInput() {
         synchronized(taps) { taps.clear() }
-        control?.close(1000, null)
+        control?.close()
         control = null
     }
 
@@ -122,13 +122,13 @@ class ScreenRelay(
             Log.d(tag, "remote screen: tap $msg")
             for (attempt in 1..2) {
                 try {
-                    val c = control ?: connect("$base/ws/control").ws.also { control = it }
-                    if (!c.send(msg)) throw IOException("control connection closed")
+                    val c = control ?: connect("$base/ws/control").also { control = it }
+                    if (!c.ws.send(msg)) throw IOException("control connection closed")
                     break
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) { // refused upgrade, network error, ...: this loop must go on
-                    control?.cancel()
+                    control?.close()
                     control = null
                     if (attempt == 2) Log.w(tag, "remote screen: tap not delivered: ${ScpiClient.reason(e)}")
                 }
@@ -218,12 +218,18 @@ class ScreenRelay(
                 }
             }
         } finally {
-            disp.ws.cancel()
+            disp.close()
         }
     }
 
     /** A WebSocket to the instrument; messages (String or ByteArray) arrive in [receive]. */
     private class Conn(val ws: WebSocket, private val rx: Channel<Any>) {
+        /** Ends the socket and the channel: a reader thread blocked on a full channel is released too. */
+        fun close() {
+            ws.cancel()
+            rx.cancel()
+        }
+
         suspend fun receive(): Any = try {
             val m = rx.receive()
             if (m is Throwable) throw IOException(ScpiClient.reason(m))
