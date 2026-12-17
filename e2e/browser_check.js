@@ -158,6 +158,26 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.waitForTimeout(2500);
     await page.unroute("**/dashboard/api/call");
     check("browser: a value set back while the first change is on its way is sent after it", (await status()).v_set === 9.02 && (await vNum.inputValue()) === "9.02" && (await panel.locator(".sp.pending").count()) === 0, JSON.stringify(await status()));
+    // the first of two quick changes fails: the second one is still sent
+    let failed = 0;
+    await page.route("**/dashboard/api/call", async (route) => {
+      if (!failed++) { await new Promise((r) => setTimeout(r, 700)); await route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: false, error: "test: refused", content: [], duration_ms: 1 }) }); }
+      else await route.continue();
+    });
+    await vNum.fill("10"); await vNum.press("Enter");
+    await page.waitForTimeout(150);
+    await vNum.fill("3"); await vNum.press("Enter");
+    await page.waitForTimeout(2500);
+    await page.unroute("**/dashboard/api/call");
+    check("browser: a change submitted while an earlier one fails is still sent", (await status()).v_set === 3 && (await vNum.inputValue()) === "3.00", JSON.stringify(await status()));
+    await vNum.fill("9.02"); await vNum.press("Enter");
+    await until(async () => (await status()).v_set === 9.02);
+    // a single refused change: the field goes back to the device's value and the error is shown
+    await page.route("**/dashboard/api/call", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: false, error: "test: refused", content: [], duration_ms: 1 }) }));
+    await vNum.fill("11"); await vNum.press("Enter");
+    await page.waitForTimeout(600);
+    await page.unroute("**/dashboard/api/call");
+    check("browser: a refused change reverts the field and shows the error", (await vNum.inputValue()) === "9.02" && (await panel.locator(".pmsg").textContent()).includes("test: refused") && (await panel.locator(".sp.pending").count()) === 0);
     await panel.locator(".sp").nth(1).locator(".sp-range").evaluate((r) => { r.value = "2.5"; r.dispatchEvent(new Event("input")); r.dispatchEvent(new Event("change")); });
     check("browser: releasing the current slider sends it", await until(async () => (await status()).i_set === 2.5));
     await vNum.fill("80");

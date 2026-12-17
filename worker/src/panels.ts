@@ -236,12 +236,13 @@ const BLP = (() => {
       if (local === applied) { dirty = false; show(); return; }
       busy = true; dirty = false; state.textContent = "sending…";
       const target = local;
-      let err = null;
-      try { await o.onCommit(target); } catch (e) { err = e; }
+      try { await o.onCommit(target); } catch {} // the panel shows the error
       busy = false;
       state.textContent = "";
-      // not changed meanwhile: show what the device applied (it may have adjusted the value)
-      if (err || !dirty) { local = applied; dirty = false; }
+      // Not changed meanwhile: show what the device applied (it may have adjusted the value; after
+      // an error that is the old value). A newer value entered meanwhile is kept, and sent below
+      // if it was already submitted, even when this one failed.
+      if (!dirty) local = applied;
       show();
       if (again) { again = false; if (dirty) commit(); }
     }
