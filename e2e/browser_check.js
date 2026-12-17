@@ -367,6 +367,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: losing the connection shows a notice", await until(async () => await ap.locator(".offline").isVisible(), 10000));
     await ap.unroute("**/dashboard/api/**");
     check("browser: ...which goes away once benchlink answers again", await until(async () => (await ap.locator(".offline").count()) === 0, 12000));
+    // the app opened while benchlink cannot be reached starts by itself once it answers
+    const cold = await phone.newPage();
+    cold.on("pageerror", (e) => errors.push("app (start offline): " + e));
+    await cold.route("**/dashboard/api/**", (r) => r.abort());
+    await cold.goto(`${HUB}/app/devices`);
+    await until(async () => await cold.locator(".offline").isVisible(), 10000);
+    await cold.unroute("**/dashboard/api/**");
+    check("browser: an app started without a connection loads its page once benchlink answers", await until(async () => (await cold.locator(`.card.dev[data-device="${psu}"]`).count()) === 1 && (await cold.locator(".offline").count()) === 0, 15000));
+    await cold.close();
     // managing devices in the app, on a phone: add one, its key and agent config, keys, read-only, delete
     ap.on("dialog", (d) => d.accept());
     await ap.locator(".tabs a", { hasText: "Devices" }).tap();

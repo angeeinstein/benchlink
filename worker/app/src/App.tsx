@@ -30,7 +30,8 @@ export function App() {
   // while there is no connection, ask every 5 s (pages that do not poll would not notice it is back)
   useEffect(() => {
     if (!offline) return;
-    const t = setInterval(() => { api.me().catch(() => {}); }, 5000);
+    // the answer also completes a start that failed for lack of a connection
+    const t = setInterval(() => { api.me().then((m) => { setMe(m); setError(""); }, () => {}); }, 5000);
     return () => clearInterval(t);
   }, [offline]);
   useEffect(() => {
