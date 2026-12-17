@@ -333,6 +333,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await gl.locator("button[type=submit]").tap();
     check("browser: an action run on the app's device page shows its result and lands in the history",
       await until(async () => (await ap.locator(".logentry", { hasText: "Get limits" }).textContent().catch(() => "")).includes("v_max")) && await until(async () => (await ap.locator(".histitem", { hasText: "Get limits" }).count()) > 0));
+    const rd = ap.locator('form.act[data-action="get_status"]');
+    if (await rd.count()) {
+      const histN = async () => ap.locator(".histitem", { hasText: "Get status" }).count();
+      const before = await histN();
+      await rd.evaluate((n) => { n.closest("details").open = true; });
+      await rd.locator("button[type=submit]").tap();
+      check("browser: a readout action shows its answer in place and the history shows the new reading",
+        await until(async () => (await rd.textContent()).includes("v_set")) && await until(async () => (await histN()) > before));
+    } else check("browser: the device page offers the get_status readout", false);
     await ap.locator(".top .brand").tap();
     check("browser: the benchlink logo leads back to the devices", await until(async () => ap.url() === `${HUB}/app/devices`));
     await ap.locator(".tabs a", { hasText: "Activity" }).tap();

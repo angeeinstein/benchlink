@@ -31,6 +31,15 @@ export function DevicePage({ id }: { id: string }) {
   useEffect(() => { setD(null); load(); }, [id]);
   // state, newest values and alert every 3 s while the tab is visible
   useEffect(() => every(3000, () => fetch("/dashboard/api/devices?id=" + encodeURIComponent(id)).then((r) => r.json()).then((x: DeviceSummary[]) => x[0] && setLive(x[0])).catch(() => {})), [id]);
+  // the manifest can change when the device (re)connects, e.g. the first time: load the details again
+  const wasOnline = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    const now = live?.online;
+    if (now === undefined) return;
+    if (now && (wasOnline.current === false || (d && !d.manifest))) load();
+    wasOnline.current = now;
+  }, [live?.online]);
+  useEffect(() => { wasOnline.current = undefined; }, [id]);
   if (!d) return err ? <div class="notice err">{err} <a href="/app/devices">All devices</a></div> : <p class="mut">Loading…</p>;
 
   const m = d.manifest, actions = m?.actions ?? [];
@@ -92,7 +101,7 @@ export function DevicePage({ id }: { id: string }) {
           )}
         </div>
         <div class="col">
-          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name)} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res) => { addLog(a.name, args, res); afterRun(a, res); }} />
+          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name)} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res, inline) => { if (!inline) addLog(a.name, args, res); afterRun(a, res); }} />
           {m?.supports_scpi && <Scpi id={id} readOnly={readOnly} online={online} />}
         </div>
       </div>
@@ -249,7 +258,7 @@ const ACCESS_BADGE: Record<string, [string, string]> = {
   dashboard: ["dashboard only", "only a person in the dashboard may run this, never Claude"],
   none: ["on the device only", "cannot be run through benchlink"],
 };
-function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string; actions: ActionSpec[]; covered: Set<string>; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult) => void }) {
+function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string; actions: ActionSpec[]; covered: Set<string>; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult, inline?: boolean) => void }) {
   const groups = useMemo(() => {
     const g = new Map<string, ActionSpec[]>();
     const grouped = actions.some((a) => a.ui?.group);
@@ -284,7 +293,7 @@ function fieldValue(f: Field, raw: string | boolean | undefined): unknown {
   if (t === "object" || t === "array") return JSON.parse(raw as string);
   return raw;
 }
-function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionSpec; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult) => void }) {
+function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionSpec; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult, inline?: boolean) => void }) {
   const props = Object.entries(a.input_schema?.properties ?? {});
   const req = new Set(a.input_schema?.required ?? []);
   const fields: Field[] = props.map(([name, spec]) => ({ name, spec, required: req.has(name) }));
@@ -307,7 +316,8 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
     try {
       const res = await run(id, a, args);
       if (res.cancelled) return;
-      if (a.ui?.widget === "readout") setInline(res); else onRun(a, args, res);
+      // a readout shows its answer in place; the history still learns of a new reading
+      if (a.ui?.widget === "readout") { setInline(res); onRun(a, args, res, true); } else onRun(a, args, res);
     } finally { setBusy(false); }
   }
   const set = (n: string, v: string | boolean | undefined) => setVals((x) => ({ ...x, [n]: v }));
