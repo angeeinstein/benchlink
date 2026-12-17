@@ -11,6 +11,7 @@ a{color:var(--link)}*{box-sizing:border-box}
 body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--fg)}
 header{display:flex;align-items:center;gap:14px;padding:10px 24px;border-bottom:1px solid var(--line);background:var(--card);flex-wrap:wrap}
 header h1{font-size:16px;margin:0}header nav{display:flex;gap:4px;flex:1}
+header h1 a.brand{display:flex;align-items:center;gap:8px;color:var(--fg);text-decoration:none}
 header nav a{padding:6px 10px;border-radius:6px;color:var(--fg);text-decoration:none}header nav a.cur{background:var(--bg);font-weight:600}
 main{padding:20px 24px;max-width:1280px}
 section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:20px}
@@ -58,8 +59,8 @@ export function layout(title: string, body: string, login?: string, csrf?: strin
 <form class="inline" method="post" action="/logout"><input type="hidden" name="csrf" value="${e(csrf)}"><button>Log out</button></form>`
     : `<nav></nav>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${e(title)}</title><style>${CSS}</style></head><body>
-<header><h1>benchlink</h1>${nav}</header><main>${body}</main></body></html>`;
+<title>${e(title)}</title><link rel="icon" href="/app/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/app/apple-touch-icon.png"><style>${CSS}</style></head><body>
+<header><h1><a class="brand" href="/"><img src="/app/icon.svg" alt="" width="26" height="26">benchlink</a></h1>${nav}</header><main>${body}</main></body></html>`;
 }
 
 export function loginPage(message?: string): string {

@@ -390,12 +390,16 @@ const BLP = (() => {
   // same state, and the page asks the device once (get_status, get_limits) instead of once per element.
   const keyOf = (a) => (a ? a.ts + " " + a.name : "");
   const powerModels = new Map();
+  // what the model is built from: the device's actions as declared (access, confirm, arguments, hints)
+  const actionsSig = (dev) => JSON.stringify(dev.actions || []);
   function powerModel(devIn) {
-    if (powerModels.has(devIn.id)) return powerModels.get(devIn.id);
+    const cached = powerModels.get(devIn.id);
+    if (cached && cached.sig === actionsSig(devIn)) return cached;
+    if (cached) cached.dispose(); // the device's actions changed (e.g. another access level): a fresh model
     const dev = { ...devIn }; // the model's own copy of the device state
     const A = byName(dev);
     const props = (A.set_output && A.set_output.input_schema && A.set_output.input_schema.properties) || {};
-    const m = { dev, A, props, multi: !!props.id, outputs: new Map(), limits: {}, protection: null, lastSample: 0, error: "" };
+    const m = { dev, A, props, sig: actionsSig(dev), multi: !!props.id, outputs: new Map(), limits: {}, protection: null, lastSample: 0, error: "" };
     const subs = new Set();
     // holdUntil: right after the device answered, the hub's newest telemetry may still be from before
     // the change (devices send samples every few seconds); it is not applied for a moment.
@@ -407,18 +411,35 @@ const BLP = (() => {
       if (!m.outputs.has(id)) m.outputs.set(id, { id }); return m.outputs.get(id);
     };
     m.get = (id) => (m.multi ? m.outputs.get(id) : m.outputs.values().next().value) || {};
+    // a subscription tied to an element ends once that element was on the page and has left it, or
+    // when the element never made it onto the page (e.g. a widget built but not shown)
+    function prune() {
+      for (const s of [...subs]) if (s.owner) { if (s.owner.isConnected) s.seen = true; else if (s.seen || Date.now() - s.at > 10000) subs.delete(s); }
+    }
+    // No control of this supply is on the page any more (e.g. the app moved to another page): the
+    // model stops polling and is forgotten; the next control builds a fresh one.
+    const born = Date.now();
+    let everOwned = false, stopLive = null;
+    function idle() {
+      return ![...subs].some((s) => s.owner) && (everOwned || Date.now() - born > 10000);
+    }
+    function dispose() {
+      if (stopLive) stopLive();
+      stopLive = null;
+      subs.clear();
+      if (powerModels.get(dev.id) === m) powerModels.delete(dev.id);
+    }
+    m.dispose = dispose;
     function emit() {
-      for (const s of [...subs]) {
-        // a subscription tied to an element ends once that element was on the page and has left it
-        if (s.owner) { if (s.owner.isConnected) s.seen = true; else if (s.seen) { subs.delete(s); continue; } }
-        try { s.fn(m); } catch (err) { console.error(err); }
-      }
+      prune();
+      for (const s of [...subs]) { try { s.fn(m); } catch (err) { console.error(err); } }
     }
     // A control that appears (rendered, or added to a bench again later) reads the supply's state
     // afresh; controls appearing together share one request.
     let lastRefresh = 0, refreshTimer = null;
     m.subscribe = (fn, owner) => {
-      subs.add({ fn, owner }); fn(m);
+      subs.add({ fn, owner, at: Date.now() }); fn(m);
+      if (owner) everOwned = true;
       if (owner) { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => { if (Date.now() - lastRefresh > 1000) m.refresh(); }, 50); }
     };
     // the ids changed (e.g. the first status of a supply with several outputs and no telemetry)
@@ -461,7 +482,7 @@ const BLP = (() => {
       return true;
     }
     m.refresh = async () => {
-      if (!dev.online) return;
+      if (!dev.online || powerModels.get(dev.id) !== m) return;
       lastRefresh = Date.now();
       const res = await call(dev, "get_status", {}, { history: false });
       // a successful read keeps the error of a refused change visible; the next successful change clears it
@@ -494,7 +515,9 @@ const BLP = (() => {
     for (const id of declaredIds(dev)) out(id);
     if (!m.outputs.size && !m.multi) out("out1");
     if (dev.telemetry_latest) applyTelemetry(dev.telemetry_latest);
-    live(dev.id, (d) => {
+    stopLive = live(dev.id, (d) => {
+      prune();
+      if (idle()) { dispose(); return; }
       const was = wasOnline;
       wasOnline = dev.online = d.online;
       if (typeof d.read_only === "boolean") dev.read_only = d.read_only; // switched in another tab

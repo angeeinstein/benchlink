@@ -1,0 +1,103 @@
+// What an action returned: text, images, JSON; waveforms and other series are also plotted.
+import { useEffect, useState } from "preact/hooks";
+import type { CallResult, ContentItem } from "../api";
+
+type Series = { t_s: number[]; v: (number | null)[]; v_lo?: (number | null)[] };
+const num = (x: unknown): x is number => typeof x === "number";
+
+function asSeries(d: Record<string, unknown>): Series | null {
+  if (Array.isArray(d.t_s) && Array.isArray(d.v) && d.t_s.length === d.v.length) return d as unknown as Series;
+  if (Array.isArray(d.v) && num(d.t0_s) && num(d.dt_s)) return { t_s: (d.v as unknown[]).map((_, i) => (d.t0_s as number) + i * (d.dt_s as number)), v: d.v as number[] };
+  if (Array.isArray(d.v_min) && Array.isArray(d.v_max) && num(d.t0_s) && num(d.bucket_s))
+    return { t_s: (d.v_min as unknown[]).map((_, i) => (d.t0_s as number) + (i + 0.5) * (d.bucket_s as number)), v: d.v_max as number[], v_lo: d.v_min as number[] };
+  return null;
+}
+export function findSeries(v: unknown, depth = 0): Series | null {
+  if (!v || typeof v !== "object" || depth > 3) return null;
+  const s = asSeries(v as Record<string, unknown>);
+  if (s && s.v.length > 1) return s;
+  for (const x of Object.values(v)) { const r = findSeries(x, depth + 1); if (r) return r; }
+  return null;
+}
+
+export function SeriesPlot({ s }: { s: Series }) {
+  const W = 800, H = 220, P = 34;
+  const ts = s.t_s, vs = s.v.map((x) => (x == null ? NaN : x)), lo = s.v_lo?.map((x) => (x == null ? NaN : x));
+  let tmin = Infinity, tmax = -Infinity, vmin = Infinity, vmax = -Infinity;
+  for (const t of ts) { if (t < tmin) tmin = t; if (t > tmax) tmax = t; }
+  for (const x of lo ? vs.concat(lo) : vs) if (isFinite(x)) { if (x < vmin) vmin = x; if (x > vmax) vmax = x; }
+  if (vmin === vmax) { vmin -= 1; vmax += 1; }
+  const x = (t: number) => P + ((t - tmin) / (tmax - tmin || 1)) * (W - 2 * P);
+  const y = (v: number) => H - P - ((v - vmin) / (vmax - vmin)) * (H - 2 * P);
+  const pts = ts.map((t, i) => (isFinite(vs[i]) ? x(t).toFixed(1) + "," + y(vs[i]).toFixed(1) : "")).filter(Boolean);
+  const loPts = lo ? ts.map((t, i) => (isFinite(lo[i]) ? x(t).toFixed(1) + "," + y(lo[i]).toFixed(1) : "")).filter(Boolean) : [];
+  const f = (n: number) => String(Number(n.toPrecision(3)));
+  return (
+    <svg class="plot" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="plot">
+      <line x1={P} y1={H - P} x2={W - P} y2={H - P} stroke="currentColor" stroke-opacity="0.3" />
+      <line x1={P} y1={P} x2={P} y2={H - P} stroke="currentColor" stroke-opacity="0.3" />
+      {lo && <polygon points={pts.join(" ") + " " + loPts.slice().reverse().join(" ")} fill="var(--accent)" fill-opacity="0.25" />}
+      <polyline points={pts.join(" ")} fill="none" stroke="var(--accent)" stroke-width="1.4" />
+      <text x="2" y={P + 4} font-size="11" fill="currentColor">{f(vmax)}</text>
+      <text x="2" y={H - P} font-size="11" fill="currentColor">{f(vmin)}</text>
+      <text x={P} y={H - 8} font-size="11" fill="currentColor">{f(tmin)} s</text>
+      <text x={W - P} y={H - 8} font-size="11" fill="currentColor" text-anchor="end">{f(tmax)} s</text>
+    </svg>
+  );
+}
+
+/** An image that opens full screen when tapped; where the browser cannot (e.g. iPhone Safari) it
+ *  opens in a page-filling viewer instead, where it can be pinch-zoomed. */
+export function Zoomable({ src, alt }: { src: string; alt: string }) {
+  const [overlay, setOverlay] = useState(false);
+  useEffect(() => {
+    if (!overlay) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setOverlay(false); };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [overlay]);
+  function open(e: MouseEvent) {
+    const el = e.currentTarget as HTMLImageElement;
+    if (typeof el.requestFullscreen === "function") el.requestFullscreen().catch(() => setOverlay(true));
+    else setOverlay(true);
+  }
+  return (
+    <>
+      <img class="zoom" src={src} alt={alt} onClick={open} />
+      {overlay && (
+        <div class="viewer" role="dialog" aria-label={alt} onClick={() => setOverlay(false)}>
+          <img src={src} alt={alt} />
+          <button type="button" class="close" aria-label="Close" onClick={() => setOverlay(false)}>✕</button>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function ContentItems({ items }: { items: ContentItem[] }) {
+  return (
+    <>
+      {items.map((c) => {
+        if (c.type === "text") return <pre class="mono">{c.text}</pre>;
+        if (c.type === "image") return <Zoomable src={`data:${c.mime_type};base64,${c.data}`} alt="image from the device" />;
+        const series = findSeries(c.data);
+        const txt = JSON.stringify(c.data, null, 2);
+        return (
+          <>
+            {series && <SeriesPlot s={series} />}
+            {txt.length > 1500 ? <details><summary class="mut">JSON ({txt.length} characters)</summary><pre class="mono">{txt}</pre></details> : <pre class="mono">{txt}</pre>}
+          </>
+        );
+      })}
+    </>
+  );
+}
+
+export function Result({ res }: { res: CallResult }) {
+  return (
+    <div class="result">
+      {res.ok === false && <div class="bad">Error: {res.error ?? "unknown error"}</div>}
+      <ContentItems items={res.content ?? []} />
+    </div>
+  );
+}

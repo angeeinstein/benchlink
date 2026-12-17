@@ -1,0 +1,433 @@
+// One device: state and emergency stop, its picture (screen or camera), controls, live values with
+// charts, actions, SCPI console, measurement history, recent requests and events.
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import BLP, { type PanelDev } from "virtual:panels";
+import { api, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
+import { ContentItems, Result, Zoomable } from "../components/Content";
+import { PanelMount } from "../components/PanelMount";
+import { TeleChart, type Pt } from "../components/TeleChart";
+import { ago, every, fmtNum } from "../util";
+
+const human = (n: string) => n.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+const accessOf = (a: ActionSpec): Access => a.access ?? "normal";
+
+/** Runs an action as a person in the dashboard: asks first for confirm/explicit actions. */
+async function run(device: string, a: ActionSpec, args: Record<string, unknown>, opts: { history?: boolean } = {}): Promise<CallResult> {
+  const access = accessOf(a);
+  if (access === "explicit" || a.confirm) {
+    const what = a.name + (Object.keys(args).length ? " " + JSON.stringify(args) : "");
+    if (!confirm((access === "explicit" ? `'${a.name}' is protected (explicit confirmation).\n\n` : "") + `Run ${what}?`)) return { ok: false, cancelled: true, error: "cancelled" };
+  }
+  return api.call(device, a.name, args, { history: opts.history, confirmed: access === "explicit" });
+}
+
+export function DevicePage({ id }: { id: string }) {
+  const [d, setD] = useState<DeviceDetail | null>(null);
+  const [live, setLive] = useState<DeviceSummary | null>(null);
+  const [err, setErr] = useState("");
+  const [log, setLog] = useState<{ action: string; args: unknown; res: CallResult; at: string }[]>([]);
+  const [histKey, setHistKey] = useState(0);
+  // answers for another device (the page moved on) are dropped
+  const current = useRef(id);
+  current.current = id;
+  const load = () => { const want = id; return api.device(want).then((x) => { if (current.current === want) { setD(x); setErr(""); } }, (e) => { if (current.current === want) setErr(String(e)); }); };
+  useEffect(() => { setD(null); load(); }, [id]);
+  // state, newest values and alert every 3 s while the tab is visible
+  useEffect(() => every(3000, () => fetch("/dashboard/api/devices?id=" + encodeURIComponent(id)).then((r) => r.json()).then((x: DeviceSummary[]) => x[0] && setLive(x[0])).catch(() => {})), [id]);
+  // the manifest can change when the device (re)connects, e.g. the first time: load the details again
+  const wasOnline = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    const now = live?.online;
+    if (now === undefined) return;
+    if (now && (wasOnline.current === false || (d && !d.manifest))) load();
+    wasOnline.current = now;
+  }, [live?.online]);
+  useEffect(() => { wasOnline.current = undefined; }, [id]);
+  if (!d) return err ? <div class="notice err">{err} <a href="/app/devices">All devices</a></div> : <p class="mut">Loading…</p>;
+
+  const m = d.manifest, actions = m?.actions ?? [];
+  const online = live?.online ?? d.device.online, readOnly = live?.read_only ?? d.device.read_only, alert = live ? live.last_alert : d.last_alert;
+  const dev: PanelDev = { id, csrf: api.csrf(), online, read_only: readOnly, actions, traits: m?.traits ?? [], telemetry: m?.telemetry ?? [], telemetry_latest: d.telemetry_latest, last_alert: d.last_alert, last_image_id: d.last_image_id, label: d.device.label };
+  const view = actions.find((a) => a.name === "screenshot") ?? (m?.traits?.includes("camera/1") ? actions.find((a) => a.name === "capture") : undefined);
+  const panels = m ? BLP.panelsFor(dev, "device") : [];
+  const covered = new Set(panels.flatMap((p) => BLP.covers(p)));
+  const addLog = (action: string, args: unknown, res: CallResult) => setLog((l) => [{ action, args, res, at: new Date().toLocaleTimeString() }, ...l].slice(0, 15));
+  const afterRun = (a: ActionSpec, res: CallResult) => { if (res.ok && !a.mutating) setHistKey((k) => k + 1); };
+
+  async function stop() {
+    const r = await api.estop(id);
+    const res = "results" in r && r.results ? r.results[id] : (r as CallResult);
+    addLog("emergency_stop", {}, res ?? { ok: false, error: "no answer" });
+  }
+
+  return (
+    <div class="devpage">
+      <section class="card devhead">
+        <div class="row" style="justify-content:space-between;align-items:flex-start">
+          <div style="min-width:0;flex:1">
+            <h1 class="devtitle"><span class={"dot" + (online ? " on" : "")} />{id} {d.device.label && <span class="mut lbl">{d.device.label}</span>}</h1>
+            <div class="mut meta">
+              {online ? <span class="ok">online{d.device.connected_since ? " since " + ago(d.device.connected_since) : ""}</span> : <span class="bad">offline · seen {ago(d.device.last_seen)}</span>}
+              {m ? ` · ${m.vendor} ${m.model}` : " · never connected"}{m?.kind ? ` · ${m.kind}` : ""}
+            </div>
+            <div class="badges">
+              <span class={"badge" + (readOnly ? " warn" : "")}>{readOnly ? "read-only" : "read/write"}</span>
+              {(m?.traits ?? []).map((t) => <span class="badge" title="a shared convention this device follows">{t}</span>)}
+            </div>
+            {m?.description && <p class="mut desc">{m.description}</p>}
+            {alert && <div class={"alert" + (alert.level === "alarm" ? " alarm" : "")}>{alert.level}: {alert.name} · {ago(alert.ts)}</div>}
+          </div>
+          <button class="stop big" onClick={stop}>STOP</button>
+        </div>
+      </section>
+
+      <div class="devgrid">
+        <div class="col">
+          {view && <Picture id={id} spec={view} online={online} lastImage={d.last_image_id} onAccess={load} onKept={() => setHistKey((k) => k + 1)} />}
+          {panels.length > 0 && (
+            <section class="card">
+              <h2>Controls</h2>
+              <div class="panels">{panels.map((p) => <PanelMount panel={p} dev={dev} log={(a, args, res) => addLog(a, args, res as CallResult)} />)}</div>
+            </section>
+          )}
+          {(m?.telemetry?.length || d.telemetry_latest) ? <Telemetry id={id} channels={m?.telemetry ?? []} latest={live?.telemetry_latest ?? d.telemetry_latest} /> : null}
+          {log.length > 0 && (
+            <section class="card">
+              <h2>Output</h2>
+              {log.map((e) => (
+                <div class="logentry">
+                  <div><b>{human(e.action)}</b> <span class="mono mut">{JSON.stringify(e.args)}</span> <span class={e.res.ok ? "ok" : "bad"}>{e.res.ok ? "ok" : "error"}</span> <span class="mut">· {e.res.duration_ms ?? 0} ms · {e.at}</span></div>
+                  <Result res={e.res} />
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
+        <div class="col">
+          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name)} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res, inline) => { if (!inline) addLog(a.name, args, res); afterRun(a, res); }} />
+          {m?.supports_scpi && <Scpi id={id} readOnly={readOnly} online={online} />}
+        </div>
+      </div>
+
+      <History id={id} key={histKey} />
+      <section class="card">
+        <h2>Recent requests and events</h2>
+        <div class="log">
+          {d.audit.map((a) => (
+            <div class={"entry" + (a.ok ? "" : " err")}>
+              <div class="l1"><span class="act">{a.action}</span><span class={a.ok ? "ok" : "bad"}>{a.ok ? "ok" : "error"}</span><span class="mut" style="margin-left:auto">{ago(a.ts)} · {a.duration_ms} ms</span></div>
+              <div class="mut">{a.caller}</div>
+              {!a.ok && a.error && <div class="bad">{a.error.slice(0, 200)}</div>}
+            </div>
+          ))}
+          {d.events.map((ev) => (
+            <div class="entry"><div class="l1"><span class={"act lv-" + (ev.level ?? "info")}>{ev.name}</span><span class={"lv-" + (ev.level ?? "info")}>{ev.level ?? "info"}</span><span class="mut" style="margin-left:auto">{ago(ev.ts)}</span></div><div class="args">{JSON.stringify(ev.data).slice(0, 200)}</div></div>
+          ))}
+          {!d.audit.length && !d.events.length && <p class="mut">Nothing yet.</p>}
+        </div>
+        <p><a href={"/app/activity?device=" + encodeURIComponent(id)}>All activity of {id} →</a></p>
+      </section>
+      <p class="mut small">Keys, read-only mode and deleting the device: <a href={"/devices/" + encodeURIComponent(id)}>manage on the classic page</a> (moves into the app next).</p>
+    </div>
+  );
+}
+
+// -- picture: screenshot or camera ---------------------------------------------------------------------
+function Picture({ id, spec, online, lastImage, onAccess, onKept }: { id: string; spec: ActionSpec; online: boolean; lastImage: number | null; onAccess: () => void; onKept: () => void }) {
+  const isCam = spec.name === "capture";
+  const cams = (spec.input_schema?.properties?.camera?.enum as string[] | undefined) ?? [];
+  const [src, setSrc] = useState<string | null>(lastImage != null ? imageUrl(id, lastImage) : null);
+  const [state, setState] = useState("");
+  const [auto, setAuto] = useState("0");
+  const [cam, setCam] = useState(cams[0] ?? "");
+  const busy = useRef(false);
+  const access = accessOf(spec);
+  const off = access === "none";
+  // the auto refresh loop reads the current camera and mode (they can change while it runs)
+  const now = useRef({ access, cam });
+  now.current = { access, cam };
+  async function shoot(keep: boolean) {
+    if (busy.current) return null;
+    busy.current = true;
+    if (keep) setState("loading…");
+    try {
+      // a person pressed the button or started the refresh: that is the explicit request
+      const { access: a, cam: c } = now.current;
+      const res = await api.call(id, spec.name, c ? { camera: c } : {}, { history: keep, confirmed: a === "explicit" });
+      const img = (res.content ?? []).find((c) => c.type === "image");
+      if (img) { setSrc(`data:${img.mime_type};base64,${img.data}`); setState(new Date().toLocaleTimeString() + " · " + (res.duration_ms ?? 0) + " ms"); if (keep) onKept(); }
+      else setState("Error: " + (res.error ?? "no image"));
+      return res;
+    } finally { busy.current = false; }
+  }
+  // sequential auto refresh while the tab is visible; errors back off to 3 s
+  useEffect(() => {
+    if (auto === "0") return;
+    let stop = false;
+    (async () => {
+      while (!stop) {
+        const t0 = Date.now();
+        let wait = 1000;
+        if (document.visibilityState === "visible" && now.current.access !== "none") {
+          const res = await shoot(false);
+          if (res?.auth) { setAuto("0"); break; }
+          const period = auto === "live" ? 0 : Number(auto) * 1000;
+          wait = res && !res.ok ? Math.max(period, 3000) : Math.max(150, period - (Date.now() - t0));
+        }
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    })();
+    return () => { stop = true; };
+  }, [auto, cam]);
+  async function setMode(a: Access) {
+    const r = await api.setAccess(id, spec.name, a === (spec.access_default ?? access) ? null : a);
+    if (!r.ok) setState("Error: " + (r.error ?? "could not change the mode"));
+    onAccess();
+  }
+  const floor = spec.access_min ?? spec.access_default ?? access;
+  const order: Access[] = ["normal", "explicit", "dashboard", "none"];
+  const modes: [Access, string, string][] = [["explicit", "Only when you ask", "Claude takes a picture only when you ask for one"], ["normal", "Free", "Claude takes pictures whenever it wants to"], ["none", "Off", "nobody can take pictures through benchlink"]];
+  return (
+    <section class="card picture">
+      <h2>{isCam ? "Camera" : "Screen"}</h2>
+      {isCam && (
+        <div class="seg" role="group" aria-label="Pictures for Claude">
+          <span class="mut small">Pictures for Claude:</span>
+          {modes.filter(([a]) => order.indexOf(a) >= order.indexOf(floor)).map(([a, label, title]) => (
+            <button class={a === access ? "primary" : ""} aria-pressed={a === access} title={title} onClick={() => a !== access && setMode(a)}>{label}</button>
+          ))}
+        </div>
+      )}
+      <div class="screen">{src ? <Zoomable src={src} alt={(isCam ? "picture" : "screen") + " of " + id} /> : <span class="mut">No {isCam ? "picture" : "screenshot"} yet.</span>}</div>
+      <div class="row bar">
+        <button class="primary" disabled={!online || off} onClick={() => shoot(true)}>{isCam ? "Take picture" : "Screenshot"}</button>
+        {cams.length > 1 && <select value={cam} onChange={(e) => setCam((e.target as HTMLSelectElement).value)} aria-label="Camera">{cams.map((c) => <option>{c}</option>)}</select>}
+        <select value={auto} disabled={!online || off} onChange={(e) => setAuto((e.target as HTMLSelectElement).value)} aria-label="Auto refresh" title="Refreshed frames are not kept in the history">
+          <option value="0">auto: off</option><option value="1">every 1 s</option><option value="2">every 2 s</option><option value="5">every 5 s</option><option value="10">every 10 s</option><option value="live">live</option>
+        </select>
+        <span class="mut small">{state}</span>
+      </div>
+    </section>
+  );
+}
+
+// -- telemetry: newest values and charts ---------------------------------------------------------------
+function Telemetry({ id, channels, latest }: { id: string; channels: { name: string; unit?: string; label?: string }[]; latest: DeviceSummary["telemetry_latest"] }) {
+  const [win, setWin] = useState(15);
+  const [chartsOpen, setChartsOpen] = useState(() => window.matchMedia("(min-width:900px)").matches);
+  const [pts, setPts] = useState<Record<string, Pt[]>>({});
+  const [range, setRange] = useState<[number, number]>([Date.now() - 15 * 60000, Date.now()]);
+  useEffect(() => {
+    let current = true;
+    const stopper = every(win <= 60 ? 5000 : 60000, async () => {
+      try {
+        const data = await api.telemetry(id, win, 600);
+        if (!current) return;
+        const from = Date.parse(data.from), out: Record<string, Pt[]> = {};
+        for (const [name, s] of Object.entries(data.channels)) {
+          if (s.t_s && s.v) out[name] = s.t_s.map((t, i) => ({ t: from + t * 1000, v: s.v![i] }));
+          else if (s.v_mean && s.t0_s != null && s.bucket_s) out[name] = s.v_mean.map((v, i) => ({ t: from + (s.t0_s! + (i + 0.5) * s.bucket_s!) * 1000, v, lo: s.v_min?.[i], hi: s.v_max?.[i] }));
+        }
+        setPts(out); setRange([Date.now() - win * 60000, Date.now()]);
+      } catch {}
+    });
+    return () => { current = false; stopper(); };
+  }, [id, win]);
+  const names = [...new Set([...channels.map((c) => c.name), ...Object.keys(pts)])];
+  const byName = Object.fromEntries(channels.map((c) => [c.name, c]));
+  return (
+    <section class="card" id="tele">
+      <h2>Live values</h2>
+      <div class="ros">
+        {names.slice(0, 12).map((n) => <div class="ro" data-ch={n}><b>{fmtNum(latest?.values[n])}{byName[n]?.unit && <small>{byName[n].unit}</small>}</b><span>{byName[n]?.label ?? n}</span></div>)}
+        {!latest && <span class="mut">No telemetry received yet.</span>}
+      </div>
+      <div class="row bar">
+        <label class="mut small">Window <select value={win} onChange={(e) => setWin(Number((e.target as HTMLSelectElement).value))}>{[5, 15, 60, 360, 1440].map((w) => <option value={w}>{w < 60 ? w + " min" : w / 60 + " h"}</option>)}</select></label>
+        {latest && <span class="mut small">newest sample {ago(latest.t)}</span>}
+      </div>
+      {/* charts: open on wide screens, folded on phones (they make the page long) */}
+      <details class="chartbox" open={chartsOpen} onToggle={(e) => setChartsOpen((e.currentTarget as HTMLDetailsElement).open)}>
+        <summary>Charts <span class="mut">({names.length})</span></summary>
+        <div class="charts">{names.map((n) => <TeleChart title={(byName[n]?.label ?? n) + (byName[n]?.unit ? ` [${byName[n].unit}]` : "")} pts={pts[n] ?? []} from={range[0]} to={range[1]} />)}</div>
+      </details>
+    </section>
+  );
+}
+
+// -- actions: grouped forms ---------------------------------------------------------------------------
+const ACCESS_BADGE: Record<string, [string, string]> = {
+  explicit: ["asks first", "runs only after an explicit confirmation; Claude needs confirm: true, which it may only use when you asked for exactly this"],
+  dashboard: ["dashboard only", "only a person in the dashboard may run this, never Claude"],
+  none: ["on the device only", "cannot be run through benchlink"],
+};
+function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string; actions: ActionSpec[]; covered: Set<string>; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult, inline?: boolean) => void }) {
+  const groups = useMemo(() => {
+    const g = new Map<string, ActionSpec[]>();
+    const grouped = actions.some((a) => a.ui?.group);
+    for (const a of actions) { const k = grouped ? a.ui?.group ?? "Other" : a.mutating ? "Changes the instrument" : "Read / measure"; if (!g.has(k)) g.set(k, []); g.get(k)!.push(a); }
+    for (const list of g.values()) list.sort((x, y) => (x.ui?.order ?? 0) - (y.ui?.order ?? 0));
+    return [...g.entries()];
+  }, [actions]);
+  if (!actions.length) return <section class="card"><h2>Actions</h2><p class="mut">No manifest yet: the device has never connected.</p></section>;
+  return (
+    <section class="card">
+      <h2>Actions</h2>
+      {groups.map(([g, list]) => {
+        const inPanel = list.every((a) => covered.has(a.name));
+        return (
+          <details class="group" open={!inPanel}>
+            <summary>{g} <span class="mut">({list.length}){inPanel ? " · also in Controls" : ""}</span></summary>
+            {list.map((a) => <ActionForm key={a.name + " " + JSON.stringify(a.input_schema ?? {})} id={id} a={a} online={online} readOnly={readOnly} onRun={onRun} />)}
+          </details>
+        );
+      })}
+    </section>
+  );
+}
+
+type Field = { name: string; spec: JsonSchema & { ui?: Record<string, unknown> }; required: boolean };
+function fieldValue(f: Field, raw: string | boolean | undefined): unknown {
+  const t = f.spec.type;
+  if (raw === undefined || raw === "") return undefined;
+  if (Array.isArray(f.spec.enum)) return JSON.parse(raw as string);
+  if (t === "boolean") return raw === true || raw === "true";
+  if (t === "number" || t === "integer") return Number(raw);
+  if (t === "object" || t === "array") return JSON.parse(raw as string);
+  return raw;
+}
+function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionSpec; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult, inline?: boolean) => void }) {
+  const props = Object.entries(a.input_schema?.properties ?? {});
+  const req = new Set(a.input_schema?.required ?? []);
+  const fields: Field[] = props.map(([name, spec]) => ({ name, spec, required: req.has(name) }));
+  // start values: the schema's default; a required choice without one starts at the option it shows
+  // (the form is keyed by its schema: a changed schema starts a fresh form)
+  const [vals, setVals] = useState<Record<string, string | boolean | undefined>>(() => Object.fromEntries(fields.map((f) => {
+    const e = f.spec.enum;
+    if (Array.isArray(e)) return [f.name, f.spec.default !== undefined ? JSON.stringify(f.spec.default) : f.required && e.length ? JSON.stringify(e[0]) : undefined];
+    const d = f.spec.default;
+    // objects and arrays are edited as JSON text; other defaults are kept as they are
+    return [f.name, d === undefined ? undefined : typeof d === "object" && d !== null ? JSON.stringify(d) : (d as string)];
+  })));
+  const [busy, setBusy] = useState(false);
+  const [inline, setInline] = useState<CallResult | null>(null);
+  const access = accessOf(a);
+  const why = access === "none" ? "only on the device itself" : a.mutating && readOnly ? "the device is read-only" : !online ? "the device is offline" : "";
+  async function submit(ev: Event) {
+    ev.preventDefault();
+    let args: Record<string, unknown> = {};
+    try { for (const f of fields) { const v = fieldValue(f, vals[f.name]); if (v !== undefined) args[f.name] = v; } }
+    catch { onRun(a, {}, { ok: false, error: "invalid JSON in a field" }); return; }
+    setBusy(true);
+    try {
+      const res = await run(id, a, args);
+      if (res.cancelled) return;
+      // a readout shows its answer in place; the history still learns of a new reading
+      if (a.ui?.widget === "readout") { setInline(res); onRun(a, args, res, true); } else onRun(a, args, res);
+    } finally { setBusy(false); }
+  }
+  const set = (n: string, v: string | boolean | undefined) => setVals((x) => ({ ...x, [n]: v }));
+  return (
+    <form class={"act" + (access === "none" ? " off" : "")} data-action={a.name} onSubmit={submit}>
+      <div class="ahead">
+        <h3>{a.ui?.label ?? human(a.name)} <span class="mono mut small">{a.name}</span></h3>
+        <span class="badges">
+          {a.mutating && <span class="badge">changes</span>}
+          {ACCESS_BADGE[access] && <span class={"badge" + (access === "explicit" || access === "dashboard" ? " warn" : "")} title={ACCESS_BADGE[access][1]}>{ACCESS_BADGE[access][0]}</span>}
+        </span>
+      </div>
+      {a.description && <p class="mut desc">{a.description}</p>}
+      {fields.length > 0 && (
+        <div class="fields">
+          {fields.map((f) => {
+            const ui = (f.spec.ui ?? {}) as { unit?: string; step?: number; widget?: string };
+            const label = human(ui.unit && f.name.toLowerCase().endsWith("_" + ui.unit.toLowerCase()) ? f.name.slice(0, -ui.unit.length - 1) : f.name) + (ui.unit ? ` (${ui.unit})` : "") + (f.required ? " *" : "");
+            const v = vals[f.name];
+            let input;
+            if (Array.isArray(f.spec.enum)) input = <select value={(v as string) ?? ""} onChange={(e) => set(f.name, (e.target as HTMLSelectElement).value)}>{!f.required && f.spec.default === undefined && <option value="">—</option>}{f.spec.enum.map((o) => <option value={JSON.stringify(o)}>{String(o)}</option>)}</select>;
+            else if (f.spec.type === "boolean") input = <select value={v === undefined ? "" : String(v)} onChange={(e) => { const x = (e.target as HTMLSelectElement).value; set(f.name, x === "" ? undefined : x); }}><option value="">—</option><option value="true">yes</option><option value="false">no</option></select>;
+            else if (f.spec.type === "number" || f.spec.type === "integer") {
+              const slider = ui.widget === "slider" && f.spec.minimum != null && f.spec.maximum != null;
+              input = (
+                <span class="numfield">
+                  {slider && <input type="range" min={f.spec.minimum} max={f.spec.maximum} step={ui.step ?? "any"} value={(v as string) ?? f.spec.minimum} onInput={(e) => set(f.name, (e.target as HTMLInputElement).value)} />}
+                  <input type="number" inputMode="decimal" min={f.spec.minimum} max={f.spec.maximum} step={ui.step ?? (f.spec.type === "integer" ? 1 : "any")} value={(v as string) ?? ""} onInput={(e) => set(f.name, (e.target as HTMLInputElement).value)} />
+                </span>
+              );
+            } else if (f.spec.type === "object" || f.spec.type === "array") input = <textarea rows={2} placeholder="JSON" value={(v as string) ?? ""} onInput={(e) => set(f.name, (e.target as HTMLTextAreaElement).value)} />;
+            else input = <input type="text" value={(v as string) ?? ""} onInput={(e) => set(f.name, (e.target as HTMLInputElement).value)} />;
+            return <label title={f.spec.description ?? ""}>{label}{input}</label>;
+          })}
+        </div>
+      )}
+      <button type="submit" class={a.mutating ? "" : "primary"} disabled={busy || !!why} title={why}>{busy ? "Running…" : "Run"}</button>
+      {inline && <Result res={inline} />}
+    </form>
+  );
+}
+
+// -- SCPI console -------------------------------------------------------------------------------------
+function Scpi({ id, readOnly, online }: { id: string; readOnly: boolean; online: boolean }) {
+  const [lines, setLines] = useState<{ cmd: string; res?: CallResult; refused?: string }[]>([]);
+  const [cmd, setCmd] = useState("");
+  const hist = useRef<string[]>([]), hi = useRef(0), box = useRef<HTMLDivElement>(null);
+  const isQuery = (c: string) => c.split(";").every((p) => p.trim() && p.trim().split(/\s+/)[0].endsWith("?"));
+  async function send(c: string) {
+    if (!c) return;
+    if (readOnly && !isQuery(c)) { setLines((l) => [...l, { cmd: c, refused: "refused: device is read-only (queries only)" }]); return; }
+    hist.current.push(c); hi.current = hist.current.length;
+    const res = await api.call(id, "scpi", { command: c });
+    setLines((l) => [...l, { cmd: c, res }]);
+    setTimeout(() => box.current && (box.current.scrollTop = box.current.scrollHeight), 0);
+  }
+  return (
+    <section class="card">
+      <details class="group"><summary>Advanced: SCPI console</summary>
+        <div class="console mono" ref={box}>
+          {lines.map((l) => <div><div>&gt; {l.cmd}</div>{l.refused ? <div class="bad">{l.refused}</div> : l.res && (l.res.ok ? <ContentItems items={l.res.content as ContentItem[]} /> : <div class="bad">{l.res.error}</div>)}</div>)}
+        </div>
+        <form class="row" onSubmit={(e) => { e.preventDefault(); const c = cmd.trim(); setCmd(""); send(c); }}>
+          <input class="mono" style="flex:1;min-width:0" value={cmd} disabled={!online} placeholder="*IDN?   (↑/↓ history)" autoComplete="off" autoCapitalize="off" spellcheck={false}
+            onInput={(e) => setCmd((e.target as HTMLInputElement).value)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowUp" && hi.current > 0) { setCmd(hist.current[--hi.current]); e.preventDefault(); }
+              if (e.key === "ArrowDown") { hi.current = Math.min(hist.current.length, hi.current + 1); setCmd(hist.current[hi.current] ?? ""); e.preventDefault(); }
+            }} />
+          <button type="submit">Send</button>
+          <button type="button" onClick={() => send("*IDN?")}>*IDN?</button>
+          <button type="button" onClick={() => send(":SYSTem:ERRor?")}>:SYST:ERR?</button>
+        </form>
+        <p class="mut small">Raw commands go straight to the instrument{readOnly ? "; read-only: queries (ending in ?) only" : ""}.</p>
+      </details>
+    </section>
+  );
+}
+
+// -- measurement history -----------------------------------------------------------------------------
+function History({ id }: { id: string }) {
+  const [list, setList] = useState<HistoryEntry[] | null>(null);
+  const [open, setOpen] = useState<(HistoryEntry & { content: ContentItem[] }) | null>(null);
+  useEffect(() => { api.history(id).then(setList, () => setList([])); }, [id]);
+  return (
+    <section class="card">
+      <h2>Measurement history</h2>
+      <p class="mut small" style="margin-top:-6px">The last 100 results of reading actions, from the dashboard and from Claude.</p>
+      {open && (
+        <div class="histview">
+          <div class="row"><b>{human(open.action)}</b><span class="mut small">{new Date(open.ts).toLocaleString()} · {open.caller}</span><button style="margin-left:auto" onClick={() => setOpen(null)}>Close</button></div>
+          <ContentItems items={open.content} />
+        </div>
+      )}
+      {!list ? <p class="mut">Loading…</p> : !list.length ? <p class="mut">Nothing yet.</p> : (
+        <div class="hist">
+          {list.map((h) => (
+            <button class="histitem" onClick={() => api.historyItem(id, h.id).then(setOpen, () => {})}>
+              {h.kind === "image" ? <img src={imageUrl(id, h.id)} alt="" loading="lazy" /> : <span class="pv mono">{h.preview}</span>}
+              <span class="hmeta"><b>{human(h.action)}</b><span class="mut">{ago(h.ts)} · {h.caller}</span></span>
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}

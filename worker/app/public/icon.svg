@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>benchlink</title>
+  <rect width="64" height="64" rx="14" fill="#1d1d1b"/>
+  <rect x="8" y="12" width="48" height="32" rx="5" fill="#0e2a1a" stroke="#3a3a36" stroke-width="2"/>
+  <path d="M12 34 h7 l4 -14 l6 22 l5 -16 l4 8 h14" fill="none" stroke="#4cc276" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="22" cy="53" r="4" fill="none" stroke="#6ea8ff" stroke-width="3"/>
+  <circle cx="42" cy="53" r="4" fill="none" stroke="#6ea8ff" stroke-width="3"/>
+  <path d="M26 53 h12" stroke="#6ea8ff" stroke-width="3" stroke-linecap="round"/>
+</svg>

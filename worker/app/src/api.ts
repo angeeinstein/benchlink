@@ -23,7 +23,24 @@ export interface DeviceSummary {
 export interface AuditRow { id: number; ts: string; caller: string; device_id: string; tool: string; action: string; args: string; ok: boolean | number; error: string | null; duration_ms: number }
 export interface EventRow { device_id: string; ts: string; name: string; level?: string; data: unknown }
 export interface BenchSummary { id: string; name: string; panels: number; frames: number; updated_at: string; updated_by: string }
-export interface CallResult { ok: boolean; error?: string; content?: unknown[]; duration_ms?: number; auth?: boolean }
+export interface CallResult { ok: boolean; error?: string; content?: ContentItem[]; duration_ms?: number; auth?: boolean; cancelled?: boolean }
+
+export type Access = "normal" | "explicit" | "dashboard" | "none";
+export interface JsonSchema { type?: string; properties?: Record<string, JsonSchema & { ui?: Record<string, unknown> }>; required?: string[]; enum?: unknown[]; minimum?: number; maximum?: number; default?: unknown; description?: string; ui?: Record<string, unknown> }
+export interface ActionSpec { name: string; description: string; input_schema: JsonSchema; mutating: boolean; access?: Access; access_min?: Access; access_default?: Access; confirm?: boolean; ui?: { group?: string; widget?: string; unit?: string; label?: string; order?: number } }
+export interface Manifest { vendor: string; model: string; kind: string; description?: string; actions: ActionSpec[]; traits?: string[]; telemetry?: Channel[]; supports_scpi?: boolean }
+export interface ContentItem { type: string; text?: string; data?: unknown; mime_type?: string }
+export interface DeviceDetail {
+  device: { id: string; label: string; online: boolean; last_seen: string | null; connected_since: string | null; read_only: boolean; agent_version: string | null };
+  manifest: Manifest | null;
+  telemetry_latest: { t: string; values: Record<string, number | null> } | null;
+  last_alert: Alert | null;
+  last_image_id: number | null;
+  events: { ts: string; name: string; level?: string; data: unknown }[];
+  audit: AuditRow[];
+}
+export interface HistoryEntry { id: number; ts: string; action: string; args: string; caller: string; kind: string; preview: string }
+export interface TelemetryResult { from: string; to: string; channels: Record<string, { t_s?: number[]; v?: (number | null)[]; t0_s?: number; bucket_s?: number; v_mean?: (number | null)[]; v_min?: (number | null)[]; v_max?: (number | null)[] }>; latest?: { t: string; values: Record<string, number | null> } | null }
 
 export class NotLoggedIn extends Error {}
 
@@ -56,6 +73,17 @@ export const api = {
     p.set("limit", String(q.limit ?? 100));
     return get<{ audit: AuditRow[]; events: EventRow[] }>("/dashboard/api/activity?" + p);
   },
+  device: (id: string) => get<DeviceDetail>("/dashboard/api/device/" + encodeURIComponent(id)),
+  history: (id: string) => get<HistoryEntry[]>("/dashboard/api/history/" + encodeURIComponent(id)),
+  historyItem: (id: string, hid: number) => get<HistoryEntry & { content: ContentItem[] }>("/dashboard/api/history/" + encodeURIComponent(id) + "/" + hid),
+  telemetry: (id: string, minutes: number, maxPoints: number, sinceMs?: number) =>
+    get<TelemetryResult>("/dashboard/api/telemetry/" + encodeURIComponent(id) + "?minutes=" + minutes + "&max_points=" + maxPoints + (sinceMs ? "&since_ms=" + sinceMs : "")),
+  /** Runs an action like Claude's calls: same queue, access levels, read-only mode and audit log. */
+  call: (device: string, action: string, args: Record<string, unknown>, opts: { history?: boolean; confirmed?: boolean } = {}) =>
+    post<CallResult>("/dashboard/api/call", { device_id: device, action, args, history: opts.history !== false, confirmed: opts.confirmed === true }) as Promise<CallResult>,
+  setAccess: (device: string, action: string, access: Access | null) =>
+    post<{ ok: boolean; error?: string; access?: Access }>("/dashboard/api/device/" + encodeURIComponent(device) + "/access", { action, access }),
+  csrf: () => csrf,
   benches: () => get<BenchSummary[]>("/dashboard/api/benches"),
   createBench: (name: string) => post<{ ok: boolean; id?: string; error?: string }>("/dashboard/api/benches", { name }),
   /** Emergency stop of one device or "all". */

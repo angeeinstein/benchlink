@@ -1,5 +1,4 @@
 // All devices as cards: state, newest picture, live values, newest warning, and a stop button.
-// The device page itself is still the classic one (it moves into the app next).
 import { useEffect, useState } from "preact/hooks";
 import { api, imageUrl, type DeviceSummary } from "../api";
 import { ago, every, fmtNum } from "../util";
@@ -30,7 +29,7 @@ export function DevicesPage() {
             <section class="card dev" data-device={d.id}>
               <div class="head">
                 <span class={"dot" + (d.online ? " on" : "")} title={d.online ? "online" : "offline"} />
-                <a href={"/devices/" + encodeURIComponent(d.id)}>{d.id}</a>
+                <a href={"/app/devices/" + encodeURIComponent(d.id)}>{d.id}</a>
                 {d.read_only && <span class="mut" style="font-size:12px">read-only</span>}
               </div>
               <div class="meta mut">{[d.label, d.vendor && d.model ? d.vendor + " " + d.model : d.model].filter(Boolean).join(" · ") || "never connected"}
@@ -46,7 +45,7 @@ export function DevicesPage() {
               {d.last_alert && <div class={"alert" + (d.last_alert.level === "alarm" ? " alarm" : "")} data-alert>{d.last_alert.level}: {d.last_alert.name} · {ago(d.last_alert.ts)}</div>}
               {msg[d.id] && <div class={msg[d.id].includes("FAILED") ? "bad" : "mut"} role="status">{msg[d.id]}</div>}
               <div class="actions">
-                <a class="btn" href={"/devices/" + encodeURIComponent(d.id)}>Open</a>
+                <a class="btn" href={"/app/devices/" + encodeURIComponent(d.id)}>Open</a>
                 <button class="stop" onClick={() => stop(d.id)}>STOP</button>
               </div>
             </section>
