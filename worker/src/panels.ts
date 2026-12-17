@@ -1,0 +1,442 @@
+// Panels: reusable controls for the dashboard, built from what a device declares (traits, actions,
+// UI hints, telemetry channels). The device page shows every panel that fits a device; the bench
+// view (docs/ROADMAP.md section 8) will place panels of several devices on one page.
+//
+// A panel type is one `BLP.register({...})` entry below:
+//   type      unique name, e.g. "power_output"
+//   title     shown above the panel
+//   covers    actions the panel already offers (the device page folds their generic forms away)
+//   match(dev)            -> [{ key, title, params }] (empty: the panel does not fit this device)
+//   render(dev, p, ctx)   -> HTMLElement
+// `dev` is { id, csrf, online, read_only, actions, traits, telemetry }, `ctx` is { log(action, args, res) }.
+//
+// Everything goes through /dashboard/api/call: the same queue, access levels, read-only mode and
+// audit log as Claude's calls. A normal action applies directly; the dashboard asks first only when
+// the device marks it `confirm` or `explicit`.
+
+export const PANELS_CSS = `
+.panels{display:flex;flex-direction:column;gap:14px}
+.panel{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--card)}
+.panel .ph{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.panel .ph h3{font-size:15px;margin:0}.panel .ph .grow{flex:1}
+.panel .pmsg{font-size:12px;min-height:1.2em}
+.panel .pmsg.bad{color:var(--bad)}
+.panel.off .sp,.panel.off .sw{opacity:.5}
+.pw-out+.pw-out{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.pw-top{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:12px}
+.pw-meas{display:flex;gap:18px;flex-wrap:wrap}
+.ro{display:flex;flex-direction:column;min-width:6.5em}
+.ro b{font:600 30px/1.1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.ro b small{font-size:15px;font-weight:500;margin-left:3px;color:var(--mut)}
+.ro span{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
+.ro.hot b{color:var(--warn)}
+.mode{font:600 12px/1 system-ui,sans-serif;padding:4px 8px;border-radius:5px;border:1px solid var(--line);color:var(--mut)}
+.mode.CV{border-color:var(--ok);color:var(--ok)}.mode.CC{border-color:var(--warn);color:var(--warn)}
+.sw{position:relative;width:104px;height:46px;border-radius:23px;border:1px solid var(--line);background:var(--bg);padding:0;cursor:pointer;flex:none;transition:background .15s}
+.sw .sw-k{position:absolute;top:4px;left:4px;width:36px;height:36px;border-radius:50%;background:var(--mut);transition:left .15s,background .15s}
+.sw .sw-t{position:absolute;top:0;bottom:0;right:14px;display:flex;align-items:center;font-weight:700;letter-spacing:.06em;color:var(--mut)}
+.sw[aria-checked=true]{background:var(--ok);border-color:var(--ok)}
+.sw[aria-checked=true] .sw-k{left:62px;background:#fff}
+.sw[aria-checked=true] .sw-t{left:14px;right:auto;color:#fff}
+.sw.busy{opacity:.7;cursor:progress}
+.sps{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.sp{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--bg)}
+.sp-head{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut)}
+.sp-head .sp-label{font-weight:600;text-transform:uppercase;letter-spacing:.05em}.sp-head .grow{flex:1}
+.sp-style{padding:0 6px;font-size:13px;line-height:20px}
+.sp-value{display:flex;align-items:baseline;gap:4px;margin:2px 0 4px}
+.sp-num{font:600 28px/1.15 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace!important;width:6.5ch;min-width:0;border:1px solid transparent!important;background:transparent!important;padding:0 2px!important;font-variant-numeric:tabular-nums;-moz-appearance:textfield;appearance:textfield}
+.sp-num::-webkit-outer-spin-button,.sp-num::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.sp-num:hover,.sp-num:focus{border-color:var(--line)!important;outline:none}
+@supports (field-sizing:content){.sp-num{width:auto;field-sizing:content;min-width:2ch}}
+.sp-unit{font-size:15px;color:var(--mut);flex:1}
+.sp.pending .sp-num{color:var(--accent)}
+.sp-set{display:none;padding:2px 10px}.sp.pending .sp-set{display:inline-block}
+.sp-ctl{display:flex;align-items:center;gap:6px}
+.sp-ctl .sp-range{flex:1;min-width:0;height:28px;accent-color:var(--accent);cursor:pointer}
+.sp-step{width:34px;height:34px;padding:0;font-size:18px;line-height:1;flex:none}
+.sp-scale{display:flex;justify-content:space-between;font-size:11px;color:var(--mut);margin-top:2px}
+.sp .knob{display:none;flex:1;justify-content:center}
+.sp.knobs .knob{display:flex}.sp.knobs .sp-range{display:none}
+.knob svg{width:92px;height:92px;cursor:ns-resize;touch-action:none;outline:none}
+.knob svg:focus-visible{outline:2px solid var(--accent);border-radius:50%}
+.knob .k-track{stroke:var(--line)}.knob .k-val{stroke:var(--accent)}.knob .k-body{fill:var(--card);stroke:var(--line)}.knob .k-ptr{stroke:var(--fg)}
+`;
+
+export const PANELS_JS = String.raw`
+const BLP = (() => {
+  const el = (tag, attrs = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === "class") n.className = v; else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else if (v !== false && v != null) n.setAttribute(k, v === true ? "" : v);
+    }
+    for (const k of kids) if (k != null && k !== false) n.append(k instanceof Node ? k : document.createTextNode(String(k)));
+    return n;
+  };
+  const svgEl = (tag, attrs = {}) => { const n = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) n.setAttribute(k, attrs[k]); return n; };
+  const byName = (dev) => Object.fromEntries((dev.actions || []).map((a) => [a.name, a]));
+  const decimals = (step) => (!step || step >= 1 ? 0 : Math.min(6, Math.ceil(-Math.log10(step) - 1e-9)));
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const fmt = (v, dec) => (v == null || !isFinite(v) ? "–" : Number(v).toFixed(dec));
+
+  // Never throws: errors come back as a failed result.
+  async function call(dev, action, args, opts = {}) {
+    let resp;
+    try {
+      resp = await fetch("/dashboard/api/call", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": dev.csrf },
+        body: JSON.stringify({ device_id: dev.id, action, args: args || {}, history: opts.history !== false, confirmed: opts.confirmed === true }),
+      });
+    } catch (err) { return { ok: false, error: "network error: " + err, content: [], duration_ms: 0 }; }
+    if (resp.status === 401 || resp.status === 403) return { ok: false, auth: true, error: "not logged in or session expired: reload the page", content: [], duration_ms: 0 };
+    try { return await resp.json(); } catch { return { ok: false, error: "unexpected answer from the server (HTTP " + resp.status + ")", content: [], duration_ms: 0 }; }
+  }
+  const jsonOf = (res) => { const j = (res.content || []).find((c) => c.type === "json"); return j ? j.data : null; };
+
+  // Runs an action the way a person in the dashboard does: asks first only when the device marks
+  // the action confirm or explicit; access "explicit" is then sent as confirmed.
+  async function run(dev, action, args, opts = {}) {
+    const spec = byName(dev)[action];
+    const access = (spec && spec.access) || "normal";
+    if (spec && (access === "explicit" || spec.confirm)) {
+      const what = (opts.what || action) + (args && Object.keys(args).length ? " " + JSON.stringify(args) : "");
+      if (!confirm((access === "explicit" ? "'" + action + "' is protected (explicit confirmation).\n\n" : "") + "Run " + what + "?")) return { ok: false, cancelled: true, error: "cancelled", content: [], duration_ms: 0 };
+    }
+    return call(dev, action, args, { history: opts.history, confirmed: access === "explicit" });
+  }
+
+  // -- live state: one poll for all devices with panels on the page, only while the tab is visible
+  const subs = new Map(); // device id -> Set of callbacks
+  let pollTimer = null;
+  async function poll() {
+    if (document.visibilityState !== "visible" || !subs.size) return;
+    try {
+      const ids = [...subs.keys()];
+      const r = await fetch("/dashboard/api/devices" + (ids.length === 1 ? "?id=" + encodeURIComponent(ids[0]) : ""));
+      if (!r.ok) return;
+      for (const d of await r.json()) for (const cb of subs.get(d.id) || []) { try { cb(d); } catch (err) { console.error(err); } }
+    } catch {}
+  }
+  function live(id, cb) {
+    if (!subs.has(id)) subs.set(id, new Set());
+    subs.get(id).add(cb);
+    if (!pollTimer) {
+      pollTimer = setInterval(poll, 2000);
+      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") poll(); });
+    }
+    return () => subs.get(id).delete(cb);
+  }
+
+  // -- widgets ----------------------------------------------------------------------------------
+  // Big on/off switch. onChange(v) returns a promise; the switch shows the device's answer via set().
+  function onOff(o) {
+    let value = null, busy = false, disabled = false;
+    const node = el("button", { type: "button", class: "sw", role: "switch", "aria-checked": "false", title: o.title || "" }, el("span", { class: "sw-k" }), el("span", { class: "sw-t" }, "OFF"));
+    const show = () => {
+      node.setAttribute("aria-checked", value ? "true" : "false");
+      node.querySelector(".sw-t").textContent = value == null ? "?" : value ? "ON" : "OFF";
+      node.classList.toggle("busy", busy);
+      node.disabled = disabled;
+    };
+    node.addEventListener("click", async () => {
+      if (busy || disabled) return;
+      busy = true; show();
+      try { await o.onChange(!value); } finally { busy = false; show(); }
+    });
+    show();
+    return { node, set(v) { value = v == null ? null : !!v; show(); }, disable(d, why) { disabled = !!d; node.title = d ? why || "" : o.title || ""; show(); }, get busy() { return busy; } };
+  }
+
+  // Rotary knob (SVG): drag up/down (Shift: fine), arrow keys, Page Up/Down.
+  function knob(o) {
+    const A0 = -135, A1 = 135, R = 38, C = 46;
+    const pt = (deg, r) => { const a = (deg * Math.PI) / 180; return (C + r * Math.sin(a)).toFixed(2) + " " + (C - r * Math.cos(a)).toFixed(2); };
+    const arc = (d0, d1) => "M " + pt(d0, R) + " A " + R + " " + R + " 0 " + (d1 - d0 > 180 ? 1 : 0) + " 1 " + pt(d1, R);
+    const svg = svgEl("svg", { viewBox: "0 0 92 92", role: "slider", tabindex: "0", "aria-label": o.label || "" });
+    svg.append(svgEl("path", { class: "k-track", d: arc(A0, A1), fill: "none", "stroke-width": 6, "stroke-linecap": "round" }));
+    const val = svgEl("path", { class: "k-val", fill: "none", "stroke-width": 6, "stroke-linecap": "round" });
+    svg.append(val, svgEl("circle", { class: "k-body", cx: C, cy: C, r: 27, "stroke-width": 1.5 }));
+    const ptr = svgEl("line", { class: "k-ptr", "stroke-width": 3, "stroke-linecap": "round" });
+    svg.append(ptr);
+    let v = o.min, hi = o.max;
+    function show() {
+      const f = hi > o.min ? (clamp(v, o.min, hi) - o.min) / (hi - o.min) : 0;
+      const deg = A0 + f * (A1 - A0);
+      val.setAttribute("d", f > 0.001 ? arc(A0, deg) : "");
+      const [x1, y1] = pt(deg, 10).split(" "), [x2, y2] = pt(deg, 23).split(" ");
+      ptr.setAttribute("x1", x1); ptr.setAttribute("y1", y1); ptr.setAttribute("x2", x2); ptr.setAttribute("y2", y2);
+      svg.setAttribute("aria-valuenow", String(v)); svg.setAttribute("aria-valuemin", String(o.min)); svg.setAttribute("aria-valuemax", String(hi));
+    }
+    let drag = null;
+    svg.addEventListener("pointerdown", (ev) => { if (o.disabled()) return; svg.setPointerCapture(ev.pointerId); svg.focus(); drag = { y: ev.clientY, v }; ev.preventDefault(); });
+    svg.addEventListener("pointermove", (ev) => {
+      if (!drag) return;
+      const span = hi - o.min, dy = drag.y - ev.clientY;
+      o.onInput(drag.v + (dy / 220) * span * (ev.shiftKey ? 0.1 : 1));
+    });
+    const end = () => { if (drag) { drag = null; o.onCommit(); } };
+    svg.addEventListener("pointerup", end); svg.addEventListener("pointercancel", end);
+    svg.addEventListener("keydown", (ev) => {
+      const n = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[ev.key];
+      if (!n || o.disabled()) return;
+      ev.preventDefault(); o.onStep(n);
+    });
+    show();
+    return { node: el("div", { class: "knob" }, svg), set(x) { v = x; show(); }, setMax(m) { hi = m; show(); } };
+  }
+
+  // Setpoint: big editable value, long slider or knob, -/+ buttons, mouse wheel and arrow keys.
+  // A slider is applied when released, the value field with Enter (Esc reverts), buttons, wheel and
+  // knob after a short pause. While a value is being sent, newer changes wait and follow it.
+  function setpoint(o) {
+    const step = o.step || 1, dec = decimals(step), unit = o.unit || "";
+    let applied = o.value ?? null, local = applied, top = o.limit != null ? Math.min(o.max, o.limit) : o.max;
+    let dirty = false, busy = false, again = false, timer = null, disabled = false, why = "";
+    const round = (x) => Number((Math.round(clamp(x, o.min, top) / step) * step).toFixed(dec));
+    const num = el("input", { type: "number", class: "sp-num", step, min: o.min, max: top, inputmode: "decimal", "aria-label": o.label + (unit ? " (" + unit + ")" : "") });
+    const range = el("input", { type: "range", class: "sp-range", min: o.min, max: top, step, "aria-label": o.label });
+    const minus = el("button", { type: "button", class: "sp-step", title: "−" + step + " " + unit + " (Shift: ×10)" }, "−");
+    const plus = el("button", { type: "button", class: "sp-step", title: "+" + step + " " + unit + " (Shift: ×10)" }, "+");
+    const setBtn = el("button", { type: "button", class: "sp-set primary", title: "Send this value (Enter)" }, "Set");
+    const state = el("span", { class: "sp-state" });
+    const styleKey = o.styleKey ? "blp.style." + o.styleKey : null;
+    const styleBtn = el("button", { type: "button", class: "sp-style", title: "Slider or knob" }, "◎");
+    const hiLbl = el("span");
+    const kn = knob({ min: o.min, max: top, label: o.label, disabled: () => disabled, onInput: (x) => change(x, -1), onCommit: () => schedule(0), onStep: (n) => change((local ?? o.min) + n * step, 500) });
+    const node = el("div", { class: "sp" },
+      el("div", { class: "sp-head" }, el("span", { class: "sp-label" }, o.label), state, el("span", { class: "grow" }), styleBtn),
+      el("div", { class: "sp-value" }, num, el("span", { class: "sp-unit" }, unit), setBtn),
+      el("div", { class: "sp-ctl" }, minus, range, kn.node, plus),
+      el("div", { class: "sp-scale" }, el("span", {}, fmt(o.min, dec) + " " + unit), hiLbl));
+    function show() {
+      if (document.activeElement !== num || !dirty) num.value = local == null ? "" : fmt(local, dec);
+      if (local != null) { range.value = String(local); kn.set(local); }
+      node.classList.toggle("pending", dirty && local !== applied);
+      for (const x of [num, range, minus, plus, setBtn]) x.disabled = disabled;
+      node.title = disabled ? why : "";
+      hiLbl.textContent = fmt(top, dec) + " " + unit + (o.limit != null && o.limit < o.max ? " (limit)" : "");
+      hiLbl.title = o.limit != null && o.limit < o.max ? "hard limit set in the device; the device refuses anything above it" : "";
+    }
+    // value changed by the person: wait "delay" ms (or -1: until Enter / Set) before sending
+    function change(x, delay) {
+      if (disabled || x == null || !isFinite(x)) return;
+      local = round(x); dirty = true; show();
+      if (delay >= 0) schedule(delay);
+    }
+    function schedule(delay) { clearTimeout(timer); timer = setTimeout(commit, delay); }
+    async function commit() {
+      clearTimeout(timer);
+      if (!dirty || local == null) return;
+      if (local === applied) { dirty = false; show(); return; }
+      if (busy) { again = true; return; }
+      busy = true; dirty = false; state.textContent = "sending…";
+      const target = local;
+      let err = null;
+      try { await o.onCommit(target); } catch (e) { err = e; }
+      busy = false;
+      state.textContent = "";
+      if (err) { local = applied; dirty = false; }
+      show();
+      if (again) { again = false; if (dirty) commit(); }
+    }
+    range.addEventListener("input", () => change(Number(range.value), -1));
+    range.addEventListener("change", () => schedule(0));
+    num.addEventListener("input", () => { if (num.value !== "") { local = round(Number(num.value)); dirty = true; range.value = String(local); kn.set(local); node.classList.toggle("pending", local !== applied); } });
+    num.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); if (num.value !== "") { change(Number(num.value), 0); num.value = fmt(local, dec); } }
+      else if (ev.key === "Escape") { local = applied; dirty = false; num.blur(); show(); }
+      else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") { ev.preventDefault(); change((local ?? o.min) + (ev.key === "ArrowUp" ? 1 : -1) * step * (ev.shiftKey ? 10 : 1), 600); num.value = fmt(local, dec); }
+    });
+    num.addEventListener("blur", () => { if (!busy) show(); });
+    setBtn.addEventListener("click", () => schedule(0));
+    for (const [b, s] of [[minus, -1], [plus, 1]]) b.addEventListener("click", (ev) => change((local ?? o.min) + s * step * (ev.shiftKey ? 10 : 1), 500));
+    node.addEventListener("wheel", (ev) => {
+      if (disabled || !(ev.target === num || ev.target.closest(".knob") || ev.target === range)) return;
+      ev.preventDefault();
+      change((local ?? o.min) + (ev.deltaY < 0 ? 1 : -1) * step * (ev.shiftKey ? 10 : 1), 600);
+    }, { passive: false });
+    const setStyle = (k) => { node.classList.toggle("knobs", k); styleBtn.textContent = k ? "═" : "◎"; styleBtn.title = k ? "Show a slider" : "Show a knob"; };
+    styleBtn.addEventListener("click", () => { const k = !node.classList.contains("knobs"); setStyle(k); if (styleKey) try { localStorage.setItem(styleKey, k ? "knob" : "slider"); } catch {} });
+    try { setStyle(styleKey ? localStorage.getItem(styleKey) === "knob" : !!o.knob); } catch { setStyle(!!o.knob); }
+    show();
+    return {
+      node,
+      // the device's value: shown unless the person is changing it right now
+      set(v) { if (v == null || !isFinite(v)) return; applied = round(v); if (!dirty && !busy) local = applied; show(); },
+      setLimit(l) { if (l == null || !isFinite(l)) return; o.limit = l; top = Math.min(o.max, l); for (const x of [num, range]) x.max = String(top); kn.setMax(top); show(); },
+      disable(d, reason) { disabled = !!d; why = reason || ""; show(); },
+      get value() { return applied; },
+    };
+  }
+
+  // Big measured value.
+  function readout(label, unit, dec) {
+    const b = el("b", {}, "–", unit ? el("small", {}, unit) : null);
+    const node = el("div", { class: "ro" }, b, el("span", {}, label));
+    return { node, set(v) { b.firstChild.textContent = fmt(v, dec); }, hot(h) { node.classList.toggle("hot", !!h); } };
+  }
+
+  // -- panel registry -----------------------------------------------------------------------------
+  const types = [];
+  function register(t) { types.push(t); }
+  function panelsFor(dev) { return types.flatMap((t) => (t.match(dev) || []).map((p) => ({ type: t.type, title: t.title, ...p }))); }
+  function covers(p) { const t = types.find((x) => x.type === p.type); return (t && t.covers) || []; }
+  function render(p, dev, ctx = {}) {
+    const t = types.find((x) => x.type === p.type);
+    return t ? t.render(dev, p, ctx) : el("div", { class: "panel" }, "unknown panel " + p.type);
+  }
+
+  // -- power_output/1: one block per output -------------------------------------------------------
+  register({
+    type: "power_output",
+    title: "Power output",
+    covers: ["get_status", "set_output"],
+    match(dev) {
+      const A = byName(dev);
+      return (dev.traits || []).includes("power_output/1") && A.get_status && A.set_output ? [{ key: "power_output" }] : [];
+    },
+    render(dev, p, ctx) {
+      const A = byName(dev);
+      const props = (A.set_output.input_schema && A.set_output.input_schema.properties) || {};
+      const multi = !!props.id;
+      const vSpec = props.voltage_v || {}, iSpec = props.current_a || {};
+      const uiOf = (s) => s.ui || {};
+      const msg = el("div", { class: "pmsg mut" });
+      const age = el("span", { class: "mut", style: "font-size:12px" });
+      const protBox = el("span");
+      const outsBox = el("div");
+      const box = el("div", { class: "panel pw", "data-panel": "power_output" },
+        el("div", { class: "ph" }, el("h3", {}, (p.title || "Power output")), protBox, el("span", { class: "grow" }), age), outsBox, msg);
+      const blocks = new Map();
+      // holdUntil: right after the device answered a change, the hub's newest telemetry may still be
+      // from before it (devices send samples every few seconds); it is not shown for a moment.
+      let limits = {}, lastSample = 0, lastTele = "", holdUntil = 0;
+      const say = (text, bad) => { msg.textContent = text || ""; msg.className = "pmsg " + (bad ? "bad" : "mut"); };
+      const lock = () => {
+        const s = A.set_output.access || "normal";
+        return !dev.online ? "the device is offline" : dev.read_only ? "the device is read-only" : s === "none" ? "only on the device itself" : "";
+      };
+
+      async function setOutput(id, args) {
+        const full = multi ? { id, ...args } : args;
+        const res = await run(dev, "set_output", full, { what: "set_output" });
+        if (res.cancelled) throw new Error("cancelled");
+        if (!res.ok) { say(res.error, true); if (ctx.log) ctx.log("set_output", full, res); throw new Error(res.error); }
+        say("");
+        applyStatus(jsonOf(res));
+        holdUntil = Date.now() + 7000;
+      }
+      function block(id) {
+        if (blocks.has(id)) return blocks.get(id);
+        const b = { id };
+        b.sw = onOff({ title: "Switch " + id + " on or off", onChange: (v) => setOutput(id, { enabled: v }).catch(() => {}) });
+        b.mode = el("span", { class: "mode" }, "–");
+        b.v = readout("Voltage", "V", 3); b.i = readout("Current", "A", 3); b.p = readout("Power", "W", 2);
+        const sp = (spec, label, unit, key, dflt) => setpoint({
+          label, unit: uiOf(spec).unit || unit, min: spec.minimum ?? 0, max: spec.maximum ?? dflt, step: uiOf(spec).step || (spec.type === "integer" ? 1 : 0.01),
+          styleKey: dev.id + "." + id + "." + key, onCommit: (v) => setOutput(id, { [key]: v }),
+        });
+        b.vs = sp(vSpec, "Voltage setpoint", "V", "voltage_v", 60);
+        b.is = sp(iSpec, "Current limit", "A", "current_a", 10);
+        const title = blocks.size || multi ? el("div", { style: "font-weight:600;margin-bottom:6px" }, "Output " + id) : null;
+        b.node = el("div", { class: "pw-out", "data-output": id }, title,
+          el("div", { class: "pw-top" }, b.sw.node, b.mode, el("div", { class: "pw-meas" }, b.v.node, b.i.node, b.p.node)),
+          el("div", { class: "sps" }, props.voltage_v ? b.vs.node : null, props.current_a ? b.is.node : null));
+        outsBox.append(b.node);
+        blocks.set(id, b);
+        applyLock();
+        applyLimits();
+        return b;
+      }
+      function setMode(b, mode) {
+        b.mode.textContent = mode || "–"; b.mode.className = "mode " + (mode || "");
+        b.i.hot(mode === "CC");
+      }
+      function applyLimits() {
+        for (const b of blocks.values()) { if (limits.v_max != null) b.vs.setLimit(limits.v_max); if (limits.i_max != null) b.is.setLimit(limits.i_max); }
+      }
+      function applyLock() {
+        const why = lock();
+        box.classList.toggle("off", !!why);
+        for (const b of blocks.values()) { b.sw.disable(!!why, why); b.vs.disable(!!why, why); b.is.disable(!!why, why); }
+      }
+      function applyStatus(s) {
+        if (!s || !Array.isArray(s.outputs)) return;
+        for (const o of s.outputs) {
+          const b = block(String(o.id ?? "out1"));
+          b.sw.set(o.enabled); b.vs.set(o.v_set); b.is.set(o.i_set);
+          b.v.set(o.v_meas); b.i.set(o.i_meas); b.p.set(o.p_meas ?? (o.v_meas != null && o.i_meas != null ? o.v_meas * o.i_meas : null));
+          setMode(b, o.mode || (o.enabled ? "" : "OFF"));
+        }
+        if (s.limits) { limits = s.limits; applyLimits(); }
+        protBox.textContent = "";
+        if (s.protection) {
+          protBox.append(el("span", { class: "alert alarm" }, "protection tripped: " + s.protection));
+          if (A.reset_protection && (A.reset_protection.access || "normal") !== "none") {
+            protBox.append(" ", el("button", { type: "button", onclick: async () => {
+              const res = await run(dev, "reset_protection", {}, { what: "reset_protection" });
+              if (res.cancelled) return;
+              if (!res.ok) { say(res.error, true); if (ctx.log) ctx.log("reset_protection", {}, res); }
+              refresh();
+            } }, "Reset protection"));
+          }
+        }
+        lastSample = Date.now(); showAge();
+      }
+      // telemetry/1 channels <output>.v/.i/.p/.on and, when the device sends them, .v_set/.i_set
+      function applyTelemetry(latest) {
+        if (!latest || !latest.values || latest.t === lastTele || Date.now() < holdUntil) return;
+        lastTele = latest.t;
+        const vals = latest.values;
+        const ids = new Set(Object.keys(vals).map((k) => k.replace(/\.[^.]+$/, "")).filter((id) => vals[id + ".v"] !== undefined || vals[id + ".on"] !== undefined));
+        for (const id of ids) {
+          const b = block(id), g = (k) => vals[id + "." + k];
+          if (g("v") !== undefined) b.v.set(g("v"));
+          if (g("i") !== undefined) b.i.set(g("i"));
+          if (g("p") !== undefined) b.p.set(g("p")); else if (g("v") != null && g("i") != null) b.p.set(g("v") * g("i"));
+          if (g("on") != null && !b.sw.busy) b.sw.set(!!g("on"));
+          if (g("v_set") != null) b.vs.set(g("v_set"));
+          if (g("i_set") != null) b.is.set(g("i_set"));
+          // CV or CC from the measured values when the setpoints are known
+          const on = g("on"), v = g("v"), i = g("i"), vs = b.vs.value, is = b.is.value;
+          if (on === 0) setMode(b, "OFF");
+          else if (on && v != null && i != null && vs != null && is != null) setMode(b, i >= is * 0.98 && v < vs * 0.98 ? "CC" : "CV");
+        }
+        lastSample = Math.min(Date.now(), Date.parse(latest.t) || Date.now()); showAge();
+      }
+      function showAge() {
+        if (!lastSample) { age.textContent = ""; return; }
+        const s = Math.round((Date.now() - lastSample) / 1000);
+        age.textContent = "measured " + (s < 2 ? "just now" : s < 120 ? s + " s ago" : Math.round(s / 60) + " min ago");
+      }
+      async function refresh() {
+        if (!dev.online) return;
+        const res = await call(dev, "get_status", {}, { history: false });
+        if (res.ok) applyStatus(jsonOf(res)); else say(res.error, true);
+        if (limits.v_max == null && A.get_limits && (A.get_limits.access || "normal") !== "none") {
+          const r = await call(dev, "get_limits", {}, { history: false });
+          if (r.ok) { const l = jsonOf(r); if (l) { limits = l; applyLimits(); } }
+        }
+      }
+      // until the first answer: outputs and last values from the telemetry the page was rendered with
+      for (const c of dev.telemetry || []) { const m = /^(.+)\.(v|on)$/.exec(c.name); if (m) block(m[1]); }
+      if (!blocks.size && !multi) block("out1");
+      if (dev.telemetry_latest) applyTelemetry(dev.telemetry_latest);
+      const stop = live(dev.id, (d) => {
+        if (!box.isConnected) { stop(); return; }
+        const was = dev.online;
+        dev.online = d.online; applyLock();
+        if (d.telemetry_latest) applyTelemetry(d.telemetry_latest);
+        if (d.online && !was) refresh();
+        showAge();
+      });
+      applyLock();
+      refresh();
+      return box;
+    },
+  });
+
+  return { register, panelsFor, render, covers, call, run, live, widgets: { onOff, setpoint, knob, readout }, el };
+})();
+`;

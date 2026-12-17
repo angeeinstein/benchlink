@@ -101,6 +101,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.goto(`${HUB}/devices/${psu}`);
     await api("set_output", { voltage_v: 5, enabled: true });
     const form = page.locator('form[data-action="set_output"]');
+    await page.locator("details.group", { has: form }).evaluate((d) => { d.open = true; }); // folded: the power panel covers it
     await form.locator('input[type=number][data-name="voltage_v"]').fill("7");
     await form.locator("button", { hasText: "Run" }).click();
     await page.waitForTimeout(800);
@@ -112,6 +113,44 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await form.locator("button", { hasText: "Run" }).click();
     await page.waitForTimeout(800);
     check("browser: clicking the toggle switches the output", (await api("get_status")).content[0].data.outputs[0].enabled === false);
+
+    // power panel (worker/src/panels.ts): changes apply directly, without Run and without a dialog
+    let dialogs = 0;
+    page.on("dialog", () => dialogs++);
+    await page.goto(`${HUB}/devices/${psu}`);
+    const panel = page.locator('[data-panel="power_output"]');
+    const sw = panel.locator(".sw");
+    const status = async () => (await api("get_status")).content[0].data.outputs[0];
+    const until = async (fn, ms = 6000) => { for (let t = 0; t < ms; t += 200) { if (await fn()) return true; await page.waitForTimeout(200); } return false; };
+    check("browser: the power panel is shown with the limit from the device", (await panel.count()) === 1 && await until(async () => (await panel.textContent()).includes("25.00 V (limit)")));
+    check("browser: the Output group with set_output starts folded (also in Controls)", (await page.locator("details.group", { hasText: "also in Controls" }).getAttribute("open")) === null);
+    await sw.click();
+    check("browser: the panel's switch turns the output on at once", await until(async () => (await status()).enabled === true) && (await sw.getAttribute("aria-checked")) === "true",
+      JSON.stringify(await status()) + " aria-checked=" + (await sw.getAttribute("aria-checked")) + " " + (await panel.locator(".pmsg").textContent()));
+    const vNum = panel.locator(".sp").first().locator(".sp-num");
+    await vNum.fill("9");
+    check("browser: a typed voltage waits for Enter (shown as pending)", (await panel.locator(".sp.pending").count()) === 1 && (await status()).v_set === 7);
+    await vNum.press("Enter");
+    check("browser: Enter sends the voltage", await until(async () => (await status()).v_set === 9) && (await panel.locator(".sp.pending").count()) === 0);
+    await panel.locator(".sp").first().locator(".sp-step", { hasText: "+" }).click();
+    await panel.locator(".sp").first().locator(".sp-step", { hasText: "+" }).click();
+    check("browser: two clicks on + send 9.02 V once the clicks pause", await until(async () => (await status()).v_set === 9.02));
+    await panel.locator(".sp").nth(1).locator(".sp-range").evaluate((r) => { r.value = "2.5"; r.dispatchEvent(new Event("input")); r.dispatchEvent(new Event("change")); });
+    check("browser: releasing the current slider sends it", await until(async () => (await status()).i_set === 2.5));
+    await vNum.fill("80");
+    await vNum.press("Enter");
+    check("browser: a value above the limit is clamped to it", await until(async () => (await status()).v_set === 25));
+    await panel.locator(".sp").first().locator(".sp-style").click();
+    check("browser: the voltage can be shown as a knob", (await panel.locator(".sp.knobs .knob svg").isVisible()) && !(await panel.locator(".sp").first().locator(".sp-range").isVisible()));
+    const meas = panel.locator(".ro b").first();
+    check("browser: measured values follow the change", await until(async () => (await meas.textContent()).startsWith("25.0")));
+    // a change by someone else (Claude) reaches the panel through telemetry, without a reload
+    await page.waitForTimeout(7000); // the panel's own change holds telemetry back for 7 s
+    await api("set_output", { voltage_v: 3.3 });
+    check("browser: a change made elsewhere appears in the panel", await until(async () => (await vNum.inputValue()) === "3.30", 15000), await vNum.inputValue());
+    check("browser: the panel never asked for a confirmation", dialogs === 0, String(dialogs));
+    await sw.click();
+    check("browser: the switch turns the output off", await until(async () => (await status()).enabled === false));
 
     const devPage = await ctx.newPage();
     devPage.on("pageerror", (e) => errors.push(String(e)));

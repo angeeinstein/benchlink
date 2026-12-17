@@ -68,3 +68,54 @@ describe("device page for a camera", () => {
     for (const s of scripts(page())) expect(() => new Function(s)).not.toThrow();
   });
 });
+
+describe("device page for a power supply: panels", () => {
+  const psu = {
+    vendor: "benchlink",
+    model: "psu",
+    kind: "power_supply",
+    description: "a supply",
+    traits: ["power_output/1", "telemetry/1", "limits/1"],
+    actions: [
+      { name: "get_status", description: "status", input_schema: { type: "object" }, mutating: false, ui: { group: "Output" } },
+      {
+        name: "set_output",
+        description: "set",
+        input_schema: { type: "object", properties: { voltage_v: { type: "number", minimum: 0, maximum: 60, ui: { widget: "slider", unit: "V", step: 0.01 } } } },
+        mutating: true,
+        ui: { group: "Output" },
+      },
+      { name: "emergency_stop", description: "stop", input_schema: { type: "object" }, mutating: true },
+    ],
+    telemetry: [{ name: "out1.v", unit: "V" }],
+  };
+  const html = devicePage({
+    login: "a",
+    csrf: "t",
+    device: { id: "psu1", label: "", online: true, last_seen: null, connected_since: null, read_only: false, agent_version: null },
+    manifest: validateManifest(psu),
+    telemetry_latest: { t: "2026-01-01T00:00:00Z", values: { "out1.v": 5 } },
+    last_alert: null,
+    keys: [],
+    history: [],
+    audit: [],
+    events: [],
+  });
+
+  it("has the controls section, the panel library and the data the panels need", () => {
+    expect(html).toContain('<section id="panelsBox" hidden><h2>Controls</h2>');
+    expect(html).toContain("const BLP = ");
+    expect(html).toContain('type: "power_output"');
+    const data = JSON.parse(html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)![1]);
+    expect(data.traits).toContain("power_output/1");
+    expect(data.telemetry_latest.values["out1.v"]).toBe(5);
+  });
+
+  it("the page script with the panels parses", () => {
+    for (const s of scripts(html)) expect(() => new Function(s)).not.toThrow();
+  });
+
+  it("the dashboard asks before an action only when the device marks it confirm or explicit", () => {
+    expect(html).toContain(`} else if (a.confirm && !confirm(`);
+  });
+});

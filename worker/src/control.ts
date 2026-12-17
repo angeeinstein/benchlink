@@ -6,6 +6,7 @@ import { escapeHtml as e } from "./auth";
 import { ALERT_JS, ago, alertHtml, flashHtml, layout, readoutsHtml, type Flash } from "./dashboard";
 import type { AuditRow, KeyRow } from "./db";
 import type { HistoryEntry, StoredEvent } from "./hub";
+import { PANELS_CSS, PANELS_JS } from "./panels";
 import type { Access, ActionSpec, Manifest } from "./protocol";
 
 export interface DevicePageData {
@@ -63,7 +64,7 @@ details.section>summary{font-weight:600}.hist img{width:96px;height:60px;object-
 .oldkey code,.oldkey{color:var(--bad)}
 #histView:empty{display:none}
 .badges .badge{margin-left:2px}.act.off{opacity:.6}.inline-result:empty{display:none}.inline-result{margin-top:6px}
-.slider{display:flex;gap:6px;align-items:center}
+.slider{display:flex;gap:6px;align-items:center}.slider input[type=range]{flex:1;min-width:14em}.fields label:has(.slider){flex:1 1 100%}
 .teleCharts{display:grid;grid-template-columns:repeat(auto-fill,minmax(520px,1fr));gap:12px;margin-top:10px}
 svg.tplot{height:auto;aspect-ratio:3/1}
 .lv-warning{color:var(--warn)}.lv-alarm{color:var(--bad);font-weight:600}#histView{border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:12px}
@@ -342,7 +343,7 @@ function actionForm(a) {
     if (access === "explicit") {
       if (!confirm("'" + a.name + "' is protected (explicit confirmation).\n\nRun it with " + JSON.stringify(args) + "?")) return;
       confirmed = true;
-    } else if ((a.mutating || a.confirm) && !confirm("Run '" + a.name + "'?" + (a.mutating ? " It changes the instrument." : ""))) return;
+    } else if (a.confirm && !confirm("Run '" + a.name + "'?" + (a.mutating ? " It changes the instrument." : ""))) return;
     btn.disabled = true; btn.textContent = "Running…";
     try {
       const res = await call(a.name, args, { confirmed });
@@ -353,6 +354,14 @@ function actionForm(a) {
   });
   return form;
 }
+// -- panels: controls built from the device's traits (worker/src/panels.ts) -----------------------
+const panels = BLP.panelsFor(D);
+const covered = new Set(panels.flatMap((p) => BLP.covers(p)));
+if (panels.length) {
+  $("#panelsBox").hidden = false;
+  for (const p of panels) $("#panels").append(BLP.render(p, D, { log: logResult }));
+}
+
 const shown = D.actions.filter((a) => a.name !== "emergency_stop" && a.name !== (D.view && D.view.action));
 D.grouped = shown.some((a) => a.ui && a.ui.group);
 if (D.grouped) {
@@ -364,7 +373,9 @@ if (D.grouped) {
     list.sort((x, y) => ((x.ui && x.ui.order) ?? 0) - ((y.ui && y.ui.order) ?? 0));
     const box = el("div");
     for (const a of list) box.append(actionForm(a));
-    $("#actGroups").append(el("details", { class: "group", open: true }, el("summary", {}, g, " ", el("span", { class: "mut" }, "(" + list.length + ")")), box));
+    // a group whose actions all have a panel above starts folded
+    const inPanel = list.every((a) => covered.has(a.name));
+    $("#actGroups").append(el("details", { class: "group", open: !inPanel }, el("summary", {}, g, " ", el("span", { class: "mut" }, "(" + list.length + ")"), inPanel ? el("span", { class: "mut" }, " · also in Controls") : null), box));
   }
   for (const g of ["#actRead", "#actWrite"]) $(g).closest("details").hidden = true;
 } else {
@@ -523,19 +534,13 @@ if (tele) {
   }, 5000);
 }
 
-// -- device state and newest warning/alarm, refreshed while the tab is visible ---------------------
-setInterval(async () => {
-  if (document.visibilityState !== "visible") return;
-  try {
-    const r = await fetch("/dashboard/api/devices?id=" + encodeURIComponent(D.id));
-    if (!r.ok) return;
-    const d = (await r.json())[0];
-    if (!d) return;
-    renderAlert($("#devAlert"), d.last_alert);
-    if (D.updateReadouts && d.telemetry_latest) D.updateReadouts(d.telemetry_latest);
-    $(".devhead .dot").classList.toggle("on", d.online);
-  } catch {}
-}, 5000);
+// -- device state and newest warning/alarm, refreshed every 2 s while the tab is visible ----------
+// (one poll shared with the panels)
+BLP.live(D.id, (d) => {
+  renderAlert($("#devAlert"), d.last_alert);
+  if (D.updateReadouts && d.telemetry_latest) D.updateReadouts(d.telemetry_latest);
+  $(".devhead .dot").classList.toggle("on", d.online);
+});
 
 // -- measurement history ----------------------------------------------------------------------
 const KIND = { image: "screenshot", waveform: "waveform", json: "data", text: "text" };
@@ -669,7 +674,10 @@ export function devicePage(d: DevicePageData): string {
   const csrf = `<input type="hidden" name="csrf" value="${e(d.csrf)}">`;
   const idField = `<input type="hidden" name="device_id" value="${e(dev.id)}">`;
   const lastImage = d.history.find((h) => h.kind === "image");
-  const data = { id: dev.id, csrf: d.csrf, online: dev.online, read_only: dev.read_only, actions, history: d.history, telemetry: m?.telemetry ?? [], view };
+  const data = {
+    id: dev.id, csrf: d.csrf, online: dev.online, read_only: dev.read_only, actions, history: d.history,
+    telemetry: m?.telemetry ?? [], telemetry_latest: d.telemetry_latest, traits: m?.traits ?? [], view,
+  };
   const hasTelemetry = !!(m?.telemetry?.length || d.telemetry_latest);
   const activeKeys = d.keys.filter((k) => !k.revoked_at).length;
 
@@ -723,6 +731,7 @@ ${
 }
 </section>
 `;
+  const controls = `<section id="panelsBox" hidden><h2>Controls</h2><div id="panels" class="panels"></div></section>`;
   const output = `<section><details id="outputBox" open><summary><h2 style="display:inline">Output</h2></summary><div id="log"><p class="mut placeholder">Results of actions appear here.</p></div></details></section>`;
 
   const history = `<section><h2>Measurement history</h2>
@@ -762,16 +771,17 @@ ${accessTable(actions, csrf, idField)}
 ${events ? `<div class="scroll" style="margin-top:12px"><table><tr><th>Time (UTC)</th><th>Level</th><th>Event</th><th>Data</th></tr>${events}</table></div>` : ""}
 <p><a href="/activity?device=${encodeURIComponent(dev.id)}">All activity of ${e(dev.id)} →</a></p></details>`;
 
-  const body = `<style>${PAGE_CSS}</style>
+  const body = `<style>${PAGE_CSS}${PANELS_CSS}</style>
 <p style="margin:0 0 12px"><a href="/">← All devices</a></p>
 ${flashHtml(d.flash)}${head}
+<div class="grid"><div>${screen}${controls}${output}</div><div>${actionsBox}</div></div>
 ${telemetry}
-<div class="grid"><div>${screen}${output}</div><div>${actionsBox}</div></div>
 ${history}${manage}
 <div id="lightbox" class="lb" hidden><img alt="full size"><div class="cap"></div></div>
 <p class="mut">Every request here is queued with Claude's requests and appears in the audit log as <code>dashboard:${e(d.login)}</code>.</p>
 <script type="application/json" id="data">${jsonForScript(data)}</script>
 <script>${ALERT_JS}
+${PANELS_JS}
 ${SCRIPT}</script>`;
   return layout(`benchlink – ${dev.id}`, body, d.login, d.csrf, "devices");
 }

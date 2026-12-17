@@ -105,6 +105,9 @@ class SimPowerSupply {
     bl.telemetry("out1.i", "A", "Current").every(1000, [this] { return measure().i; });
     bl.telemetry("out1.p", "W", "Power").every(1000, [this] { Meas m = measure(); return m.v * m.i; });
     bl.telemetry("out1.on", nullptr, "Output on").every(1000, [this] { return enabled_ ? 1.0 : 0.0; });
+    // optional: the setpoints, so a dashboard shows changes made by others without asking
+    bl.telemetry("out1.v_set", "V", "Voltage setpoint").every(1000, [this] { return vSet_; });
+    bl.telemetry("out1.i_set", "A", "Current limit").every(1000, [this] { return iSet_; });
 
     bl.onEmergencyStop([this] { safeState(); });
     bl.onConnectionLost(5000, [this] { safeState(); });  // the hub cannot switch it off for us

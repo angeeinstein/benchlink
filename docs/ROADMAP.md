@@ -254,6 +254,21 @@ Ideas, roughly in order:
    **Panels per trait** on the device page (power output, limits, sequence, telemetry charts),
    generic forms for everything else, grouped by `ui.group`.
 5. **Live updates** through a WebSocket/SSE from the Durable Object instead of page reloads.
+   (First step done: the device page polls the device state every 2 s while it is visible.)
+6. **Panels** (first one done): reusable controls built from what a device declares, in
+   `worker/src/panels.ts`. Each panel type says which devices it fits (traits, actions, UI hints)
+   and draws itself for one device. Normal actions apply directly (switch, slider, knob, Enter); the
+   dashboard asks first only for actions marked `confirm` or `explicit`. Same queue, access levels,
+   read-only mode and audit log as Claude's calls.
+   - done: `power_output/1` (on/off switch, voltage and current setpoints as slider or knob with
+     -/+ and mouse wheel, measured values, CV/CC, hard-limit marker, protection reset);
+   - next: the picture view (screen or camera) as a panel, single controls from UI hints (a
+     switch, slider, knob or readout for one argument of one action), telemetry chart and readout.
+7. **Bench view**: a page you arrange yourself, like sitting at a lab bench: e.g. the camera
+   picture in the middle, the power supply's panel next to it, the scope's controls on the other
+   side. A bench is a grid of panels chosen from any of your devices, saved per user; several
+   benches (e.g. one per project). Edit mode to add, move and resize panels; one emergency stop for
+   all devices on the bench. New panel types appear there automatically.
 
 If the dashboard grows much beyond this, it may move from server-rendered HTML to a small
 client-side app with a JSON API. Decide when it gets there.
