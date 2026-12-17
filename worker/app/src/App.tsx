@@ -45,7 +45,7 @@ export function App() {
 
   let page;
   if (!me) page = error ? <div class="notice err">{error}</div> : <p class="mut">Loading…</p>;
-  else if (path.startsWith("/benches/")) page = <BenchPage id={decodeURIComponent(path.slice("/benches/".length))} edit={query.get("edit") === "1"} />;
+  else if (path.startsWith("/benches/")) { const id = decodeURIComponent(path.slice("/benches/".length)); page = <BenchPage key={id} id={id} edit={query.get("edit") === "1"} />; }
   else if (tab?.path === "/benches") page = <BenchesPage />;
   else if (tab?.path === "/activity") page = <ActivityPage query={query} />;
   // keyed by id: another device gets a fresh page (no state or late answers of the previous one)
