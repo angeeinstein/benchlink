@@ -282,7 +282,6 @@ jobs:
     env:
       WRANGLER_SEND_METRICS: "false"
       CI: "1"
-      BENCHLINK_HUB: http://127.0.0.1:8787
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
