@@ -2,8 +2,9 @@
 import { useEffect, useRef } from "preact/hooks";
 import BLP, { injectPanelCss, type Panel, type PanelDev } from "virtual:panels";
 
-// the panel is built again when the device's actions change (e.g. another access level)
-const actionsKey = (dev: PanelDev) => JSON.stringify((dev.actions as { name: string; access?: string; input_schema?: unknown }[]).map((a) => [a.name, a.access ?? "normal", a.input_schema]));
+// the panel is built again when the device's actions change in any way (access level, confirm,
+// arguments, UI hints)
+const actionsKey = (dev: PanelDev) => JSON.stringify(dev.actions);
 
 export function PanelMount({ panel, dev, log }: { panel: Panel; dev: PanelDev; log?: (action: string, args: unknown, res: unknown) => void }) {
   const ref = useRef<HTMLDivElement>(null);

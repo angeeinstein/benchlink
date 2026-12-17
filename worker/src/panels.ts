@@ -390,8 +390,8 @@ const BLP = (() => {
   // same state, and the page asks the device once (get_status, get_limits) instead of once per element.
   const keyOf = (a) => (a ? a.ts + " " + a.name : "");
   const powerModels = new Map();
-  // what the model is built from: the device's actions (access levels and arguments)
-  const actionsSig = (dev) => JSON.stringify((dev.actions || []).map((a) => [a.name, a.access || "normal", a.input_schema]));
+  // what the model is built from: the device's actions as declared (access, confirm, arguments, hints)
+  const actionsSig = (dev) => JSON.stringify(dev.actions || []);
   function powerModel(devIn) {
     const cached = powerModels.get(devIn.id);
     if (cached && cached.sig === actionsSig(devIn)) return cached;
