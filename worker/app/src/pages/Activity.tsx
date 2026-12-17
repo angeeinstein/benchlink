@@ -18,7 +18,8 @@ export function ActivityPage({ query }: { query: URLSearchParams }) {
   const [devices, setDevices] = useState<DeviceSummary[]>([]);
   const [err, setErr] = useState("");
   useEffect(() => { api.devices().then(setDevices, () => {}); }, []);
-  useEffect(() => { setLimit(LIMITS[0]); }, [device, errors, who]);
+  // other filters: the rows shown so far belong to the old ones (only "Show more" keeps them)
+  useEffect(() => { setLimit(LIMITS[0]); setData(null); }, [device, errors, who]);
   // only the answer for the current filters is shown, even when an older one arrives later
   useEffect(() => {
     let current = true;

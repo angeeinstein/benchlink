@@ -354,6 +354,12 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the Claude filter leaves out the dashboard's requests", await until(async () => ap.url().includes("source=claude") && (await ap.locator(".log .entry > .mut", { hasText: "dashboard ·" }).count()) === 0));
     const fits = async () => ap.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
     check("browser: on a phone the activity page is no wider than the screen (long error texts wrap)", await fits());
+    // another filter whose answer fails: the rows of the earlier filter are not shown under it
+    await ap.route("**/dashboard/api/activity**", (r) => r.abort());
+    await ap.locator(".chips .chip", { hasText: "Errors only" }).tap();
+    check("browser: after a filter change the earlier filter's rows are gone, also when loading fails", await until(async () => (await ap.locator(".log .entry").count()) === 0));
+    await ap.unroute("**/dashboard/api/activity**");
+    await ap.locator(".chips .chip", { hasText: "Errors only" }).tap();
     await ap.locator(".chips .chip", { hasText: "Everyone" }).tap();
     // no connection to benchlink: a notice, gone again once it answers
     await ap.route("**/dashboard/api/**", (r) => r.abort());
