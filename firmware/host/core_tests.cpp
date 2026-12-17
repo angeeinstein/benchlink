@@ -72,6 +72,18 @@ int main() {
   CHECK(parseIsoTime("2000-02-29T12:30:15.5Z", t) && std::fabs(t - 951827415.5) < 1e-6);
   CHECK(!parseIsoTime("yesterday", t));
   CHECK(!parseIsoTime("2026-12-15T10:00:00+01:00", t));
+  // timestamps keep their milliseconds, also for values a float holds exactly (1797521024 = 128 * n)
+  CHECK(formatUnixTime(1797521024.0) == "1797521024.000");
+  CHECK(formatUnixTime(1797521220.5734) == "1797521220.573");
+  {
+    JsonDocument d;
+    d["t"] = serialized(formatUnixTime(1797521024.0));
+    std::string out;
+    serializeJson(d, out);
+    CHECK(out == "{\"t\":1797521024.000}");
+    JsonDocument back;
+    CHECK(!deserializeJson(back, out) && std::fabs(back["t"].as<double>() - 1797521024.0) < 1e-6);
+  }
 
   // string length as the hub counts it (UTF-16 units)
   CHECK(utf16Length("") == 0 && utf16Length("abc") == 3);

@@ -75,7 +75,7 @@ h2{font-size:13px;margin:22px 0 10px;text-transform:uppercase;letter-spacing:.05
 /* benches */
 .bench-item{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--fg)}
 .bench-item .n{font-weight:700;font-size:16px}
-.newbench{display:flex;gap:8px;margin-top:14px}
+.newbench{display:flex;gap:8px;margin:4px 0 14px}
 .newbench input{flex:1;min-width:0}
 .empty{padding:28px 16px;text-align:center;border:2px dashed var(--line);border-radius:14px;color:var(--mut)}
 
@@ -180,3 +180,23 @@ button.danger{border-color:var(--bad);color:var(--bad)}
 .mcpurl{display:flex;gap:8px;align-items:center}
 .mcpurl code{flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px}
 .usermenu .logout{width:100%}
+
+/* quick filters */
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{min-height:34px;padding:4px 12px;border-radius:999px;font-size:13px}
+.chip.on{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.chip.on.bad{background:var(--bad);border-color:var(--bad);color:#fff}
+
+/* device page: jump to a section; stays under the top bar while scrolling */
+.jump{position:sticky;top:var(--top-h,57px);z-index:15;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:8px 0;margin:-4px 0 10px;background:var(--bg)}
+.jump::-webkit-scrollbar{display:none}
+.jump a{flex:none;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--fg);text-decoration:none;font-size:13px}
+.devpage section[id]{scroll-margin-top:calc(var(--top-h,57px) + 56px)}
+:root{--top-h:57px}
+@media (min-width:900px){:root{--top-h:61px}}
+
+/* no connection to benchlink */
+.offline{position:sticky;top:var(--top-h,57px);z-index:19;padding:8px 14px;background:var(--bad);color:#fff;font-size:13px;text-align:center}
+
+/* long words without spaces (e.g. an error listing ["CHAN1","CHAN2",…]) wrap instead of widening the page */
+.entry,.logentry,.result,.notice{overflow-wrap:anywhere;min-width:0}

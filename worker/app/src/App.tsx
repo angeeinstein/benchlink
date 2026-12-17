@@ -1,7 +1,7 @@
 // Shell: top bar (brand, page title, emergency stop for everything), the pages, and the bottom
 // navigation on phones (in the top bar on wide screens).
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, NotLoggedIn, type Me } from "./api";
+import { api, NotLoggedIn, onConnection, type Me } from "./api";
 import { useRoute } from "./router";
 import { ActivityPage } from "./pages/Activity";
 import { BenchPage } from "./pages/Bench";
@@ -25,6 +25,15 @@ export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState("");
   const [stopMsg, setStopMsg] = useState("");
+  const [offline, setOffline] = useState(false);
+  useEffect(() => onConnection((ok) => setOffline(!ok)), []);
+  // while there is no connection, ask every 5 s (pages that do not poll would not notice it is back)
+  useEffect(() => {
+    if (!offline) return;
+    // the answer also completes a start that failed for lack of a connection
+    const t = setInterval(() => { api.me().then((m) => { setMe(m); setError(""); }, () => {}); }, 5000);
+    return () => clearInterval(t);
+  }, [offline]);
   useEffect(() => {
     api.me().then(setMe, (err) => {
       if (err instanceof NotLoggedIn) location.href = "/";
@@ -62,6 +71,7 @@ export function App() {
         <button class="stop stopall" onClick={stopAll} title="Emergency stop for every device">STOP ALL</button>
         {me && <UserMenu me={me} />}
       </header>
+      {offline && <div class="offline" role="alert">No connection to benchlink. Values on this page may be old; it reconnects by itself.</div>}
       <main>
         {stopMsg && <div class={"notice" + (stopMsg.includes("FAILED") || stopMsg.includes("failed") ? " err" : "")} role="status">{stopMsg} <button onClick={() => setStopMsg("")} style="min-height:28px;padding:2px 8px">✕</button></div>}
         {page}

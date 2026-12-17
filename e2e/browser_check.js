@@ -288,12 +288,14 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const card = ap.locator(`.card.dev[data-device="${psu}"]`);
     check("browser: the app shows the device cards and the bottom navigation on a phone", await until(async () => (await card.count()) === 1) && (await ap.locator(".tabs").isVisible()) && !(await ap.locator(".top nav").isVisible()));
     check("browser: the app's device card shows live values", await until(async () => (await card.locator('[data-ch="out1.v"]').count()) === 1));
+    check("browser: an on/off channel is shown as ON or OFF, not 1 or 0", await until(async () => ["ON", "OFF"].includes(((await card.locator('[data-ch="out1.on"] b').textContent().catch(() => "")) || "").trim())));
     await card.locator("button.stop").tap();
     check("browser: the app's STOP on a card stops that device", await until(async () => (await status()).enabled === false) && await until(async () => (await card.textContent()).includes("stopped")));
     // the app's device page: open it from the card, use the power panel and an action
     await card.locator("a.btn", { hasText: "Open" }).tap();
     await ap.waitForURL(`${HUB}/app/devices/${psu}`);
     const pp = ap.locator('.devpage [data-panel="power_output"]');
+    check("browser: on a phone the device page is no wider than the screen", await ap.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
     check("browser: the app's device page shows the power panel and live values", await until(async () => (await pp.count()) === 1 && (await ap.locator('#tele [data-ch="out1.v"]').count()) === 1));
     // wait until the switch shows the stop above (the page may first show older values)
     await until(async () => (await pp.locator(".sw").isEnabled()) && (await pp.locator(".sw").getAttribute("aria-checked")) === "false", 15000);
@@ -344,6 +346,36 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await ap.locator(".top .brand").tap();
     await ap.locator(".tabs a", { hasText: "Activity" }).tap();
     check("browser: the app's activity page lists the stop", await until(async () => (await ap.locator(".entry", { hasText: psu }).filter({ hasText: "emergency_stop" }).count()) > 0));
+    // quick filters: who made the requests
+    await ap.locator(".chips .chip", { hasText: "Dashboard" }).tap();
+    const whoLines = async () => ap.locator(".log .entry > .mut").allTextContents();
+    check("browser: the Dashboard filter shows only the dashboard's requests", await until(async () => ap.url().includes("source=dashboard") && (await whoLines()).length > 0 && (await whoLines()).every((t) => t.startsWith("dashboard ·"))));
+    await ap.locator(".chips .chip", { hasText: "Claude" }).tap();
+    check("browser: the Claude filter leaves out the dashboard's requests", await until(async () => ap.url().includes("source=claude") && (await ap.locator(".log .entry > .mut", { hasText: "dashboard ·" }).count()) === 0));
+    const fits = async () => ap.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+    check("browser: on a phone the activity page is no wider than the screen (long error texts wrap)", await fits());
+    // another filter whose answer fails: the rows of the earlier filter are not shown under it
+    await ap.route("**/dashboard/api/activity**", (r) => r.abort());
+    await ap.locator(".chips .chip", { hasText: "Errors only" }).tap();
+    check("browser: after a filter change the earlier filter's rows are gone, also when loading fails", await until(async () => (await ap.locator(".log .entry").count()) === 0));
+    await ap.unroute("**/dashboard/api/activity**");
+    await ap.locator(".chips .chip", { hasText: "Errors only" }).tap();
+    await ap.locator(".chips .chip", { hasText: "Everyone" }).tap();
+    // no connection to benchlink: a notice, gone again once it answers
+    await ap.route("**/dashboard/api/**", (r) => r.abort());
+    await ap.locator(".tabs a", { hasText: "Devices" }).tap();
+    check("browser: losing the connection shows a notice", await until(async () => await ap.locator(".offline").isVisible(), 10000));
+    await ap.unroute("**/dashboard/api/**");
+    check("browser: ...which goes away once benchlink answers again", await until(async () => (await ap.locator(".offline").count()) === 0, 12000));
+    // the app opened while benchlink cannot be reached starts by itself once it answers
+    const cold = await phone.newPage();
+    cold.on("pageerror", (e) => errors.push("app (start offline): " + e));
+    await cold.route("**/dashboard/api/**", (r) => r.abort());
+    await cold.goto(`${HUB}/app/devices`);
+    await until(async () => await cold.locator(".offline").isVisible(), 10000);
+    await cold.unroute("**/dashboard/api/**");
+    check("browser: an app started without a connection loads its page once benchlink answers", await until(async () => (await cold.locator(`.card.dev[data-device="${psu}"]`).count()) === 1 && (await cold.locator(".offline").count()) === 0, 15000));
+    await cold.close();
     // managing devices in the app, on a phone: add one, its key and agent config, keys, read-only, delete
     ap.on("dialog", (d) => d.accept());
     await ap.locator(".tabs a", { hasText: "Devices" }).tap();
@@ -366,7 +398,9 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the new device has a card in the app", await until(async () => (await nk.count()) === 0 && (await ncard.count()) === 1));
     await ncard.locator("a.btn", { hasText: "Open" }).tap();
     await ap.waitForURL(`${HUB}/app/devices/${nid}`);
+    await ap.locator(".jump a", { hasText: "Manage" }).tap();
     const mg = ap.locator("#manage");
+    check("browser: the device page's jump bar leads to its Manage section", await until(async () => { const r = await mg.boundingBox(); return !!r && r.y >= 0 && r.y < 300; }));
     await mg.locator("button", { hasText: "New key" }).tap();
     check("browser: the app's device page creates another key and shows it", await until(async () => (await mg.locator(".newkey").count()) === 1 && (await mg.locator(".keyrow").count()) === 2));
     await mg.locator(".newkey button", { hasText: "Done" }).tap();
@@ -409,6 +443,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await until(async () => (await bsw.isEnabled()) && (await bsw.getAttribute("aria-checked")) === "false", 15000);
     await bsw.tap();
     check("browser: the switch element on the app's bench switches the supply", await until(async () => (await status()).enabled === true));
+    check("browser: on a phone the bench is no wider than the screen", await ap.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
     check("browser: on a phone the bench is one column, small elements two per row",
       await ap.evaluate(() => { const [a, b] = [...document.querySelectorAll(".btile")].map((n) => n.getBoundingClientRect()); return Math.abs(a.top - b.top) < 2 && a.width < innerWidth / 2; }));
     await ap.locator("button", { hasText: "STOP bench" }).tap();

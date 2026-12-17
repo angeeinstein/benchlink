@@ -54,8 +54,30 @@ export interface BenchDetail {
 
 export class NotLoggedIn extends Error {}
 
+// -- connection: whether the last request reached benchlink (the app shows a notice when not) --
+let reachable = true;
+const connListeners = new Set<(ok: boolean) => void>();
+function setReachable(ok: boolean) {
+  if (ok === reachable) return;
+  reachable = ok;
+  for (const l of connListeners) l(ok);
+}
+/** Calls fn(ok) whenever benchlink becomes reachable or unreachable; returns the unsubscribe. */
+export function onConnection(fn: (ok: boolean) => void): () => void { connListeners.add(fn); return () => { connListeners.delete(fn); }; }
+/** fetch that records whether benchlink answered (any HTTP answer counts; no answer does not). */
+async function tracked(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    const r = await fetch(input, init);
+    setReachable(true);
+    return r;
+  } catch (err) {
+    setReachable(false);
+    throw err;
+  }
+}
+
 async function get<T>(path: string): Promise<T> {
-  const r = await fetch(path, { headers: { Accept: "application/json" } });
+  const r = await tracked(path, { headers: { Accept: "application/json" } });
   if (r.status === 401) throw new NotLoggedIn();
   if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
   return (await r.json()) as T;
@@ -64,7 +86,7 @@ async function get<T>(path: string): Promise<T> {
 let csrf = "";
 async function post<T>(path: string, body: unknown): Promise<T | CallResult> {
   try {
-    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify(body) });
+    const r = await tracked(path, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify(body) });
     if (r.status === 401) return { ok: false, auth: true, error: "not logged in: reload the page" };
     return (await r.json()) as T;
   } catch (err) {
@@ -75,8 +97,9 @@ async function post<T>(path: string, body: unknown): Promise<T | CallResult> {
 export const api = {
   async me(): Promise<Me> { const m = await get<Me>("/dashboard/api/me"); csrf = m.csrf; return m; },
   devices: () => get<DeviceSummary[]>("/dashboard/api/devices"),
-  activity: (q: { device?: string; caller?: string; errors?: boolean; limit?: number }) => {
+  activity: (q: { device?: string; caller?: string; errors?: boolean; source?: string; limit?: number }) => {
     const p = new URLSearchParams();
+    if (q.source) p.set("source", q.source);
     if (q.device) p.set("device", q.device);
     if (q.caller) p.set("caller", q.caller);
     if (q.errors) p.set("errors", "1");

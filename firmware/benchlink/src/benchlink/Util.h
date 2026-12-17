@@ -26,6 +26,10 @@ bool parseHubUrl(const std::string& url, Url& out, std::string& err);
 
 /** "2026-12-15T10:00:00.000Z" -> Unix seconds; returns false if it cannot be read. */
 bool parseIsoTime(const char* s, double& unixSeconds);
+/** Unix seconds as JSON number text with milliseconds, e.g. "1797521024.125". ArduinoJson writes
+ *  a double with 10 significant digits (whole seconds at today's dates) and one that a float holds
+ *  exactly with only 7 (up to minutes off), so timestamps are sent as this text instead. */
+std::string formatUnixTime(double unixSeconds);
 
 /** Elapsed ms between two millis() readings, correct across the 49-day wrap-around. */
 inline uint32_t since(uint32_t now, uint32_t then) { return now - then; }

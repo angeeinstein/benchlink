@@ -136,6 +136,12 @@ bool parseIsoTime(const char* s, double& unixSeconds) {
   return true;
 }
 
+std::string formatUnixTime(double unixSeconds) {
+  char buf[32];
+  snprintf(buf, sizeof buf, "%.3f", unixSeconds);
+  return buf;
+}
+
 bool equalsIgnoreCase(const std::string& a, const std::string& b) {
   if (a.size() != b.size()) return false;
   for (size_t i = 0; i < a.size(); i++)

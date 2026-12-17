@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, imageUrl, type DeviceSummary } from "../api";
 import { NewKey, type NewKeyInfo } from "../components/NewKey";
-import { ago, every, fmtNum } from "../util";
+import { ago, every, fmtChannel, isOnOff } from "../util";
 
 export function DevicesPage() {
   const [devices, setDevices] = useState<DeviceSummary[] | null>(null);
@@ -44,7 +44,7 @@ export function DevicesPage() {
               {d.telemetry_latest && (
                 <div class="ros">
                   {chans.slice(0, 6).map((c) => (
-                    <div class="ro" data-ch={c.name}><b>{fmtNum(d.telemetry_latest!.values[c.name])}{"unit" in c && c.unit ? <small>{c.unit}</small> : null}</b><span>{("label" in c && c.label) || c.name}</span></div>
+                    <div class="ro" data-ch={c.name}><b>{fmtChannel(c.name, d.telemetry_latest!.values[c.name])}{"unit" in c && c.unit && !isOnOff(c.name) ? <small>{c.unit}</small> : null}</b><span>{("label" in c && c.label) || c.name}</span></div>
                   ))}
                 </div>
               )}

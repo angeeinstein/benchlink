@@ -837,7 +837,9 @@ void Device::sampleTelemetry(uint32_t now) {
   JsonArray arr = samples_.as<JsonArray>();
   if (sampleCount_ >= kMaxSamples) arr.remove(0), sampleCount_--;
   JsonObject s = arr.add<JsonObject>();
-  if (serverTime_ > 0) s["t"] = unixTime();
+  // as text with milliseconds: ArduinoJson would round a double to whole seconds, or to minutes
+  // when a float holds the value exactly (formatUnixTime in Util.h)
+  if (serverTime_ > 0) s["t"] = serialized(formatUnixTime(unixTime()));
   s["values"] = values;
   sampleCount_++;
 }

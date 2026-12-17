@@ -1,0 +1,24 @@
+// Formatting for display (no browser APIs: also used by the Worker's unit tests).
+export function ago(iso: string | null | undefined): string {
+  if (!iso) return "never";
+  const s = Math.round((Date.now() - Date.parse(iso)) / 1000);
+  if (!isFinite(s)) return "";
+  if (s < 5) return "just now";
+  if (s < 90) return s + " s ago";
+  if (s < 5400) return Math.round(s / 60) + " min ago";
+  if (s < 129600) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " days ago";
+}
+export function fmtNum(v: number | null | undefined): string {
+  if (v == null || !isFinite(v)) return "–";
+  if (Number.isInteger(v)) return String(v);
+  const a = Math.abs(v);
+  return a < 1e-3 || a >= 1e6 ? v.toExponential(3) : String(Number(v.toPrecision(4)));
+}
+/** A 1/0 channel (telemetry/1: <output>.on) is shown as ON or OFF. */
+export const isOnOff = (name: string) => /(^|\.)on$/.test(name);
+/** A channel's value for display, with its unit unless it is an on/off channel. */
+export function fmtChannel(name: string, v: number | null | undefined): string {
+  if (isOnOff(name)) return v == null ? "–" : v ? "ON" : "OFF";
+  return fmtNum(v);
+}
