@@ -43,18 +43,18 @@ class RigolParityTest {
         it.redirectErrorStream(false)
     }.let { b -> object { fun start() = b.start().also { p -> pbLast = p } } }
 
-    private fun pythonSide(steps: JsonArray): JsonObject {
-        val p = pb(python!!, helper, "python", steps.toString()).start()
+    private fun pythonSide(steps: JsonArray, extra: JsonObject = JsonObject(emptyMap())): JsonObject {
+        val p = pb(python!!, helper, "python", steps.toString(), extra.toString()).start()
         val out = p.inputStream.bufferedReader().readText()
         if (!p.waitFor(120, TimeUnit.SECONDS) || p.exitValue() != 0) fail("python side failed: " + p.errorStream.bufferedReader().readText())
         return Json.parseToJsonElement(out).jsonObject
     }
 
-    private fun kotlinSide(steps: JsonArray): JsonObject {
+    private fun kotlinSide(steps: JsonArray, extra: JsonObject = JsonObject(emptyMap())): JsonObject {
         val p = pb(python!!, helper, "serve").start()
         val reader = p.inputStream.bufferedReader()
         val port = reader.readLine()?.trim()?.toIntOrNull() ?: fail("no port from the simulator: " + p.errorStream.bufferedReader().readText())
-        val cfg = DeviceConfig("scope", "k", "rigol_mho", buildJsonObject { put("host", "127.0.0.1"); put("port", port) })
+        val cfg = DeviceConfig("scope", "k", "rigol_mho", JsonObject(buildJsonObject { put("host", "127.0.0.1"); put("port", port) } + extra))
         val drv = Drivers.create(cfg)
         val results = runBlocking {
             try {
@@ -99,6 +99,15 @@ class RigolParityTest {
         assumeTrue(python != null, "Python with the benchlink agent is not available")
         val steps = JsonArray(emptyList())
         assertEquals(norm(pythonSide(steps)["manifest"]!!), norm(kotlinSide(steps)["manifest"]!!))
+    }
+
+    @Test fun manifestWithArbUploadIsTheSame() {
+        assumeTrue(python != null, "Python with the benchlink agent is not available")
+        val steps = JsonArray(emptyList())
+        val on = buildJsonObject { put("arb_upload", true); put("adb_serial", "192.0.2.10:5555") }
+        val py = norm(pythonSide(steps, on)["manifest"]!!)
+        assertEquals(py, norm(kotlinSide(steps, on)["manifest"]!!))
+        kotlin.test.assertTrue("upload_arb" in py.toString())
     }
 
     @Test fun simpleActions() = compare("simple", """[["identify",{}],["screenshot",{}],["get_settings",{}],

@@ -190,8 +190,13 @@ class Driver:
                     specs[spec.name] = spec
         return specs
 
+    def action_enabled(self, name: str) -> bool:
+        """False for an opt-in action the device's config has not switched on: it is neither in
+        the manifest nor callable."""
+        return True
+
     def manifest(self) -> dict:
-        specs = self.action_specs()
+        specs = {k: v for k, v in self.action_specs().items() if self.action_enabled(k)}
         if "emergency_stop" not in specs:
             raise TypeError(f"driver {type(self).__name__} must implement emergency_stop")
         manifest = {
@@ -214,7 +219,7 @@ class Driver:
     async def handle(self, action_name: str, args: Any) -> list[dict]:
         specs = self.action_specs()
         spec = specs.get(action_name)
-        if spec is None:
+        if spec is None or not self.action_enabled(action_name):
             raise ActionError(f"unknown action '{action_name}'")
         try:
             kwargs = protocol.validate_args(args, spec.input_schema)

@@ -116,6 +116,57 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
                 put("additionalProperties", false)
             },
         )) { a -> getWaveform(a) }
+        // ARB upload: off unless switched on in the device's config (arb_upload = true). This driver
+        // writes the file itself, so only for the instrument it runs on (the app on the scope).
+        if (config.raw.bool("arb_upload") == true) {
+            if (host !in LOCAL_HOSTS) {
+                throw ConfigException(
+                    "device '$deviceId': arb_upload writes the file on this machine, so the instrument must be this one " +
+                        "(host = \"127.0.0.1\", the app on the scope); for a scope elsewhere use the PC agent (adb_serial)",
+                )
+            }
+            action(ActionSpec(
+                "upload_arb",
+                "Write an arbitrary waveform for the built-in generator as a new file on the scope: values is " +
+                    "a list of numbers (one period; the scope scales min..max to the amplitude and offset set, so " +
+                    "set those before loading). Only a new file is written (benchlink_<name>.txt in " +
+                    "/data/UserData, never overwritten); load it with the scpi tool using load_with from the result.",
+                buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("name") { put("type", "string"); put("maxLength", 40) }
+                        putJsonObject("values") { put("type", "array") }
+                    }
+                    put("required", JsonArray(listOf(JsonPrimitive("name"), JsonPrimitive("values"))))
+                    put("additionalProperties", false)
+                },
+                mutating = true,
+            )) { a -> uploadArb(a) }
+        }
+    }
+
+    /** The app runs on the scope: it writes the file itself (if Android lets it write there). */
+    private fun uploadArb(a: JsonObject): JsonObject {
+        val name = a.str("name")
+        if (!ARB_NAME_RE.matches(name)) throw ActionException("name: 1 to 40 lowercase letters, digits, '-' or '_', starting with a letter or digit")
+        val text = arbText(a["values"])
+        val file = "benchlink_$name.txt"
+        val f = java.io.File(arbDir, file)
+        try {
+            if (!f.createNewFile()) throw ActionException("${f.path} exists already; files are never overwritten: choose another name")
+            f.writeText(text, Charsets.US_ASCII)
+        } catch (e: ActionException) {
+            throw e
+        } catch (e: Exception) { // IOException, SecurityException (Android's file permissions)
+            throw ActionException("the app cannot write to $arbDir on this instrument (${e.message}); upload with the PC agent instead")
+        }
+        return Protocol.jsonContent(buildJsonObject {
+            put("file", "$ARB_DIR/$file")
+            put("points", (a["values"] as JsonArray).size)
+            put("load_with", ":SOURce<n>:LOAD:ARBitrary \"C:/$file\"")
+            put("note", "set amplitude and offset before loading; changing :VOLTage:HIGH/LOW after loading " +
+                "de-synchronises two channels (docs/RIGOL_MHO900.md)")
+        })
     }
 
     private suspend fun measure(a: JsonObject): JsonObject {
@@ -430,6 +481,29 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         val SCPI_SOURCE = (1..4).associate { "CHAN$it" to "CHANnel$it" }
         val DEFAULT_ESTOP = listOf(":SOURce1:OUTPut:STATe OFF", ":SOURce2:OUTPut:STATe OFF")
         const val NORM_POINTS = 1000 // NORM reads the screen: 1000 points
+
+        // ARB upload: a plain list of numbers, written as a new file into the instrument's user folder,
+        // which :SOURce<n>:LOAD:ARBitrary reads as C:/.
+        const val ARB_DIR = "/data/UserData"
+        private val LOCAL_HOSTS = setOf("127.0.0.1", "localhost", "::1")
+        @Volatile var arbDir = ARB_DIR // tests only
+        private val ARB_NAME_RE = Regex("^[a-z0-9][a-z0-9_-]{0,39}$")
+        const val ARB_MAX_POINTS = 16384 // verified on the MHO934
+        const val ARB_MIN_POINTS = 2
+
+        /** The file: one number per line. Only finite numbers; nothing else ever goes into it. */
+        fun arbText(values: JsonElement?): String {
+            val list = values as? JsonArray
+            if (list == null || list.size !in ARB_MIN_POINTS..ARB_MAX_POINTS) throw ActionException("values: a list of $ARB_MIN_POINTS to $ARB_MAX_POINTS numbers")
+            val sb = StringBuilder()
+            for (v in list) {
+                val p = v as? JsonPrimitive
+                val d = p?.takeIf { !it.isString && it !is JsonNull && it.content != "true" && it.content != "false" }?.content?.toDoubleOrNull()
+                if (d == null || !d.isFinite()) throw ActionException("values: only finite numbers")
+                sb.append(p.content).append('\n')
+            }
+            return sb.toString()
+        }
         const val MEASURE_RETRY_MS = 300L // the first value after a setting change is often invalid: one retry
 
         /** Unit of a :MEASure:ITEM? result (phase in degrees). */

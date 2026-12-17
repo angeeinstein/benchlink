@@ -26,6 +26,9 @@ timeout_s = 5
 # remote_screen = true         # the scope's own screen in the dashboard, operated by tapping (its web
 #                              # control: only ws://host/ws/display and /ws/control; dashboard only)
 # remote_screen_url = "ws://192.0.2.10"   # optional, if the web control is elsewhere (default ws://<host>)
+# arb_upload = true            # action upload_arb: arbitrary waveforms for the generator, written as new
+# adb_serial = "192.0.2.10:5555"   # files into the scope's /data/UserData with adb (only that push);
+#                              # needs adb on this computer (option adb_path) and ADB on the scope
 
 [device.options]
 channels = 4
