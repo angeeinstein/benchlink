@@ -287,11 +287,11 @@ Ideas, roughly in order:
      two per row.
    - Later: live updates instead of the 2 s poll, a bench as the start page, sharing a bench
      read-only.
-8. **Frontend app** (started): the dashboard moves from server-rendered pages with inline scripts
+8. **Frontend app** (done): the dashboard moved from server-rendered pages with inline scripts
    to a TypeScript app (`worker/app`: Preact, built with Vite into `worker/public/app`, served by
    the same Worker under `/app` to logged-in users) on top of the JSON API. Phone first: bottom
    navigation, STOP ALL always in reach, responsive from phone to wide screen.
-   - done (preview at `/app`, "New app" in the classic navigation): shell, Devices (cards with
+   - done: shell, Devices (cards with
      live values, last picture, newest warning, stop button), Activity (requests and events,
      filters), Benches (list, create);
    - done: the device page (picture with camera modes, controls from the shared panel library,
@@ -302,7 +302,10 @@ Ideas, roughly in order:
      elements, STOP bench, reading order on phones);
    - done: device management in the app (add a device with its key and agent config download,
      new key, revoke, read-only, who may run what, delete);
-   - next: the login page; then `/` opens the app and the classic pages go.
+   - done: `/` opens the app (sign-in page in the app's look, account menu with the MCP address
+     and log out); the server-rendered pages are gone (their addresses lead into the app);
+   - next: the panel library (`worker/src/panels.ts`, plain JavaScript shared with the earlier
+     pages) as TypeScript components of the app; offline-friendly app shell.
 
 The dashboard has grown to the point where a client-side app is worth it: see item 8.
 

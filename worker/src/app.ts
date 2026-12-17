@@ -18,8 +18,7 @@ import {
   verify,
 } from "./auth";
 import * as benches from "./benches";
-import { devicePage } from "./control";
-import { activityPage, consentPage, homePage, loginPage, messagePage, type Flash } from "./dashboard";
+import { consentPage, loginPage, messagePage } from "./dashboard";
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries, listPanelDevices } from "./devices";
 import type { Env } from "./env";
@@ -154,57 +153,7 @@ app.post("/logout", async (c) => {
   return redirect("/", h);
 });
 
-// -- dashboard ----------------------------------------------------------------------------------
-
-async function renderHome(env: Env, s: Session, flash?: Flash, status = 200): Promise<Response> {
-  const [devices, keys] = await Promise.all([listDeviceSummaries(env), db.listKeys(env.DB)]);
-  const active = new Map<string, number>();
-  for (const k of keys) if (!k.revoked_at) active.set(k.device_id, (active.get(k.device_id) ?? 0) + 1);
-  return html(homePage({ login: s.login, csrf: s.csrf, devices: devices.map((d) => ({ ...d, active_keys: active.get(d.id) ?? 0 })), flash }), status);
-}
-
-async function renderDevice(env: Env, s: Session, id: string, flash?: Flash, status = 200): Promise<Response> {
-  const row = await db.getDevice(env.DB, id);
-  if (!row) return renderHome(env, s, flash ?? { kind: "error", text: `Unknown device '${id}'.` }, flash ? status : 404);
-  const h = hub(env, id);
-  const [st, keys, history, events, audit] = await Promise.all([
-    h.status(id),
-    db.listDeviceKeys(env.DB, id),
-    h.history(HISTORY_MAX_ENTRIES).catch(() => []),
-    h.events(20).catch(() => []),
-    db.readAudit(env.DB, id, 10),
-  ]);
-  return html(
-    devicePage({
-      login: s.login,
-      csrf: s.csrf,
-      device: {
-        id,
-        label: row.label,
-        online: st.online,
-        last_seen: st.last_seen,
-        connected_since: st.connected_since,
-        read_only: !!row.read_only,
-        agent_version: st.agent_version,
-      },
-      manifest: st.manifest,
-      telemetry_latest: st.telemetry_latest,
-      last_alert: st.last_alert,
-      keys,
-      history,
-      events,
-      audit,
-      flash,
-    }),
-    status,
-  );
-}
-
-/** After a form post: back to the device page if the form came from there, else home. */
-function back(env: Env, s: Session, form: FormData, deviceId: string | null, flash: Flash, status = 200): Promise<Response> {
-  if (form.get("return_to") === "device" && deviceId && DEVICE_ID_RE.test(deviceId)) return renderDevice(env, s, deviceId, flash, status);
-  return renderHome(env, s, flash, status);
-}
+// -- dashboard: the app (worker/app) at /app; the old page addresses lead into it ------------------
 
 app.get("/", async (c) => {
   const s = await readSession(c.env, c.req.raw);
@@ -212,19 +161,8 @@ app.get("/", async (c) => {
     return html(messagePage("benchlink", "Access denied: no valid Cloudflare Access login for this request (check the Access application and ALLOWED_EMAILS)."), 403);
   }
   if (!s) return html(loginPage());
-  return renderHome(c.env, s);
+  return redirect("/app/devices");
 });
-
-/** Session + CSRF + same-origin check for dashboard form posts. */
-async function dashboardPost(c: { env: Env; req: { raw: Request } }): Promise<{ s: Session; form: FormData } | Response> {
-  const s = await readSession(c.env, c.req.raw);
-  if (!s) return redirect("/");
-  const origin = c.req.raw.headers.get("Origin");
-  if (origin && origin !== new URL(c.req.raw.url).origin) return html(messagePage("benchlink", "cross-origin request refused"), 403);
-  const form = await c.req.raw.formData();
-  if (form.get("csrf") !== s.csrf) return html(messagePage("benchlink", "invalid form token, reload the page"), 403);
-  return { s, form };
-}
 
 /** The address devices connect to (for the downloadable agent config). */
 function hubUrl(requestUrl: string): string {
@@ -232,144 +170,11 @@ function hubUrl(requestUrl: string): string {
   return `${u.protocol === "https:" ? "wss" : "ws"}://${u.host}`;
 }
 
-app.post("/dashboard/devices/new", async (c) => {
-  const r = await dashboardPost(c);
-  if (r instanceof Response) return r;
-  const id = String(r.form.get("device_id") ?? "").trim();
-  const label = String(r.form.get("label") ?? "").trim().slice(0, 100);
-  if (!DEVICE_ID_RE.test(id)) return renderHome(c.env, r.s, { kind: "error", text: "Invalid device id: use lowercase letters, digits, '-' and '_'." }, 400);
-  if (await db.getDevice(c.env.DB, id)) return renderHome(c.env, r.s, { kind: "error", text: `Device '${id}' already exists. Use "New key" to create another key.` }, 409);
-  await db.createDevice(c.env.DB, id, label, r.s.login);
-  const k = await db.createKey(c.env.DB, id, r.s.login);
-  return renderHome(c.env, r.s, { kind: "key", device_id: id, key: k.key, label, hub_url: hubUrl(c.req.url) });
-});
-
-app.post("/dashboard/keys/new", async (c) => {
-  const r = await dashboardPost(c);
-  if (r instanceof Response) return r;
-  const id = String(r.form.get("device_id") ?? "");
-  const row = await db.getDevice(c.env.DB, id);
-  if (!row) return renderHome(c.env, r.s, { kind: "error", text: `Unknown device '${id}'.` }, 404);
-  const k = await db.createKey(c.env.DB, id, r.s.login);
-  return back(c.env, r.s, r.form, id, { kind: "key", device_id: id, key: k.key, label: row.label, hub_url: hubUrl(c.req.url) });
-});
-
-app.post("/dashboard/keys/revoke", async (c) => {
-  const r = await dashboardPost(c);
-  if (r instanceof Response) return r;
-  const keyId = String(r.form.get("key_id") ?? "");
-  const row = await db.revokeKey(c.env.DB, keyId);
-  if (!row) return renderHome(c.env, r.s, { kind: "error", text: "Key not found or already revoked." }, 404);
-  const n = await hub(c.env, row.device_id).disconnect(keyId, CLOSE.REVOKED, "key revoked");
-  return back(c.env, r.s, r.form, row.device_id, { kind: "info", text: `Key revoked for ${row.device_id}${n ? "; the device was disconnected" : ""}.` });
-});
-
-app.post("/dashboard/devices/readonly", async (c) => {
-  const r = await dashboardPost(c);
-  if (r instanceof Response) return r;
-  const id = String(r.form.get("device_id") ?? "");
-  const ro = r.form.get("read_only") === "1";
-  await db.setReadOnly(c.env.DB, id, ro);
-  return back(c.env, r.s, r.form, id, { kind: "info", text: `${id} is now ${ro ? "read-only" : "read/write"}.` });
-});
-
-// Who may run an action (e.g. a camera's picture mode), within what the device allows.
-app.post("/dashboard/devices/access", async (c) => {
-  const r = await dashboardPost(c);
-  if (r instanceof Response) return r;
-  const id = String(r.form.get("device_id") ?? "");
-  if (!(await db.getDevice(c.env.DB, id))) return renderHome(c.env, r.s, { kind: "error", text: `Unknown device '${id}'.` }, 404);
-  const action = String(r.form.get("action") ?? "");
-  const raw = String(r.form.get("access") ?? "");
-  const access = raw === "default" ? null : (raw as Access);
-  const res = await hub(c.env, id).setAccess(id, action, access, `dashboard:${r.s.login}`);
-  if (!res.ok) return back(c.env, r.s, r.form, id, { kind: "error", text: res.error ?? "could not change the access level" }, 400);
-  return back(c.env, r.s, r.form, id, { kind: "info", text: `'${action}' on ${id}: ${ACCESS_TEXT[res.access ?? "normal"]}.` });
-});
-
-const ACCESS_TEXT: Record<Access, string> = {
-  normal: "Claude may run it freely",
-  explicit: "Claude may run it only when you explicitly ask",
-  dashboard: "only a person in the dashboard may run it",
-  none: "nobody may run it through benchlink",
-};
-
-app.post("/dashboard/devices/delete", async (c) => {
-  const r = await dashboardPost(c);
-  if (r instanceof Response) return r;
-  const id = String(r.form.get("device_id") ?? "");
-  if (!(await db.getDevice(c.env.DB, id))) return renderHome(c.env, r.s, { kind: "error", text: `Unknown device '${id}'.` }, 404);
-  await hub(c.env, id).reset();
-  await db.deleteDevice(c.env.DB, id);
-  return renderHome(c.env, r.s, { kind: "info", text: `Device ${id} and its keys were deleted.` });
-});
-
-app.post("/dashboard/estop", async (c) => {
-  const r = await dashboardPost(c);
-  if (r instanceof Response) return r;
-  const target = String(r.form.get("device_id") ?? "");
-  if (target !== "all" && !(await db.getDevice(c.env.DB, target))) {
-    return renderHome(c.env, r.s, { kind: "error", text: `Unknown device '${target}'.` }, 404);
-  }
-  const results = await emergencyStop(c.env, target, `dashboard:${r.s.login}`, "dashboard");
-  const lines = Object.entries(results).map(([id, res]) => `${id}: ${res.ok ? "stopped" : `FAILED (${res.error})`}`);
-  const allOk = Object.values(results).every((x) => x.ok);
-  return back(c.env, r.s, r.form, target, { kind: allOk ? "info" : "error", text: `Emergency stop: ${lines.join("; ") || "no devices"}` }, allOk ? 200 : 502);
-});
-
-// -- benches (worker/src/benches.ts) --------------------------------------------------------------
-
-async function renderBenches(env: Env, s: Session, flash?: Flash, status = 200): Promise<Response> {
-  let list: benches.BenchRow[] = [];
-  try {
-    list = await benches.listBenches(env.DB);
-  } catch (err) {
-    // the table comes with migrations/0002_benches.sql, applied by the deploy command (docs/SETUP.md)
-    flash = { kind: "error", text: `Benches are not available: ${String(err).slice(0, 200)}. Apply the database migrations (npx wrangler d1 migrations apply benchlink --remote).` };
-    status = 500;
-  }
-  return html(benches.benchListPage({ login: s.login, csrf: s.csrf, benches: list, flash }), status);
-}
-
-app.get("/benches", async (c) => {
-  const s = await readSession(c.env, c.req.raw);
-  if (!s) return redirect("/");
-  return renderBenches(c.env, s);
-});
-
-app.get("/benches/:id", async (c) => {
-  const s = await readSession(c.env, c.req.raw);
-  if (!s) return redirect("/");
-  const id = c.req.param("id");
-  const bench = benches.BENCH_ID_RE.test(id) ? await benches.getBench(c.env.DB, id).catch(() => null) : null;
-  if (!bench) return renderBenches(c.env, s, { kind: "error", text: "Unknown bench." }, 404);
-  const devices = await listPanelDevices(c.env);
-  return html(benches.benchPage({ login: s.login, csrf: s.csrf, bench, devices, edit: c.req.query("edit") === "1" }));
-});
-
-app.post("/dashboard/benches/new", async (c) => {
-  const r = await dashboardPost(c);
-  if (r instanceof Response) return r;
-  const name = benches.cleanName(r.form.get("name"));
-  if (!name) return renderBenches(c.env, r.s, { kind: "error", text: "Give the bench a name." }, 400);
-  let id: string;
-  try {
-    id = await benches.createBench(c.env.DB, name, r.s.login);
-  } catch (err) {
-    return renderBenches(c.env, r.s, { kind: "error", text: `Could not create the bench: ${String(err).slice(0, 200)}` }, 500);
-  }
-  return redirect(`/benches/${id}?edit=1`);
-});
-
-app.post("/dashboard/benches/delete", async (c) => {
-  const r = await dashboardPost(c);
-  if (r instanceof Response) return r;
-  const id = String(r.form.get("bench_id") ?? "");
-  const bench = benches.BENCH_ID_RE.test(id) ? await benches.getBench(c.env.DB, id) : null;
-  if (!bench) return renderBenches(c.env, r.s, { kind: "error", text: "Unknown bench." }, 404);
-  await benches.deleteBench(c.env.DB, id);
-  return renderBenches(c.env, r.s, { kind: "info", text: `Bench "${bench.name}" was deleted. Its devices and their data are unchanged.` });
-});
+// bookmarks of the earlier server-rendered pages
+app.get("/devices/:id", (c) => redirect("/app/devices/" + encodeURIComponent(c.req.param("id"))));
+app.get("/benches", (c) => redirect("/app/benches"));
+app.get("/benches/:id", (c) => redirect("/app/benches/" + encodeURIComponent(c.req.param("id")) + (c.req.query("edit") === "1" ? "?edit=1" : "")));
+app.get("/activity", (c) => redirect("/app/activity" + new URL(c.req.url).search));
 
 // -- the dashboard app (worker/app, built into public/app; docs/ROADMAP.md section 8 item 8) ---------
 
@@ -417,7 +222,7 @@ app.get("/app", (c) => serveApp(c));
 app.get("/favicon.ico", (c) => serveApp({ env: c.env, req: { raw: c.req.raw, url: new URL("/app/icon.svg", c.req.url).href } }));
 app.get("/app/*", (c) => serveApp(c));
 
-/** Everything the app's device page shows (the classic page gets the same through renderDevice). */
+/** Everything the app's device page shows. */
 app.get("/dashboard/api/device/:id", async (c) => {
   if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
   const id = c.req.param("id");
@@ -437,7 +242,7 @@ app.get("/dashboard/api/device/:id", async (c) => {
   });
 });
 
-// -- device management from the app (same rules as the classic forms above) -------------------------
+// -- device management from the app: session, same origin and the CSRF header ----------------------
 
 /** Adds a device and creates its first key: the key is in this answer only. */
 app.post("/dashboard/api/devices", async (c) => {
@@ -612,14 +417,6 @@ app.post("/dashboard/api/benches/:id", async (c) => {
 
 // -- manual control -----------------------------------------------------------------------------
 
-app.get("/devices/:id", async (c) => {
-  const s = await readSession(c.env, c.req.raw);
-  if (!s) return redirect("/");
-  const id = c.req.param("id");
-  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return html(messagePage("benchlink", `Unknown device '${id}'.`), 404);
-  return renderDevice(c.env, s, id);
-});
-
 /** The audit log and the newest device events, filtered (the Activity page and its JSON API). */
 async function activityData(env: Env, q: (k: string) => string | undefined) {
   const device = q("device") ?? "";
@@ -648,13 +445,6 @@ async function activityData(env: Env, q: (k: string) => string | undefined) {
     .slice(0, 50);
   return { devices, audit, events, filters };
 }
-
-app.get("/activity", async (c) => {
-  const s = await readSession(c.env, c.req.raw);
-  if (!s) return redirect("/");
-  const { devices, audit, events, filters } = await activityData(c.env, (k) => c.req.query(k));
-  return html(activityPage({ login: s.login, csrf: s.csrf, deviceIds: devices.map((d) => d.id), audit, events, filters }));
-});
 
 // -- JSON and image endpoints for the dashboard pages (session required) ------------------------
 

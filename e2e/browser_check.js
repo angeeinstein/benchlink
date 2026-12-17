@@ -1,4 +1,4 @@
-// Real-browser checks of the dashboard forms (Chromium via Playwright).
+// Real-browser checks of the dashboard app (Chromium via Playwright), at desktop and phone size.
 // Needs the local Worker (wrangler dev) and the fake GitHub from e2e.py (started by browser_check.py).
 const { chromium } = require("playwright");
 const fs = require("fs");
@@ -17,8 +17,18 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
   };
 
   await page.goto(`${HUB}/login`);
-  await page.waitForURL(`${HUB}/`);
-  check("browser: login", await page.isVisible("text=Add device and create key"));
+  await page.waitForURL(`${HUB}/app/devices`);
+  check("browser: login opens the app", await page.locator(".top .brand").isVisible());
+  check("browser: the sign-in page has the benchlink icon and the GitHub button", await (async () => {
+    const p = await browser.newPage();
+    await p.goto(`${HUB}/`);
+    const ok = (await p.locator("img[src='/app/icon.svg']").count()) === 1 && (await p.locator("a", { hasText: "Sign in with GitHub" }).count()) === 1;
+    await p.close();
+    return ok;
+  })());
+  // the addresses of the earlier server-rendered pages lead into the app
+  await page.goto(`${HUB}/activity?device=x`);
+  check("browser: old page addresses lead into the app", page.url() === `${HUB}/app/activity?device=x`, page.url());
 
   // Pages opened right after the simulated supply connected, before its first telemetry message
   // (the agent sends the first batch telemetry_interval_s = 5 s after connecting).
@@ -34,96 +44,52 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: simulated power supply is online", online);
     early = await ctx.newPage();
     early.on("pageerror", (e) => errors.push(String(e)));
-    await early.goto(`${HUB}/devices/${psu}`);
+    await early.goto(`${HUB}/app/devices/${psu}`);
+    await early.locator("#tele").waitFor();
     check("browser: device page without telemetry yet shows the placeholder", (await early.textContent("#tele")).includes("No telemetry received yet"));
     home = await ctx.newPage();
-    await home.goto(`${HUB}/`);
-    check("browser: home card without telemetry yet has no live values", (await home.locator(`.card[data-device="${psu}"] [data-ch]`).count()) === 0);
+    await home.goto(`${HUB}/app/devices`);
+    await home.locator(`.card.dev[data-device="${psu}"]`).waitFor();
+    check("browser: home card without telemetry yet has no live values", (await home.locator(`.card.dev[data-device="${psu}"] [data-ch]`).count()) === 0);
   }
 
-  const id = "browser-" + Date.now().toString(36);
-  await page.fill("input[type=text][name=device_id]", id);
-  await page.click("text=Add device and create key");
-  await page.waitForLoadState();
-  const body = await page.textContent("body");
-  check("browser: add device form is accepted", !body.includes("cross-origin request refused") && (await page.isVisible(".key")), body.slice(0, 120).replace(/\s+/g, " "));
-
-  // agent config download next to the new key (built in the page, for "Import device file…")
-  const cfgBox = page.locator(".agentcfg");
-  await cfgBox.locator("select").selectOption("sim_psu");
-  const [dl] = await Promise.all([page.waitForEvent("download"), cfgBox.locator("a", { hasText: "Download agent config" }).click()]);
-  const dlPath = process.env.BENCHLINK_DOWNLOAD_PATH || "/tmp/benchlink-download.toml";
-  await dl.saveAs(dlPath);
-  const cfgText = fs.readFileSync(dlPath, "utf8");
-  const keyText = (await page.textContent(".key")).trim();
-  check("browser: agent config download has hub, device, driver and key",
-    dl.suggestedFilename() === `benchlink-${id}.toml` && cfgText.includes("[hub]") && cfgText.includes(`id = "${id}"`) &&
-    cfgText.includes('driver = "sim_psu"') && cfgText.includes(`key = "${keyText}"`) && cfgText.includes("v_limit = 25"), cfgText.slice(0, 200));
-
-  page.on("dialog", (d) => d.accept());
-  await page.goto(`${HUB}/`);
-  const card = page.locator(`.card[data-device="${id}"]`);
-  check("browser: home shows a card for the device", (await card.count()) === 1 && (await card.textContent()).includes("offline"));
-  await card.locator("a", { hasText: "Open" }).click();
-  await page.waitForURL(`${HUB}/devices/${id}`);
-  await page.click("text=Manage device");
-  await page.locator("button", { hasText: "Make read-only" }).click();
-  await page.waitForLoadState();
-  let text = await page.textContent("body");
-  check("browser: read-only toggle form is accepted and stays on the device page", text.includes(`${id} is now read-only`) && text.includes("Measurement history"));
-
-  await page.locator("button", { hasText: "New key" }).click();
-  await page.waitForLoadState();
-  text = await page.textContent("body");
-  check("browser: new key from the device page, older key marked", (await page.isVisible(".key")) && text.includes("older key"));
-
-  await page.goto(`${HUB}/activity?device=${id}`);
-  check("browser: activity page", (await page.textContent("body")).includes("Requests (audit log)"));
-
-  await page.goto(`${HUB}/devices/${id}`);
-  await page.click("text=Manage device");
-  await page.locator("button", { hasText: "Delete device" }).click();
-  await page.waitForLoadState();
-  check("browser: delete form is accepted", (await page.textContent("body")).includes(`Device ${id} and its keys were deleted`));
   // checks with a live simulated power supply (started by browser_check.py)
   if (psu) {
-    const cardV = home.locator(`.card[data-device="${psu}"] [data-ch="out1.v"]`);
-    const pageV = early.locator('#tele [data-ch="out1.v"] b');
+    const cardV = home.locator(`.card.dev[data-device="${psu}"] [data-ch="out1.v"]`);
+    const pageV = early.locator('#tele [data-ch="out1.v"]');
     let ok = false;
     for (let i = 0; i < 50 && !ok; i++) { await early.waitForTimeout(500); ok = (await cardV.count()) > 0 && (await pageV.count()) > 0; }
     check("browser: live values appear on an open device page and home card when the first sample arrives", ok && !(await early.textContent("#tele")).includes("No telemetry received yet"));
     await home.close(); await early.close();
     const api = async (action, args = {}) => page.evaluate(async ([id, action, args]) => {
-      const csrf = document.querySelector('input[name="csrf"]').value;
+      const { csrf } = await (await fetch("/dashboard/api/me")).json();
       const r = await fetch("/dashboard/api/call", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ device_id: id, action, args }) });
       return r.json();
     }, [psu, action, args]);
-    await page.goto(`${HUB}/devices/${psu}`);
+    const status = async () => (await api("get_status")).content[0].data.outputs[0];
+    const until = async (fn, ms = 6000) => { for (let t = 0; t < ms; t += 200) { if (await fn()) return true; await page.waitForTimeout(200); } return false; };
+    await page.goto(`${HUB}/app/devices/${psu}`);
     await api("set_output", { voltage_v: 5, enabled: true });
-    const form = page.locator('form[data-action="set_output"]');
+    const form = page.locator('form.act[data-action="set_output"]');
+    await form.waitFor({ state: "attached" });
     await page.locator("details.group", { has: form }).evaluate((d) => { d.open = true; }); // folded: the power panel covers it
-    await form.locator('input[type=number][data-name="voltage_v"]').fill("7");
+    await form.locator('label[data-name="voltage_v"] input[type=number]').fill("7");
     await form.locator("button", { hasText: "Run" }).click();
-    await page.waitForTimeout(800);
-    const st = (await api("get_status")).content[0].data.outputs[0];
-    check("browser: changing only the voltage leaves the output on (toggle unchanged)", st.enabled === true && st.v_set === 7, JSON.stringify(st));
-    const toggle = form.locator('input[type=checkbox][data-name="enabled"]');
-    await toggle.click(); // unchanged -> on
-    await toggle.click(); // on -> off
+    check("browser: changing only the voltage leaves the output on (switch field unchanged)", await until(async () => { const st = await status(); return st.enabled === true && st.v_set === 7; }), JSON.stringify(await status()));
+    await form.locator('label[data-name="enabled"] select').selectOption("false");
     await form.locator("button", { hasText: "Run" }).click();
-    await page.waitForTimeout(800);
-    check("browser: clicking the toggle switches the output", (await api("get_status")).content[0].data.outputs[0].enabled === false);
+    check("browser: choosing 'no' for the switch field switches the output off", await until(async () => (await status()).enabled === false));
 
     // power panel (worker/src/panels.ts): changes apply directly, without Run and without a dialog
     let dialogs = 0;
     page.on("dialog", () => dialogs++);
-    await page.goto(`${HUB}/devices/${psu}`);
-    const panel = page.locator('[data-panel="power_output"]');
+    await page.goto(`${HUB}/app/devices/${psu}`);
+    const panel = page.locator('.devpage [data-panel="power_output"]');
+    await panel.waitFor();
     const sw = panel.locator(".sw");
-    const status = async () => (await api("get_status")).content[0].data.outputs[0];
-    const until = async (fn, ms = 6000) => { for (let t = 0; t < ms; t += 200) { if (await fn()) return true; await page.waitForTimeout(200); } return false; };
     check("browser: the power panel is shown with the limit from the device", (await panel.count()) === 1 && await until(async () => (await panel.textContent()).includes("25.00 V (limit)")));
     check("browser: the Output group with set_output starts folded (also in Controls)", (await page.locator("details.group", { hasText: "also in Controls" }).getAttribute("open")) === null);
+    await until(async () => (await sw.isEnabled()) && (await sw.getAttribute("aria-checked")) === "false", 15000);
     await sw.click();
     check("browser: the panel's switch turns the output on at once", await until(async () => (await status()).enabled === true) && (await sw.getAttribute("aria-checked")) === "true",
       JSON.stringify(await status()) + " aria-checked=" + (await sw.getAttribute("aria-checked")) + " " + (await panel.locator(".pmsg").textContent()));
@@ -194,60 +160,61 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the panel never asked for a confirmation", dialogs === 0, String(dialogs));
     await sw.click();
     check("browser: the switch turns the output off", await until(async () => (await status()).enabled === false));
-    check("browser: the device page shows no bench-only panels", (await page.locator('#panels [data-panel="picture"], #panels [data-panel="action"], #panels [data-panel="readouts"]').count()) === 0);
-
-    // bench: build one in the browser, use it, reload it
-    await page.goto(`${HUB}/benches`);
-    await page.fill("input[name=name]", "browser bench");
-    await page.click("text=New bench");
-    await page.waitForURL(/\/benches\/[A-Za-z0-9_-]+\?edit=1$/);
-    const benchUrl = page.url().replace("?edit=1", "");
-    check("browser: a new bench opens empty in edit mode, with the library open", (await page.locator(".bench.editing .bench-empty").count()) === 1 && (await page.isVisible("#library")));
-    const lib = (k) => page.locator(`#library [data-add="${k}"]`);
+    check("browser: the device page shows no bench-only panels", (await page.locator('.devpage .panels [data-panel="picture"], .devpage .panels [data-panel="action"], .devpage .panels [data-panel="readouts"]').count()) === 0);
+    // bench: build one in the app, use it, reload it (a tall window: the frame is dragged further down)
+    await page.setViewportSize({ width: 1280, height: 1100 });
+    await page.goto(`${HUB}/app/benches`);
+    await page.fill('input[aria-label="Name of the new bench"]', "browser bench");
+    await page.locator("button", { hasText: "Create" }).click();
+    await page.waitForURL(/\/app\/benches\/[A-Za-z0-9_-]+\?edit=1$/);
+    const bid = page.url().split("/app/benches/")[1].split("?")[0];
+    await page.locator(".library").waitFor();
+    check("browser: a new bench opens empty in edit mode, with the library open", (await page.locator(".bgrid.editing .bempty").count()) === 1 && (await page.locator(".library").isVisible()));
+    const lib = (k) => page.locator(`.library [data-add="${k}"]`);
     check("browser: the library shows every element with a preview, slider and knob separately",
       (await lib(`${psu}|power_setpoint|out1:voltage_v|slider`).locator(".pv").count()) === 1 && (await lib(`${psu}|power_setpoint|out1:voltage_v|knob`).count()) === 1 &&
       (await lib(`${psu}|power_switch|out1`).count()) === 1 && (await lib(`${psu}|value|out1.v`).count()) === 1);
     await lib(`${psu}|power_output|power_output`).click();
     await lib(`${psu}|readouts|readouts`).click();
     await lib(`${psu}|action|get_limits`).click();
-    const saved = async () => until(async () => (await page.textContent("#saveState")) === "saved");
-    check("browser: elements clicked in the library are added and saved", (await page.locator(".tile").count()) === 3 && await saved());
+    const saved = async () => until(async () => (await page.locator(".benchhead [role=status]").textContent()) === "saved");
+    check("browser: elements clicked in the library are added and saved", (await page.locator(".btile").count()) === 3 && await saved());
+    const layoutAll = async () => page.evaluate(async (i) => (await (await fetch("/dashboard/api/benches/" + i)).json()).layout, bid);
+    const layoutNow = async () => (await layoutAll()).tiles;
     // drag the readouts tile to the right of the power panel
-    const ro = page.locator('.tile[data-panel-type="readouts"]');
-    const head = ro.locator(".tile-head");
-    const hb = await head.boundingBox(), gb = await page.locator("#bench").boundingBox();
+    const ro = page.locator('.btile[data-panel-type="readouts"]');
+    const head = ro.locator(".bth");
+    const hb = await head.boundingBox(), gb = await page.locator(".bgrid").boundingBox();
     await page.mouse.move(hb.x + 40, hb.y + 10);
     await page.mouse.down();
     await page.mouse.move(hb.x + 40 + gb.width * 6 / 12, hb.y + 10 - 400, { steps: 8 });
     await page.mouse.up();
     await saved();
-    const layoutNow = async () => page.evaluate(async (u) => { const h = await (await fetch(u)).text(); return JSON.parse(h.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1]).layout.tiles; }, benchUrl);
     let tl = await layoutNow();
-    const rt = tl.find((t) => t.type === "readouts"), pt = tl.find((t) => t.type === "power_output");
+    const rt = tl.find((t) => t.type === "readouts");
     const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
     check("browser: dragging a tile moves it on the grid, without overlaps", rt.x >= 6 && rt.y === 1 && !tl.some((a) => tl.some((b) => a !== b && overlap(a, b))), JSON.stringify(tl));
-    await ro.locator(".tile-head button[title='Wider']").click();
+    await ro.locator("button[title='Wider']").click();
     await saved();
     tl = await layoutNow();
     check("browser: the size buttons change a tile's width", tl.find((t) => t.type === "readouts").w === rt.w + 1, JSON.stringify(tl));
     // drag a knob from the library onto the right half of the bench
-    const gb2 = await page.locator("#bench").boundingBox();
-    await lib(`${psu}|power_setpoint|out1:current_a|knob`).dragTo(page.locator("#bench"), { targetPosition: { x: gb2.width * 0.8, y: 30 } });
+    const gb2 = await page.locator(".bgrid").boundingBox();
+    await lib(`${psu}|power_setpoint|out1:current_a|knob`).dragTo(page.locator(".bgrid"), { targetPosition: { x: gb2.width * 0.8, y: 30 } });
     await saved();
     tl = await layoutNow();
     const kn = tl.find((t) => t.type === "power_setpoint");
     check("browser: a library element dragged onto the bench lands where it was dropped, as a knob", kn && kn.x >= 8 && kn.opts && kn.opts.style === "knob", JSON.stringify(kn));
-    check("browser: a bench knob has no slider/knob switch", !(await page.locator('.tile[data-panel-type="power_setpoint"] .sp-style').isVisible()));
+    check("browser: a bench knob has no slider/knob switch", !(await page.locator('.btile[data-panel-type="power_setpoint"] .sp-style').isVisible()));
     // a frame around a value element: moving the frame moves the element
     await page.evaluate(() => { window.prompt = () => "Supply"; }); // the frame's label
-    await page.click("#frameBtn");
+    await page.locator("button", { hasText: "+ Frame" }).click();
     await lib(`${psu}|value|out1.v`).click();
     await saved();
-    const layoutAll = async () => page.evaluate(async (u) => { const h = await (await fetch(u)).text(); return JSON.parse(h.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1]).layout; }, benchUrl);
     let la = await layoutAll();
     const f0 = la.frames[0], v0 = la.tiles.find((t) => t.type === "value");
-    const fl = page.locator(".frame .fl");
-    const fb = await fl.boundingBox();
+    await page.locator(".bframe .fl").scrollIntoViewIfNeeded();
+    const fb = await page.locator(".bframe .fl").boundingBox();
     await page.mouse.move(fb.x + 10, fb.y + fb.height / 2);
     await page.mouse.down();
     await page.mouse.move(fb.x + 10, fb.y + fb.height / 2 + 36 * 3, { steps: 6 });
@@ -257,31 +224,32 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const f1 = la.frames[0], v1 = la.tiles.find((t) => t.type === "value");
     check("browser: a frame is saved with its label and takes the elements inside it along when moved",
       f0 && f0.label === "Supply" && v0 && f1.y === f0.y + 3 && v1.y - v0.y === f1.y - f0.y, JSON.stringify({ f0, f1, v0, v1 }));
-    await page.fill("#benchName", "browser bench 2");
+    await page.fill(".bname", "browser bench 2");
     await saved();
-    await page.click("#editBtn"); // done
+    await page.locator(".benchhead button", { hasText: "Done" }).click();
     // use it: the bench's power panel switches the supply
-    await page.goto(benchUrl);
-    const bp = page.locator('.tile [data-panel="power_output"]');
-    await until(async () => (await bp.locator(".sw").isEnabled()));
+    await page.goto(`${HUB}/app/benches/${bid}`);
+    const bp = page.locator('.btile [data-panel="power_output"]');
+    await bp.waitFor();
+    await until(async () => (await bp.locator(".sw").isEnabled()) && (await bp.locator(".sw").getAttribute("aria-checked")) === "false", 15000);
     await bp.locator(".sw").click();
     check("browser: the bench's power panel switches the output on", await until(async () => (await status()).enabled === true));
-    // a slow action: the 2 s device poll must not re-enable its button while it runs
+    // a slow action: the device poll must not re-enable its button while it runs
     await page.route("**/dashboard/api/call", async (route) => {
       if ((route.request().postData() || "").includes('"get_limits"')) await new Promise((r) => setTimeout(r, 3500));
       await route.continue().catch(() => {});
     });
-    const actBtn = page.locator('.tile[data-panel-type="action"] .picbar button');
+    const actBtn = page.locator('.btile[data-panel-type="action"] .picbar button');
     await actBtn.click();
     await page.waitForTimeout(2800);
     check("browser: an action's button stays disabled while it runs, even across a device poll", await actBtn.isDisabled());
     await until(async () => !(await actBtn.isDisabled())); // the slow request has finished
     await page.unroute("**/dashboard/api/call");
-    check("browser: a single-action panel runs its action and shows the result", await until(async () => (await page.locator('.tile[data-panel-type="action"] .actres').textContent()).includes("v_max")));
-    check("browser: the live values panel shows the supply's channels", await until(async () => (await page.locator('.tile [data-panel="readouts"]').textContent()).includes("Voltage")));
-    check("browser: the bench keeps its name, five elements and the frame after a reload", (await page.textContent("#benchTitle")) === "browser bench 2" && (await page.locator(".tile").count()) === 5 && (await page.locator(".frame").count()) === 1);
+    check("browser: a single-action panel runs its action and shows the result", await until(async () => (await page.locator('.btile[data-panel-type="action"] .actres').textContent()).includes("v_max")));
+    check("browser: the live values panel shows the supply's channels", await until(async () => (await page.locator('.btile [data-panel="readouts"]').textContent()).includes("Voltage")));
+    check("browser: the bench keeps its name, five elements and the frame after a reload", (await page.textContent(".benchhead h1")) === "browser bench 2" && (await page.locator(".btile").count()) === 5 && (await page.locator(".bframe").count()) === 1);
     // the knob element sets the current limit (keyboard on the knob: arrow up = one step, after a short pause)
-    const knob = page.locator('.tile[data-panel-type="power_setpoint"] .knob svg');
+    const knob = page.locator('.btile[data-panel-type="power_setpoint"] .knob svg');
     const before = (await status()).i_set;
     await knob.focus(); await knob.press("ArrowUp"); await knob.press("ArrowUp");
     // two steps of the device's declared step for current_a (0.001 A for the simulated supply)
@@ -290,27 +258,27 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.route("**/dashboard/api/call", (route) => (route.request().postData() || "").includes('"set_output"')
       ? route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: false, error: "test: refused", content: [], duration_ms: 1 }) }) : route.continue());
     await knob.press("ArrowUp");
-    check("browser: a standalone setpoint shows a refused change", await until(async () => (await page.locator('.tile[data-panel-type="power_setpoint"] .pmsg').textContent()).includes("test: refused")));
+    check("browser: a standalone setpoint shows a refused change", await until(async () => (await page.locator('.btile[data-panel-type="power_setpoint"] .pmsg').textContent()).includes("test: refused")));
     await page.unroute("**/dashboard/api/call");
-    // narrow screen: panels stack, and edit mode can still be left
+    // narrow screen: the elements stack in reading order, and edit mode can still be left
     await page.setViewportSize({ width: 760, height: 900 });
-    await page.click("#editBtn");
-    const doneVisible = await page.isVisible("#editBtn") && (await page.textContent("#editBtn")) === "Done";
-    await page.click("#editBtn");
-    check("browser: on a narrow screen edit mode can be entered and left", doneVisible && !(await page.locator(".bench.editing").count()));
+    await page.locator(".benchhead button", { hasText: "Edit" }).click();
+    const doneVisible = await page.locator(".benchhead button", { hasText: "Done" }).isVisible();
+    await page.locator(".benchhead button", { hasText: "Done" }).click();
+    check("browser: on a narrow screen edit mode can be entered and left", doneVisible && (await page.locator(".bgrid.narrow").count()) === 1 && !(await page.locator(".bgrid.editing").count()));
     await page.setViewportSize({ width: 1280, height: 720 });
-    await page.click("#stopBtn");
-    check("browser: the bench's emergency stop stops its devices", await until(async () => (await page.textContent("#stopLog")).includes(psu + ": stopped")) && (await status()).enabled === false);
-    await page.click("text=Manage bench");
+    await page.locator("button", { hasText: "STOP bench" }).click();
+    check("browser: the bench's emergency stop stops its devices", await until(async () => (await page.textContent(".benchpage")).includes(psu + ": stopped")) && (await status()).enabled === false);
+    page.once("dialog", (d) => d.accept());
+    await page.locator("summary", { hasText: "Manage bench" }).click();
     await page.locator("button", { hasText: "Delete bench" }).click();
-    await page.waitForLoadState();
-    check("browser: the bench can be deleted", (await page.textContent("body")).includes("was deleted"));
+    check("browser: the bench can be deleted", await until(async () => page.url() === `${HUB}/app/benches`));
 
     // the new app (worker/app) at phone size: bottom navigation, device cards, the stop button
     const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     const ap = await phone.newPage();
     ap.on("pageerror", (e) => errors.push("app: " + e));
-    await ap.goto(`${HUB}/login`); await ap.waitForURL(`${HUB}/`);
+    await ap.goto(`${HUB}/login`); await ap.waitForURL(`${HUB}/app/devices`);
     await api("set_output", { voltage_v: 2, enabled: true });
     await ap.goto(`${HUB}/app/devices`);
     const card = ap.locator(`.card.dev[data-device="${psu}"]`);
@@ -382,14 +350,13 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const nk = ap.locator(".newkey");
     check("browser: a device added in the app shows its new key once", await until(async () => (await nk.count()) === 1 && (await nk.textContent()).includes(nid)));
     const appKey = ((await nk.locator("[data-key]").textContent()) || "").trim();
-    await nk.locator("select").selectOption("camera");
+    await nk.locator("select").selectOption("sim_psu");
     const [adl] = await Promise.all([ap.waitForEvent("download"), nk.locator("a", { hasText: "Download agent config" }).tap()]);
-    const adlPath = (process.env.BENCHLINK_DOWNLOAD_PATH || "/tmp/benchlink-download.toml") + ".app";
+    const adlPath = process.env.BENCHLINK_DOWNLOAD_PATH || "/tmp/benchlink-download.toml"; // browser_check.py loads it with the agent
     await adl.saveAs(adlPath);
     const acfg = fs.readFileSync(adlPath, "utf8");
     check("browser: the app's agent config download has hub, device, driver and key",
-      adl.suggestedFilename() === `benchlink-${nid}.toml` && acfg.includes("[hub]") && acfg.includes(`id = "${nid}"`) && acfg.includes('driver = "camera"') && appKey.length > 20 && acfg.includes(`key = "${appKey}"`), acfg.slice(0, 160));
-    fs.unlinkSync(adlPath);
+      adl.suggestedFilename() === `benchlink-${nid}.toml` && acfg.includes("[hub]") && acfg.includes(`id = "${nid}"`) && acfg.includes('driver = "sim_psu"') && acfg.includes("v_limit = 25") && appKey.length > 20 && acfg.includes(`key = "${appKey}"`), acfg.slice(0, 160));
     await nk.locator("button", { hasText: "Done" }).tap();
     const ncard = ap.locator(`.card.dev[data-device="${nid}"]`);
     check("browser: the new device has a card in the app", await until(async () => (await nk.count()) === 0 && (await ncard.count()) === 1));
@@ -434,49 +401,17 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the bench can be deleted in the app", await until(async () => ap.url() === `${HUB}/app/benches`));
     await phone.close();
 
-    // the app's bench editor on a wide screen: drag from the library, a frame carries its elements
-    const wide = await browser.newContext({ viewport: { width: 1400, height: 900 } });
-    const wp = await wide.newPage();
-    wp.on("pageerror", (e) => errors.push("app bench: " + e));
-    await wp.goto(`${HUB}/login`); await wp.waitForURL(`${HUB}/`);
-    await wp.goto(`${HUB}/app/benches`);
-    await wp.fill('input[aria-label="Name of the new bench"]', "app wide bench");
-    await wp.locator("button", { hasText: "Create" }).click();
-    await wp.waitForURL(/\/app\/benches\/[A-Za-z0-9_-]+\?edit=1$/);
-    const wid = wp.url().split("/app/benches/")[1].split("?")[0];
-    const layoutApp = async () => wp.evaluate(async (i) => (await (await fetch("/dashboard/api/benches/" + i)).json()).layout, wid);
-    check("browser: on a wide screen the library is open beside the bench while editing", await until(async () => await wp.locator(".library").isVisible()));
-    const gb3 = await wp.locator(".bgrid").boundingBox();
-    await wp.locator(`.library [data-add="${psu}|power_setpoint|out1:voltage_v|knob"]`).dragTo(wp.locator(".bgrid"), { targetPosition: { x: gb3.width * 0.8, y: 20 } });
-    const wsaved = async () => until(async () => (await wp.locator(".benchhead [role=status]").textContent()) === "saved");
-    await wsaved();
-    let la2 = await layoutApp();
-    check("browser: an element dragged from the app's library lands where it was dropped", la2.tiles.length === 1 && la2.tiles[0].x >= 8 && la2.tiles[0].opts && la2.tiles[0].opts.style === "knob", JSON.stringify(la2));
-    await wp.evaluate(() => { window.prompt = () => "Supply"; });
-    await wp.locator("button", { hasText: "+ Frame" }).click();
-    await wp.locator(`.library [data-add="${psu}|value|out1.i"]`).click();
-    await wsaved();
-    la2 = await layoutApp();
-    const af0 = la2.frames[0], av0 = la2.tiles.find((t) => t.type === "value");
-    const flb = await wp.locator(".bframe .fl").boundingBox();
-    await wp.mouse.move(flb.x + 10, flb.y + flb.height / 2); await wp.mouse.down();
-    await wp.mouse.move(flb.x + 10, flb.y + flb.height / 2 + 36 * 2, { steps: 6 }); await wp.mouse.up();
-    await wsaved();
-    la2 = await layoutApp();
-    const af1 = la2.frames[0], av1 = la2.tiles.find((t) => t.type === "value");
-    check("browser: an app frame carries the elements inside it", af0.label === "Supply" && af1.y === af0.y + 2 && av1.y - av0.y === 2, JSON.stringify({ af0, af1, av0, av1 }));
-    await wp.evaluate(async (i) => fetch("/dashboard/api/benches/" + i + "/delete", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": (await (await fetch("/dashboard/api/me")).json()).csrf }, body: "{}" }), wid);
-    await wide.close();
-
     const devPage = await ctx.newPage();
     devPage.on("pageerror", (e) => errors.push(String(e)));
     devPage.on("dialog", (d) => d.accept());
-    await devPage.goto(`${HUB}/devices/${psu}`);
-    await page.goto(`${HUB}/`);
+    await devPage.goto(`${HUB}/app/devices/${psu}`);
+    await page.goto(`${HUB}/app/devices`);
+    await devPage.locator('.devpage [data-panel="power_output"]').waitFor();
+    await page.locator(`.card.dev[data-device="${psu}"]`).waitFor();
     await api("set_output", { enabled: true });
     await api("set_load", { ohms: 0.1 }); // short circuit -> alarm
-    const alert = page.locator(`.card[data-device="${psu}"] [data-alert] .alert.alarm`);
-    const devAlert = devPage.locator("#devAlert .alert.alarm");
+    const alert = page.locator(`.card.dev[data-device="${psu}"] [data-alert].alarm`);
+    const devAlert = devPage.locator(".devhead .alert.alarm");
     let seen = false;
     for (let i = 0; i < 24 && !seen; i++) { await page.waitForTimeout(500); seen = (await alert.count()) > 0 && (await devAlert.count()) > 0; }
     check("browser: a new alarm appears on the open home page and device page without reload", seen);

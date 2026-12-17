@@ -156,14 +156,36 @@ def dashboard_login(b: Browser, login: str) -> str:
     return body.decode()
 
 
-def csrf_of(page: str) -> str:
-    m = re.search(r'name="csrf" value="([^"]+)"', page)
-    return html.unescape(m.group(1)) if m else ""
+def csrf_of(b: Browser) -> str:
+    """The CSRF token of a logged-in dashboard session ("" when not logged in)."""
+    st, _, body = b.request("GET", HUB + "/dashboard/api/me")
+    return json.loads(body).get("csrf", "") if st == 200 else ""
 
 
-def dash_post(b: Browser, path: str, csrf: str, **fields) -> str:
-    status, url, body = b.follow("POST", HUB + path, dict(fields, csrf=csrf), headers={"Origin": HUB})
-    return body.decode()
+def jpost(b: Browser, path: str, csrf: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, dict]:
+    """A JSON post of the dashboard app (session cookie, same origin, CSRF header)."""
+    h = dict({"Content-Type": "application/json", "Origin": HUB, "X-CSRF-Token": csrf}, **(headers or {}))
+    st, _, raw = b.request("POST", HUB + path, json.dumps(body or {}), h)
+    try:
+        return st, json.loads(raw)
+    except ValueError:
+        return st, {"raw": raw.decode(errors="replace")}
+
+
+def add_device(b: Browser, csrf: str, device_id: str, label: str = "") -> str:
+    """Adds a device in the dashboard and returns its first key."""
+    st, r = jpost(b, "/dashboard/api/devices", csrf, {"device_id": device_id, "label": label})
+    if st != 200:
+        raise RuntimeError(f"adding {device_id}: {st} {r}")
+    return r["key"]
+
+
+def delete_device(b: Browser, csrf: str, device_id: str) -> int:
+    return jpost(b, f"/dashboard/api/device/{device_id}/delete", csrf)[0]
+
+
+def device_detail(b: Browser, device_id: str) -> dict:
+    return json.loads(b.request("GET", f"{HUB}/dashboard/api/device/{device_id}")[2])
 
 
 # -- MCP client ------------------------------------------------------------------------------------
@@ -308,8 +330,7 @@ class PsuAgent(AgentProc):
 
 
 def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
-    page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="psu-sim", label="simulated supply")
-    key = html.unescape(re.search(r'<div class="key">([^<]+)</div>', page).group(1))
+    key = add_device(admin, csrf, "psu-sim", "simulated supply")
     agent = PsuAgent(key)
     agent.start()
     try:
@@ -380,14 +401,16 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("psu: short circuit trips the protection (alarm event)", t is not None, str((device(mcp, "psu-sim") or {}).get("last_alert"))[:200])
         r = call("set_output", args={"enabled": True})
         check("psu: output stays off until a person resets it", r.get("isError") and "reset_protection" in text_of(r), text_of(r)[:200])
-        page = admin.follow("GET", HUB + "/")[2].decode()
-        card = page[page.index('data-device="psu-sim"'):]
-        check("psu: home card shows the alarm and live values", "⚠ alarm" in card[:3000] and 'data-ch="out1.v"' in card[:3000])
-        page = admin.follow("GET", HUB + "/devices/psu-sim")[2].decode()
-        check("psu: device page shows live values, traits and access badges", "Live values" in page and "power_output/1" in page and '"access":"explicit"' in page and '"access":"dashboard"' in page)
+        card = next((d for d in json.loads(admin.request("GET", HUB + "/dashboard/api/devices")[2]) if d["id"] == "psu-sim"), {})
+        check("psu: the device list (home cards) has the alarm and live values",
+              (card.get("last_alert") or {}).get("level") == "alarm" and "out1.v" in ((card.get("telemetry_latest") or {}).get("values") or {}), str(card)[:200])
+        det = device_detail(admin, "psu-sim")
+        acc = {a["name"]: a.get("access", "normal") for a in (det.get("manifest") or {}).get("actions", [])}
+        check("psu: the device API (device page) has live values, traits and access levels",
+              det.get("telemetry_latest") and "power_output/1" in det["manifest"].get("traits", []) and acc.get("set_limits") == "explicit" and acc.get("reset_protection") == "dashboard", str(acc)[:200])
     finally:
         agent.stop()
-        dash_post(admin, "/dashboard/devices/delete", csrf, device_id="psu-sim")
+        delete_device(admin, csrf, "psu-sim")
 
 
 # -- main --------------------------------------------------------------------------------------------
@@ -404,16 +427,15 @@ class CameraAgent(AgentProc):
 
 def bench_check(admin: "Browser", csrf: str) -> None:
     """Benches: create, save a layout through the API (with its checks), rename, delete."""
-    status, url, body = admin.follow("POST", HUB + "/dashboard/benches/new", {"name": "  e2e  bench ", "csrf": csrf}, headers={"Origin": HUB})
-    m = re.search(r"/benches/([A-Za-z0-9_-]+)\?edit=1$", url)
-    page = body.decode()
-    check("bench: new bench opens in edit mode", status == 200 and m is not None and "e2e bench" in page and '"edit":true' in page, url)
-    if not m:
+    st, r = jpost(admin, "/dashboard/api/benches", csrf, {"name": "  e2e  bench "})
+    bid = r.get("id")
+    check("bench: a new bench is created (name cleaned up)", st == 200 and bid is not None, str(r))
+    if not bid:
         return
-    bid = m.group(1)
-    data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
+    detail = lambda: json.loads(admin.request("GET", f"{HUB}/dashboard/api/benches/{bid}")[2])  # noqa: E731
+    data = detail()
     scope = next((d for d in data["devices"] if d["id"] == "mho934"), {})
-    check("bench: the page knows every device with its actions", any(a["name"] == "screenshot" for a in scope.get("actions", [])), str(list(data))[:200])
+    check("bench: the bench knows every device with its actions", data["bench"]["name"] == "e2e bench" and any(a["name"] == "screenshot" for a in scope.get("actions", [])), str(data["bench"])[:200])
     api = lambda body, h=None: admin.request("POST", f"{HUB}/dashboard/api/benches/{bid}", json.dumps(body),  # noqa: E731
                                              dict({"Content-Type": "application/json", "Origin": HUB, "X-CSRF-Token": csrf}, **(h or {})))
     tiles = [{"id": "a1", "device": "mho934", "type": "picture", "key": "screenshot", "x": 1, "y": 1, "w": 6, "h": 12},
@@ -421,10 +443,9 @@ def bench_check(admin: "Browser", csrf: str) -> None:
     frames = [{"id": "f1", "label": "Scope", "x": 1, "y": 1, "w": 9, "h": 12}]
     st, _, b = api({"layout": {"tiles": tiles, "frames": frames}})
     check("bench: a layout is saved", st == 200 and json.loads(b)["ok"], b.decode()[:200])
-    page = admin.follow("GET", f"{HUB}/benches/{bid}")[2].decode()
-    data = json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S).group(1))
+    data = detail()
     check("bench: the saved layout comes back, with tile options and frames",
-          data["layout"]["tiles"] == tiles and data["layout"]["frames"] == frames and data["edit"] is False, json.dumps(data["layout"])[:200])
+          data["layout"]["tiles"] == tiles and data["layout"]["frames"] == frames, json.dumps(data["layout"])[:200])
     st, _, b = api({"layout": {"tiles": [dict(tiles[0], x=10)]}})
     check("bench: a tile outside the 12 columns is refused", st == 400 and "12 columns" in json.loads(b)["error"], b.decode()[:200])
     st, _, b = api({"layout": {"tiles": tiles}}, {"X-CSRF-Token": "wrong"})
@@ -436,12 +457,14 @@ def bench_check(admin: "Browser", csrf: str) -> None:
     st, _, b = api({"name": " "})
     check("bench: an empty name is refused", st == 400)
     st, _, b = api({"name": "e2e bench renamed"})
-    page = admin.follow("GET", f"{HUB}/benches")[2].decode()
-    check("bench: rename shows in the list with the number of panels", st == 200 and "e2e bench renamed" in page and "2 panels" in page)
-    st, _, b = admin.request("GET", f"{HUB}/benches/doesNotExist1")
+    lst = json.loads(admin.request("GET", f"{HUB}/dashboard/api/benches")[2])
+    check("bench: rename shows in the list with the number of panels and frames",
+          st == 200 and any(x["id"] == bid and x["name"] == "e2e bench renamed" and x["panels"] == 2 and x["frames"] == 1 for x in lst), str(lst)[:200])
+    st, _, b = admin.request("GET", f"{HUB}/dashboard/api/benches/doesNotExist1")
     check("bench: an unknown bench is a 404", st == 404)
-    page = dash_post(admin, "/dashboard/benches/delete", csrf, bench_id=bid)
-    check("bench: delete", "was deleted" in page and f"/benches/{bid}" not in page)
+    st, r = jpost(admin, f"/dashboard/api/benches/{bid}/delete", csrf)
+    lst = json.loads(admin.request("GET", f"{HUB}/dashboard/api/benches")[2])
+    check("bench: delete", st == 200 and not any(x["id"] == bid for x in lst))
 
 
 def app_check(admin: "Browser", csrf: str) -> None:
@@ -537,8 +560,7 @@ def app_check(admin: "Browser", csrf: str) -> None:
 
 def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
     """camera/1 and the picture mode: explicit by default, free and off set in the dashboard."""
-    page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="cam-sim", label="simulated camera")
-    key = html.unescape(re.search(r'<div class="key">([^<]+)</div>', page).group(1))
+    key = add_device(admin, csrf, "cam-sim", "simulated camera")
     agent = CameraAgent(key)
     agent.start()
     try:
@@ -554,8 +576,9 @@ def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("camera: Claude without confirm is refused (only when you ask)", r.get("isError") and "explicit" in text_of(r), text_of(r)[:200])
         r = shoot(confirm=True)
         check("camera: Claude with confirm gets a picture", not r.get("isError") and has_image(r), text_of(r)[:200])
-        page = dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="capture", access="normal", return_to="device")
-        check("camera: dashboard switches to free mode", "Claude may run it freely" in page and "<h2>Camera</h2>" in page, page[:300])
+        st, r = jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "capture", "access": "normal"})
+        cap = next(a for a in device_detail(admin, "cam-sim")["manifest"]["actions"] if a["name"] == "capture")
+        check("camera: dashboard switches to free mode", st == 200 and r.get("access") == "normal" and cap.get("access", "normal") == "normal" and cap.get("access_default") == "explicit", f"{st} {r} {cap}")
         r = shoot()
         check("camera: in free mode Claude takes pictures without confirm", not r.get("isError") and has_image(r), text_of(r)[:200])
         # a picture waiting in the hub's queue when the camera is switched off is not taken
@@ -566,18 +589,18 @@ def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         time.sleep(0.8)
         queued.start()
         time.sleep(0.8)
-        dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="capture", access="none", return_to="device")
+        jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "capture", "access": "none"})
         first.join(30)
         queued.join(30)
         check("camera: switched off while a picture waited in the queue: it is not taken",
               not res["busy"].get("isError") and res["queued"].get("isError") and "waited in the queue" in text_of(res["queued"]),
               text_of(res.get("queued", {}))[:200])
-        dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="capture", access="none", return_to="device")
+        jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "capture", "access": "none"})
         r = shoot(confirm=True)
         check("camera: off: nobody can take pictures", r.get("isError") and "cannot be run" in text_of(r), text_of(r)[:200])
-        bad = dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="emergency_stop", access="none", return_to="device")
-        check("camera: emergency_stop cannot be restricted", "always allowed" in bad, bad[:300])
-        dash_post(admin, "/dashboard/devices/access", csrf, device_id="cam-sim", action="capture", access="default", return_to="device")
+        st, bad = jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "emergency_stop", "access": "none"})
+        check("camera: emergency_stop cannot be restricted", st == 400 and "always allowed" in bad.get("error", ""), str(bad)[:300])
+        jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "capture", "access": None})
         r = shoot()
         check("camera: back to the default (explicit)", r.get("isError") and "explicit" in text_of(r), text_of(r)[:200])
         audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="cam-sim", limit=20)))
@@ -585,7 +608,7 @@ def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("camera: mode changes are in the audit log", len(sets) >= 3 and any('"normal"' in a["args"] for a in sets), json.dumps(sets)[:300])
     finally:
         agent.stop()
-        dash_post(admin, "/dashboard/devices/delete", csrf, device_id="cam-sim")
+        delete_device(admin, csrf, "cam-sim")
 
 
 def main() -> int:
@@ -600,21 +623,20 @@ def main() -> int:
     # Dashboard: login, device, key
     admin = Browser()
     page = dashboard_login(admin, "alice")
-    check("dashboard login with allowed GitHub user", "Add device" in page)
-    csrf = csrf_of(page)
-    for leftover in ("mho934", "esp32-test", "psu-sim", "cam-sim"):  # from an earlier run
-        if f'data-device="{leftover}"' in page:
-            dash_post(admin, "/dashboard/devices/delete", csrf, device_id=leftover)
+    csrf = csrf_of(admin)
+    check("dashboard login with allowed GitHub user opens the app", bool(csrf) and '/app/assets/' in page, page[:200])
+    known = {d["id"] for d in json.loads(admin.request("GET", HUB + "/dashboard/api/devices")[2])}
+    for leftover in ("mho934", "esp32-test", "psu-sim", "cam-sim", "app-mgmt"):  # from an earlier run
+        if leftover in known:
+            delete_device(admin, csrf, leftover)
     check("dashboard refuses disallowed user", "not allowed" in dashboard_login(Browser(), "mallory"))
-    page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="mho934", label="bench scope")
-    m = re.search(r'<div class="key">([^<]+)</div>', page)
-    if not check("add device shows the key once", bool(m)):
-        print(page[:2000])
+    st, r = jpost(admin, "/dashboard/api/devices", csrf, {"device_id": "mho934", "label": "bench scope"})
+    if not check("add device shows the key once", st == 200 and len(r.get("key", "")) > 20, str(r)[:200]):
         return 1
-    key = html.unescape(m.group(1))
-    page = dash_post(admin, "/", csrf) if False else admin.follow("GET", HUB + "/")[2].decode()
-    check("key is not shown again", key not in page)
-    check("csrf required", "invalid form token" in dash_post(admin, "/dashboard/keys/new", "wrong", device_id="mho934"))
+    key = r["key"]
+    seen = admin.request("GET", HUB + "/dashboard/api/device/mho934")[2] + admin.request("GET", HUB + "/dashboard/api/devices")[2]
+    check("key is not shown again", key.encode() not in seen)
+    check("csrf required", jpost(admin, "/dashboard/api/device/mho934/keys", "wrong")[0] == 403)
 
     # MCP OAuth
     user = Browser()
@@ -656,7 +678,7 @@ def main() -> int:
     check("invalid args rejected by the hub", r.get("isError") and "channel" in text_of(r), text_of(r)[:150])
 
     # 7 read-only
-    page = dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="1")
+    jpost(admin, "/dashboard/api/device/mho934/readonly", csrf, {"read_only": True})
     r = mcp.tool("scpi", device_id="mho934", command=":RUN")
     check("7. read-only: scpi :RUN refused", r.get("isError") and "read-only" in text_of(r), text_of(r))
     r = mcp.tool("call", device_id="mho934", action="stop")
@@ -664,7 +686,7 @@ def main() -> int:
     r = mcp.tool("scpi", device_id="mho934", command="*IDN?")
     check("7. read-only: scpi *IDN? still works", not r.get("isError") and "MHO934" in text_of(r))
     check("7. read-only: no :RUN reached the instrument", ":RUN" not in sim.commands)
-    dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="0")
+    jpost(admin, "/dashboard/api/device/mho934/readonly", csrf, {"read_only": False})
 
     # 8 serial execution
     sim.latency_s = 1.0
@@ -703,17 +725,17 @@ def main() -> int:
         time.sleep(0.3)
         queued = ex.submit(mcp.tool, "call", device_id="mho934", action="run")  # waits behind it
         time.sleep(0.3)
-        dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="1")
+        jpost(admin, "/dashboard/api/device/mho934/readonly", csrf, {"read_only": True})
         sim.latency_s = 0
         slow.result()
         r = queued.result()
     check("read-only also stops requests already waiting in the queue", r.get("isError") and "read-only" in text_of(r), text_of(r)[:120])
-    dash_post(admin, "/dashboard/devices/readonly", csrf, device_id="mho934", read_only="0")
+    jpost(admin, "/dashboard/api/device/mho934/readonly", csrf, {"read_only": False})
 
-    # device page (manual use from the dashboard)
-    st, _, body = admin.request("GET", HUB + "/devices/mho934")
-    check("device page renders with actions and SCPI console", st == 200 and b"SCPI console" in body and b'"get_waveform"' in body)
-    check("device page shows the last screenshot from the history", b'id="shot" alt="screen of mho934" data-zoom data-caption="screen of mho934" src="/dashboard/history/mho934/' in body)
+    # device page (manual use from the dashboard): the app's device API
+    det = device_detail(admin, "mho934")
+    check("device API has the actions, SCPI support and the last screenshot",
+          any(a["name"] == "get_waveform" for a in det["manifest"]["actions"]) and det["manifest"].get("supports_scpi") and det.get("last_image_id") is not None, str(det)[:200])
 
     # measurement history: reading actions (MCP and dashboard), not raw SCPI, not mutating actions
     st, _, body = admin.request("GET", HUB + "/dashboard/api/history/mho934")
@@ -729,8 +751,6 @@ def main() -> int:
     st, _, body = admin.request("GET", HUB + f"/dashboard/api/history/mho934/{wf['id']}")
     item = json.loads(body) if st == 200 else {}
     check("history entry has the full result", item.get("kind") == "waveform" and "summary" in item["content"][0]["data"], str(item)[:200])
-    st, _, body = admin.request("GET", HUB + "/")
-    check("home card shows the last screenshot", f"/dashboard/history/mho934/{shot['id']}/image".encode() in body)
     st, _, body = admin.request("GET", HUB + "/dashboard/api/devices")
     devs = json.loads(body) if st == 200 else []
     check("device list API for the home cards", any(d["id"] == "mho934" and d["online"] and d["last_image_id"] == shot["id"] for d in devs), str(devs)[:200])
@@ -761,8 +781,7 @@ def main() -> int:
     except Exception as exc:
         rejected = "401" in str(exc)
     check("6. wrong key is rejected (HTTP 401)", rejected)
-    page = dash_post(admin, "/dashboard/devices/new", csrf, device_id="esp32-test")
-    key2 = html.unescape(re.search(r'<div class="key">([^<]+)</div>', page).group(1))
+    key2 = add_device(admin, csrf, "esp32-test")
     manifest = {"vendor": "x", "model": "y", "kind": "power_supply", "description": "", "supports_scpi": False,
                 "actions": [{"name": "emergency_stop", "description": "", "input_schema": {"type": "object"}, "mutating": True}]}
     with wsc.connect(ws_url + "?device_id=esp32-test", proxy=None) as c:
@@ -778,12 +797,9 @@ def main() -> int:
         c.send('{"type":"brand_new"}')
         check("unknown message type answered with error", json.loads(c.recv(timeout=5)).get("code") == "unknown_type")
 
-    keys_page = admin.follow("GET", HUB + "/devices/mho934")[2].decode()
-    kid = re.search(r'name="key_id" value="([^"]+)"', keys_page).group(1)
-    t0 = time.time()
-    page = dash_post(admin, "/dashboard/keys/revoke", csrf, key_id=kid, return_to="device")
-    check("6. revoking the key disconnects the device", "disconnected" in page)
-    check("6. ...and returns to the device page", "Measurement history" in page and "SCPI console" in page)
+    kid = next(k["id"] for k in device_detail(admin, "mho934")["keys"] if not k["revoked_at"])
+    st, r = jpost(admin, f"/dashboard/api/keys/{kid}/revoke", csrf)
+    check("6. revoking the key disconnects the device", st == 200 and r.get("disconnected") is True, str(r))
     t = wait_for(lambda: not (device(mcp) or {}).get("online"), 5)
     check("6. ...device shown offline", t is not None)
     time.sleep(2)
@@ -791,8 +807,8 @@ def main() -> int:
     agent.stop()
 
     # 5 offline detection and reconnect, with a new key
-    page = dash_post(admin, "/dashboard/keys/new", csrf, device_id="mho934")
-    key3 = html.unescape(re.search(r'<div class="key">([^<]+)</div>', page).group(1))
+    st, r = jpost(admin, "/dashboard/api/device/mho934/keys", csrf)
+    key3 = r["key"]
     agent = AgentProc(key3, sim_port)
     agent.start()
     check("5. agent with new key connects", wait_for(lambda: (device(mcp) or {}).get("online"), 20) is not None)
@@ -829,12 +845,12 @@ def main() -> int:
     actions = {a["action"] for a in audit}
     check("10. audit log has the requests", {"scpi", "screenshot", "get_settings", "get_waveform", "emergency_stop"} <= actions, str(sorted(actions)))
     check("10. audit log records the caller and refusals", any(a["caller"] == "alice" and not a["ok"] and "read-only" in (a["error"] or "") for a in audit))
-    page = admin.follow("GET", HUB + "/activity")[2].decode()
-    check("10. activity page shows the audit log", "get_waveform" in page and "Requests (audit log)" in page)
-    page = admin.follow("GET", HUB + "/activity?device=mho934&errors=1")[2].decode()
-    rows = re.findall(r"<tr><td class=\"mono nw\">.*?</tr>", page.split("Device events")[0], re.S)
-    check("10. activity filter: errors only", rows and all('class="wrap bad"' in r for r in rows) and "read-only" in page, f"{len(rows)} rows")
-    dash_post(admin, "/dashboard/devices/delete", csrf, device_id="esp32-test")
+    act = json.loads(admin.request("GET", HUB + "/dashboard/api/activity?limit=500")[2])
+    check("10. the activity API has the audit log", any(a["action"] == "get_waveform" for a in act["audit"]), str(act)[:200])
+    act = json.loads(admin.request("GET", HUB + "/dashboard/api/activity?device=mho934&errors=1")[2])
+    rows = act["audit"]
+    check("10. activity filter: errors only", rows and all(not r["ok"] for r in rows) and any("read-only" in (r["error"] or "") for r in rows), f"{len(rows)} rows")
+    delete_device(admin, csrf, "esp32-test")
 
     failed = [r for r in results if not r[1]]
     print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")

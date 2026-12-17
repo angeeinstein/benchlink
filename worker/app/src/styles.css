@@ -33,7 +33,6 @@ h2{font-size:13px;margin:22px 0 10px;text-transform:uppercase;letter-spacing:.05
 .notice{border-left:4px solid var(--warn);padding:10px 14px;background:var(--card);border-radius:10px;margin-bottom:14px}
 .notice.err{border-left-color:var(--bad)}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.preview-banner{font-size:13px;padding:8px 14px;background:color-mix(in srgb,var(--accent) 12%,var(--card));border-bottom:1px solid var(--line)}
 
 @media (min-width:600px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (min-width:900px){
@@ -172,3 +171,12 @@ button.danger{border-color:var(--bad);color:var(--bad)}
 .pagehead h1{margin-right:auto}
 .adddev label{display:flex;flex-direction:column;gap:4px}
 .empty button{margin-top:10px}
+
+/* account menu in the top bar */
+.usermenu{position:relative}
+.usermenu>summary{list-style:none;width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;background:color-mix(in srgb,var(--accent) 16%,var(--card));color:var(--accent);cursor:pointer;border:1px solid var(--line)}
+.usermenu>summary::-webkit-details-marker{display:none}
+.usermenu .menu{position:absolute;right:0;top:48px;width:min(320px,calc(100vw - 24px));background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;box-shadow:0 10px 30px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:10px;z-index:40}
+.mcpurl{display:flex;gap:8px;align-items:center}
+.mcpurl code{flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px}
+.usermenu .logout{width:100%}

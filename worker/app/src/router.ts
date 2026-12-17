@@ -10,7 +10,7 @@ export function navigate(to: string) {
   window.scrollTo(0, 0);
 }
 window.addEventListener("popstate", () => { for (const l of listeners) l(); });
-// same-origin links into the app are handled here; everything else (classic pages) loads normally
+// same-origin links into the app are handled here; everything else (sign-in, images, /mcp) loads normally
 document.addEventListener("click", (ev) => {
   const a = (ev.target as Element | null)?.closest?.("a");
   if (!a || ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || a.target || a.hasAttribute("download")) return;

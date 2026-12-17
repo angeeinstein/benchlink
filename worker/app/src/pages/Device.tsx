@@ -359,7 +359,7 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
               );
             } else if (f.spec.type === "object" || f.spec.type === "array") input = <textarea rows={2} placeholder="JSON" value={(v as string) ?? ""} onInput={(e) => set(f.name, (e.target as HTMLTextAreaElement).value)} />;
             else input = <input type="text" value={(v as string) ?? ""} onInput={(e) => set(f.name, (e.target as HTMLInputElement).value)} />;
-            return <label title={f.spec.description ?? ""}>{label}{input}</label>;
+            return <label title={f.spec.description ?? ""} data-name={f.name}>{label}{input}</label>;
           })}
         </div>
       )}

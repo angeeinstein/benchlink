@@ -14,12 +14,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import html
 import http.server
 import json
 import os
 import random
-import re
 import sys
 import threading
 import time
@@ -188,26 +186,29 @@ def main() -> int:
         check(f"{path} not served by the Worker", st == 404, str(st))
 
     # Dashboard
-    st, _, body = b.request("GET", HUB + "/", headers={"Cf-Access-Jwt-Assertion": alice})
-    page = body.decode()
-    check("dashboard with Access JWT", st == 200 and "alice@example.com" in page and "Add device" in page)
+    st, h, body = b.request("GET", HUB + "/", headers={"Cf-Access-Jwt-Assertion": alice})
+    check("dashboard with Access JWT opens the app", st == 302 and h.get("Location") == "/app/devices", str(st))
+    st, _, body = b.request("GET", HUB + "/app/devices", headers={"Cf-Access-Jwt-Assertion": alice})
+    check("the app is served with the Access JWT", st == 200 and "/app/assets/" in body.decode())
     st, _, body = b.request("GET", HUB + "/", headers={"Cf-Access-Jwt-Assertion": bad["wrong signature"]})
     check("dashboard refuses a bad JWT", st == 403)
     st, _, body = b.request("GET", HUB + "/", headers={"Cookie": f"CF_Authorization={alice}"})
-    check("dashboard also accepts the CF_Authorization cookie", st == 200)
-    csrf = e2e.csrf_of(page)
-    if 'data-device="mho934"' in page:
-        b.request("POST", HUB + "/dashboard/devices/delete", {"device_id": "mho934", "csrf": csrf}, hdr)
-    st, _, body = b.request("POST", HUB + "/dashboard/devices/new", {"device_id": "mho934", "csrf": csrf}, hdr)
-    m = re.search(r'<div class="key">([^<]+)</div>', body.decode())
-    check("dashboard: add device and get key", bool(m))
-    st, _, body = b.request("POST", HUB + "/dashboard/keys/new", {"device_id": "mho934", "csrf": "wrong"}, hdr)
+    check("dashboard also accepts the CF_Authorization cookie", st == 302)
+    me = json.loads(b.request("GET", HUB + "/dashboard/api/me", headers={"Cf-Access-Jwt-Assertion": alice})[2])
+    csrf = me.get("csrf", "")
+    check("the app's session API names the Access user", me.get("login") == "alice@example.com" and me.get("auth_mode") == "access", str(me))
+    jh = dict(hdr, **{"Content-Type": "application/json", "X-CSRF-Token": csrf})
+    b.request("POST", HUB + "/dashboard/api/device/mho934/delete", "{}", jh)  # left over from an earlier run
+    st, _, body = b.request("POST", HUB + "/dashboard/api/devices", json.dumps({"device_id": "mho934"}), jh)
+    new_key = json.loads(body).get("key", "") if st == 200 else ""
+    check("dashboard: add device and get key", len(new_key) > 20, body[:200].decode())
+    st, _, body = b.request("POST", HUB + "/dashboard/api/device/mho934/keys", "{}", dict(jh, **{"X-CSRF-Token": "wrong"}))
     check("dashboard: CSRF still required", st == 403)
     st, h, _ = b.request("POST", HUB + "/logout", {"csrf": csrf}, hdr)
     check("logout goes to the Access logout", st == 302 and h.get("Location") == "/cdn-cgi/access/logout")
 
     # Device: no Access JWT, own key
-    agent = AgentProc(html.unescape(m.group(1)), sim_port)
+    agent = AgentProc(new_key, sim_port)
     agent.start()
     mcp = AccessMcp(alice)
     t = wait_for(lambda: any(d["id"] == "mho934" and d["online"] for d in json.loads(text_of(mcp.tool("list_devices")))), 20)

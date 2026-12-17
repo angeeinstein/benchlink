@@ -40,20 +40,22 @@ can-lab.
 
 ## Dashboard
 
-At `/`, behind the same login as the MCP endpoint (GitHub or Cloudflare Access):
+At `/`, behind the same login as the MCP endpoint (GitHub or Cloudflare Access): a phone-first app
+(`worker/app`, served under `/app`) that works the same on a phone, a tablet and a wide screen.
+STOP ALL is always in the top bar; on phones the pages are in a bottom navigation.
 
-- **Devices**: a card per device with its state, last screenshot and an emergency stop.
+- **Devices**: a card per device with its state, live values, last picture, newest warning and an
+  emergency stop; **+ Add device** creates a device and its key (with the agent config download).
 - **Device page**: **controls** built from the device's traits (e.g. a power supply's on/off switch
   and voltage/current setpoints as sliders or knobs, applied directly), the screen or camera picture
-  (full-screen view, refresh every 1–10 s or live), the manifest's
-  actions grouped into "read / measure" and "changes the instrument" (waveforms are plotted), an SCPI
-  console, the **measurement history** (last 100 results of reading actions, from the dashboard and
-  from Claude), and device management (keys, read-only switch, delete).
-- **Benches**: pages you arrange yourself from panels of several devices, like a lab bench (e.g.
-  a camera picture in the middle, a power supply's controls and an instrument's buttons next to
-  it), with one emergency stop for everything on the bench.
-- **New app (preview)** at `/app`: the dashboard as a phone-first app (bottom navigation, STOP ALL
-  always in reach). Devices, Activity and the benches list so far; see `docs/ROADMAP.md` section 8.
+  (full-screen view, refresh every 1–10 s or live), live values and charts, the manifest's actions
+  (waveforms are plotted), an SCPI console, the **measurement history** (last 100 results of
+  reading actions, from the dashboard and from Claude), and **Manage**: keys, read-only, who may
+  run what, delete.
+- **Benches**: pages you arrange yourself from elements of several devices, like a lab bench (e.g.
+  a camera picture in the middle, a power supply's switch, a voltage knob and an instrument's
+  buttons next to it), with frames around elements that belong together and one emergency stop
+  for everything on the bench. Add elements by tapping or dragging them from the library.
 - **Activity**: the audit log with filters (device, caller, errors only) and device events.
 
 ## MCP tools

@@ -23,7 +23,7 @@ E2E_SLOW=1 agent/.venv/bin/python e2e/e2e.py   # also the 60 s "hung agent" offl
 
 `GITHUB_OAUTH_BASE` / `GITHUB_API_BASE` exist only for this test; never set them in production.
 
-Dashboard forms in a real browser (catches what plain HTTP requests cannot, e.g. the `Origin`
+The dashboard app in a real browser, at desktop and phone size (catches what plain HTTP requests cannot, e.g. the `Origin`
 header a browser actually sends), with the same `wrangler dev` running:
 
 ```bash

@@ -8,11 +8,9 @@ checks that both devices are online. Needs Tk and a display (CI: xvfb-run).
     agent/.venv/bin/python e2e/single_file_check.py        (wrangler dev must be running)
 """
 
-import html
 import http.server
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -33,14 +31,12 @@ def main() -> int:
     gh = http.server.ThreadingHTTPServer(("127.0.0.1", 8790), e2e.FakeGitHub)
     threading.Thread(target=gh.serve_forever, daemon=True).start()
     b = e2e.Browser()
-    page = e2e.dashboard_login(b, "alice")
-    csrf = e2e.csrf_of(page)
+    e2e.dashboard_login(b, "alice")
+    csrf = e2e.csrf_of(b)
     keys = {}
     for did in ("single-scope", "single-psu"):
-        if f'data-device="{did}"' in page:
-            e2e.dash_post(b, "/dashboard/devices/delete", csrf, device_id=did)
-        p = e2e.dash_post(b, "/dashboard/devices/new", csrf, device_id=did)
-        keys[did] = html.unescape(re.search(r'<div class="key">([^<]+)</div>', p).group(1))
+        e2e.delete_device(b, csrf, did)  # left over from an earlier run (a 404 otherwise)
+        keys[did] = e2e.add_device(b, csrf, did)
     tmp = tempfile.mkdtemp(prefix="benchlink-single-")
     cfg = os.path.join(tmp, "agent.toml")
     config.save_data(cfg, {"hub": {"url": e2e.HUB.replace("http", "ws")}, "logging": {"file": "agent.log"}, "device": [
@@ -70,7 +66,7 @@ def main() -> int:
         if proc.poll() is None:
             proc.kill()
         for did in keys:
-            e2e.dash_post(b, "/dashboard/devices/delete", csrf, device_id=did)
+            e2e.delete_device(b, csrf, did)
     failed = [r for r in e2e.results if not r[1]]
     print(f"\n{len(e2e.results) - len(failed)}/{len(e2e.results)} checks passed")
     return 1 if failed else 0

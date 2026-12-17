@@ -1,6 +1,7 @@
 // Panels: reusable controls for the dashboard, built from what a device declares (traits, actions,
-// UI hints, telemetry channels). The device page shows every panel that fits a device; the bench
-// view (docs/ROADMAP.md section 8) will place panels of several devices on one page.
+// UI hints, telemetry channels). The app (worker/app) loads this file as the module "virtual:panels"
+// (worker/app/vite.config.ts): its device page shows every panel that fits a device, and a bench
+// places panels and single elements of several devices on one page.
 //
 // A panel type is one `BLP.register({...})` entry below:
 //   type      unique name, e.g. "power_output"
