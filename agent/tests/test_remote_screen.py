@@ -176,6 +176,41 @@ class RemoteScreenTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(key, data)
         self.assertTrue(has_key_picture(key) and not has_key_picture(delta(b"x")))
 
+    async def test_a_full_input_queue_keeps_presses_and_releases(self):
+        import benchlink_agent.remote_screen as rs
+
+        relay = ScreenRelay("ws://127.0.0.1:9", None, None, 256 * 1024, logging.getLogger("test"))
+        relay.sid = 5  # no connection: the queue only fills
+        relay.input(5, "down", 1, 1)
+        for i in range(rs.MAX_TAPS + 50):
+            relay.input(5, "move", i, 1)
+        relay.input(5, "up", 2, 2)
+        events = [json.loads(m)["type"] for _, m in relay._taps]
+        self.assertEqual(len(events), rs.MAX_TAPS)
+        self.assertEqual((events[0], events[-1]), ("onmousedown", "onmouseup"))
+
+    async def test_giving_up_ends_input_too(self):
+        # the display never works: once the relay gives up, taps still waiting must not reach the
+        # instrument later, and the tap sender is gone
+        import benchlink_agent.remote_screen as rs
+
+        async def send_text(m):
+            self.texts.append(m)
+
+        relay = ScreenRelay("ws://127.0.0.1:9", send_text, None, 256 * 1024, logging.getLogger("test"))
+        old = rs.RETRIES
+        rs.RETRIES = 1
+        try:
+            await relay.open(4)
+            relay.input(4, "down", 1, 1)
+            self.assertTrue(await until(lambda: any(t.get("type") == "screen_closed" for t in self.texts), 10))
+            self.assertIsNone(relay._tap_task)
+            self.assertEqual(len(relay._taps), 0)
+            self.assertIsNone(relay.sid)
+        finally:
+            rs.RETRIES = old
+            await relay.close(None)
+
     def test_access_units_group_parameter_sets_with_the_picture(self):
         units = self.web.clips["red"]
         self.assertEqual(len(units), 10)

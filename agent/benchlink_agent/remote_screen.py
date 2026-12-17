@@ -10,6 +10,7 @@ it in the dashboard only, never to Claude.
 from __future__ import annotations
 
 import asyncio
+import collections
 import inspect
 import json
 import logging
@@ -24,6 +25,7 @@ FLUSH_S = 0.1  # screen data is sent at most 10 times a second (fewer hub reques
 RETRIES = 5  # display connections that may fail in a row before the stream is given up
 STABLE_S = 10.0  # a stream that delivered pictures this long starts the failure count again
 EVENT_TYPES = {"down": "onmousedown", "move": "onmousemove", "up": "onmouseup"}
+MAX_TAPS = 200  # input events waiting for the instrument (moves give way to presses and releases)
 
 
 def has_key_picture(data: bytes) -> bool:
@@ -55,7 +57,8 @@ class ScreenRelay:
         self.sid: int | None = None
         self._task: asyncio.Task | None = None
         self._tap_task: asyncio.Task | None = None
-        self._taps: asyncio.Queue = asyncio.Queue(maxsize=200)
+        self._taps: collections.deque[tuple[str, str]] = collections.deque()  # (event, message)
+        self._tap_signal = asyncio.Event()
         self._control = None
         self._picture_since: float | None = None  # when the current stream sent its first picture
         self._kwargs = _connect_kwargs()
@@ -76,27 +79,40 @@ class ScreenRelay:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         self._task = self._tap_task = None
-        while not self._taps.empty():
-            self._taps.get_nowait()
-        if self._control is not None:
-            await self._control.close()
-            self._control = None
+        await self._drop_input()
         if self.sid is not None:
             self.log.info("remote screen %d closed", self.sid)
         self.sid = None
+
+    async def _drop_input(self) -> None:
+        """No input may reach the instrument once a session is over: pending taps go, and so does
+        the control connection."""
+        self._taps.clear()
+        control, self._control = self._control, None
+        if control is not None:
+            await control.close()
 
     def input(self, sid: int, event: str, x: float, y: float) -> None:
         """Queues a tap; taps reach the instrument one after the other, in order."""
         if sid != self.sid or event not in EVENT_TYPES:
             return
-        try:
-            self._taps.put_nowait(json.dumps({"type": EVENT_TYPES[event], "downDelta": None, "clientX": x, "clientY": y}))
-        except asyncio.QueueFull:
-            self.log.warning("remote screen: too many taps waiting; one dropped")
+        if len(self._taps) >= MAX_TAPS:
+            # a press or release must not be lost (the instrument would be left mid-gesture): moves
+            # give way, a new move is dropped
+            move = next((m for m in self._taps if m[0] == "move"), None)
+            if event == "move" or move is None:
+                self.log.warning("remote screen: too many taps waiting; one dropped")
+                return
+            self._taps.remove(move)
+        self._taps.append((event, json.dumps({"type": EVENT_TYPES[event], "downDelta": None, "clientX": x, "clientY": y})))
+        self._tap_signal.set()
 
     async def _send_taps(self) -> None:
         while True:
-            msg = await self._taps.get()
+            while not self._taps:
+                self._tap_signal.clear()
+                await self._tap_signal.wait()
+            _, msg = self._taps.popleft()
             self.log.debug("remote screen: tap %s", msg)
             for attempt in (1, 2):
                 try:
@@ -129,8 +145,14 @@ class ScreenRelay:
             since = self._picture_since
             failures = 0 if since is not None and time.monotonic() - since > STABLE_S else failures + 1
             await asyncio.sleep(0.5 * failures)
-        await self._send_text({"type": "screen_closed", "sid": sid, "reason": reason})
+        # given up: end the session here as well (the hub sends no screen_close after screen_closed)
+        tap_task, self._tap_task = self._tap_task, None
+        if tap_task is not None:
+            tap_task.cancel()
+            await asyncio.gather(tap_task, return_exceptions=True)
+        await self._drop_input()
         self.sid = None
+        await self._send_text({"type": "screen_closed", "sid": sid, "reason": reason})
 
     async def _stream(self, sid: int) -> None:
         header = bytes([SCREEN_DATA, sid >> 8, sid & 0xFF])
