@@ -534,22 +534,27 @@ app.get("/dashboard/api/telemetry/:device/csv", async (c) => {
   const info = await h.telemetryCsvInfo({ fromMs, toMs });
   const left = Math.max(0, info.samples - max);
   const enc = new TextEncoder();
-  let afterK = 0, skip = left, started = false, done = false;
+  let afterK = 0, skip = left, started = false;
   const body = new ReadableStream<Uint8Array>({
+    // every pull enqueues something or closes: a pull that returns with nothing is not called again
     async pull(ctrl) {
       if (!started) {
         started = true;
         ctrl.enqueue(enc.encode(telemetryCsvHeader(info.channels)));
         return;
       }
-      if (done) return ctrl.close();
-      const page = await h.telemetryCsvPage({ fromMs, toMs, channels: info.channels, afterK, skip, rows });
-      skip = page.skip;
-      if (page.csv) ctrl.enqueue(enc.encode(page.csv));
-      if (page.nextK === null) {
-        done = true;
-        if (left > 0) ctrl.enqueue(enc.encode(`# truncated: the oldest ${left} of ${info.samples} samples are left out (at most ${max} per file; choose a shorter window)\r\n`));
-      } else afterK = page.nextK;
+      for (;;) {
+        const page = await h.telemetryCsvPage({ fromMs, toMs, channels: info.channels, afterK, skip, rows });
+        skip = page.skip;
+        if (page.csv) ctrl.enqueue(enc.encode(page.csv));
+        if (page.nextK === null) {
+          if (left > 0) ctrl.enqueue(enc.encode(`# truncated: the oldest ${left} of ${info.samples} samples are left out (at most ${max} per file; choose a shorter window)\r\n`));
+          ctrl.close();
+          return;
+        }
+        afterK = page.nextK;
+        if (page.csv) return; // pages without rows (all skipped, or none in the window): on to the next at once
+      }
     },
   });
   const stamp = new Date(toMs).toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");

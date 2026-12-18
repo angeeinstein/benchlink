@@ -407,6 +407,14 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("psu: a CSV over its limit keeps the newest samples and says what it left out",
               len(small) == 4 and small[0] == lines[0] and small[-1].startswith("# truncated: the oldest ") and hdrs.get("X-Benchlink-Truncated"),
               str(small)[:300])
+        # skipped samples over several pages, and a window with no samples: the download still ends
+        st, _, body = admin.request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv?minutes=5&page_rows=1&max_samples=1")
+        one = body.decode().splitlines() if st == 200 else []
+        check("psu: a CSV whose first pages are all left out still comes, with the newest sample", len(one) == 3 and one[-1].startswith("# truncated"), str(one)[:300])
+        st, _, body = admin.request("GET", HUB + "/dashboard/api/telemetry/nosuch-x/csv")
+        check("psu: an unknown device has no CSV", st == 404, str(st))
+        st, _, body = admin.request("GET", HUB + "/dashboard/api/telemetry/mho934/csv?minutes=5")
+        check("a device without telemetry gives a CSV with only its header (the download ends)", st == 200 and body.decode().splitlines() == ["time,unix_ms"], f"{st} {body[:200]!r}")
         st, _, body = admin.request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv?minutes=5&page_rows=1")
         paged = body.decode().splitlines() if st == 200 else []
         check("psu: the CSV read in pages of one stored row has every sample, in time order",
