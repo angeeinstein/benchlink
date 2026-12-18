@@ -66,8 +66,11 @@ class ResponseParser(
         return if (blocks && buf[0] == '#'.code.toByte()) parseBlock() else parseLine()
     }
 
-    /** Plain text lines (no blocks), for devices that print by themselves; [emit] gets each complete line. */
-    fun feedLines(data: ByteArray, count: Int, emit: (String) -> Unit) {
+    /**
+     * Plain text lines (no blocks), for devices that print by themselves; [emit] gets each complete
+     * line and returns false to stop: the lines after it stay buffered for the next call.
+     */
+    fun feedLines(data: ByteArray, count: Int, emit: (String) -> Boolean) {
         if (count > 0) append(data, count)
         while (true) {
             var nl = -1
@@ -76,8 +79,9 @@ class ResponseParser(
                 if (len > maxLineBytes) throw ScpiException("line longer than $maxLineBytes bytes")
                 return
             }
-            emit(String(buf, 0, nl, Charsets.UTF_8).trimEnd('\r'))
+            val more = emit(String(buf, 0, nl, Charsets.UTF_8).trimEnd('\r'))
             consume(nl + 1)
+            if (!more) return
         }
     }
 
@@ -337,6 +341,8 @@ class ScpiClient(
     suspend fun readLines(seconds: Double, maxLines: Int = 1000): List<String> = withPort { gen ->
         ensureConnected()
         val out = mutableListOf<String>()
+        val take: (String) -> Boolean = { out += it; out.size < maxLines }
+        parser.feedLines(readBuf, 0, take) // lines left over from the last call
         val deadline = System.nanoTime() + (seconds * 1e9).toLong()
         while (out.size < maxLines) {
             coroutineContext.ensureActive()
@@ -348,7 +354,7 @@ class ScpiClient(
             }
             if (n < 0) { close(); throw ScpiException("instrument closed the connection") }
             if (n == 0) continue
-            parser.feedLines(readBuf, n) { if (out.size < maxLines) out += it }
+            parser.feedLines(readBuf, n, take)
         }
         out
     }

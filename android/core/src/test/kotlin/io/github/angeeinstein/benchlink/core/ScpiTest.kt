@@ -92,6 +92,18 @@ class ScpiTest {
         assertContentEquals(b("hello"), block(ResponseParser().feed(b("#0hello\n"))))
     }
 
+    @Test fun linesBeyondTheWantedCountStayBuffered() {
+        val p = ResponseParser()
+        val got = mutableListOf<String>()
+        val d = b("a\r\nb\nc\npart")
+        p.feedLines(d, d.size) { got += it; false }
+        assertEquals(listOf("a"), got)
+        p.feedLines(ByteArray(0), 0) { got += it; true }
+        assertEquals(listOf("a", "b", "c"), got)
+        p.feedLines(b("ial\n"), 4) { got += it; true }
+        assertEquals("partial", got.last())
+    }
+
     @Test fun badHeaders() {
         assertFailsWith<ScpiException> { ResponseParser().feed(b("#x123")) }
         assertFailsWith<ScpiException> { ResponseParser().feed(b("#3ab1xyz")) }

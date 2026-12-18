@@ -152,8 +152,9 @@ class LinkTest {
 
             // replaced: the link reconnects (slowly, after 4409) and connects to the second hub
             hub.ws.close(Protocol.CLOSE_REPLACED, "replaced")
-            withTimeout(5000) { while (link.lastCloseCode != Protocol.CLOSE_REPLACED) delay(10) }
-            assertTrue(link.status.startsWith("offline: "), link.status)
+            // the close code is recorded just before the status: wait for both
+            withTimeout(5000) { while (link.lastCloseCode != Protocol.CLOSE_REPLACED || !link.status.startsWith("offline: ")) delay(10) }
+            assertTrue("replaced" in link.status, link.status)
         } finally {
             link.stop()
             job.cancel()

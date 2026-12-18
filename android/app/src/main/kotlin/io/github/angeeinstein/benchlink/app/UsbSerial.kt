@@ -67,8 +67,9 @@ class UsbSerialTransport(private val ctx: Context, private val settings: SerialS
         val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(1) * 1_000_000L
         var out = 0
         while (buf.size - out >= mps) {
-            val wait = if (out > 0) 1 else ((deadline - System.nanoTime()) / 1_000_000).toInt()
-            if (wait <= 0) break
+            val leftNs = deadline - System.nanoTime()
+            if (out == 0 && leftNs <= 0) break
+            val wait = if (out > 0) 1 else ((leftNs + 999_999) / 1_000_000).toInt() // rounded up: a 1 ms read still asks
             val n = c.bulkTransfer(ep, raw, mps, wait)
             if (n < 0) {
                 // a timeout, or the adapter is gone (unplugged)
