@@ -37,7 +37,10 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await fp.goto(`${HUB}/app/activity?device=x&errors=1`);
     await fp.waitForURL(`${HUB}/app/activity?device=x&errors=1`, { timeout: 15000 }).catch(() => {});
     check("browser: a page opened without a session comes back after the login", fp.url() === `${HUB}/app/activity?device=x&errors=1`, fp.url());
-    // the session ends while the page is open (12 h): one notice with a way back, not a bare error
+    // the session ends while the page is open (12 h): one notice with a way back, not a bare error.
+    // Only once the page has loaded: a 401 for its first request (who is signed in) would send it to
+    // the login again, as it should, and round and round
+    await fp.locator(".chips .chip", { hasText: "Errors only" }).waitFor({ timeout: 15000 });
     await fp.route("**/dashboard/api/**", (r) => r.fulfill({ status: 401, body: "" }));
     await fp.locator(".chips .chip", { hasText: "Errors only" }).click();
     let href = "";
