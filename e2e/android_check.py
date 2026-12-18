@@ -197,8 +197,10 @@ try:
     meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
     def cam_log() -> str:
         """Android's camera log lines, for a failed camera check (the error codes behind the message)."""
-        lines = [ln for ln in adb("logcat", "-d", "-t", "1500").splitlines() if "amera" in ln or "benchlink" in ln and "picture" in ln]
-        return "\n    " + "\n    ".join(lines[-40:])
+        all_lines = adb("logcat", "-d", "-t", "3000").splitlines()
+        crash = [ln for ln in all_lines if " F DEBUG " in ln or "Fatal signal" in ln][:16]  # a crash of the camera driver
+        lines = [ln for ln in all_lines if "amera" in ln or "benchlink" in ln and "picture" in ln]
+        return "\n    " + "\n    ".join(crash + lines[-30:])
 
     shot_ok = res.get("ok") is True and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", [])) \
         and 0 < (meta.get("width") or 0) <= 640 and 0 < (meta.get("height") or 0) <= 480

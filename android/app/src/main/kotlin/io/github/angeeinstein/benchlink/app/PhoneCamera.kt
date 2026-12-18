@@ -58,18 +58,32 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     "or over ADB: adb shell pm grant ${ctx.packageName} android.permission.CAMERA",
             )
         }
-        // a camera that reports an error while the picture is set up (some, e.g. on Android 6, right
-        // after the first opening) gets a second try
+        // a camera that reports an error while the picture is set up, or whose camera service restarted
+        // (Android restarts it when a camera driver crashes), gets a second try once the service is back
         try {
             takeOnce(camera, maxW, maxH, quality, warmupS, rotation)
         } catch (e: CameraFailed) {
             Log.w("benchlink.$deviceId", "camera ${camera.name}: ${e.message}; trying once more")
-            delay(500)
+            delay(1000)
+            waitForCameraService(10_000)
             try {
                 takeOnce(camera, maxW, maxH, quality, warmupS, rotation)
             } catch (e2: CameraFailed) {
                 throw IOException(e2.message, e2)
             }
+        }
+    }
+
+    /** Waits (at most [ms]) until Android's camera service answers again after a restart. */
+    private suspend fun waitForCameraService(ms: Long) {
+        val until = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < until) {
+            try {
+                if (mgr.cameraIdList.isNotEmpty()) return
+            } catch (e: Exception) {
+                // still restarting
+            }
+            delay(500)
         }
     }
 
@@ -156,6 +170,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             }
         } catch (e: CameraAccessException) {
             state.error?.let { throw CameraFailed(it, e) }
+            // the camera service is restarting: worth a second try once it is back
+            if (e.reason == CameraAccessException.CAMERA_DISCONNECTED) throw CameraFailed(accessText(e), e)
             throw IOException(accessText(e), e)
         } catch (e: IllegalStateException) {
             // e.g. "CameraDevice was already closed": the camera failed after opening, say why
@@ -264,6 +280,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         private fun accessText(e: CameraAccessException) = when (e.reason) {
             CameraAccessException.CAMERA_DISABLED -> "the camera is disabled on this phone (a device policy, or Android 11+ while the app was not opened since the start: open the benchlink app once)"
             CameraAccessException.CAMERA_IN_USE, CameraAccessException.MAX_CAMERAS_IN_USE -> "the camera is in use by another app"
+            CameraAccessException.CAMERA_DISCONNECTED -> "the camera service is not available (it may be restarting): ${e.message}"
             else -> "the camera is not available: ${e.message}"
         }
     }
