@@ -1,5 +1,7 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -95,6 +97,32 @@ class CameraDriverTest {
         d2.handle("set_light", args("""{"on": true}"""))
         d2.close()
         assertEquals(false, phone.on["0"])
+    }
+
+    @Test fun emergencyStopEndsAPictureWithLightAtOnce() = runBlocking<Unit> {
+        // a slow picture (20 s) with the torch on: the stop must not wait for it
+        val phone = object : CameraSource {
+            override val backend = "android"
+            var torch = false
+            override fun cameras() = listOf(CameraInfo("0", "back"))
+            override fun hasLight(camera: CameraInfo) = true
+            override fun isLightOn(camera: CameraInfo) = torch
+            override suspend fun setLight(camera: CameraInfo, on: Boolean) { torch = on }
+            override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray {
+                try { delay(20_000) } finally { if (torch) torch = true } // as PhoneCamera: the torch back on afterwards
+                return jpeg(64, 48)
+            }
+        }
+        val d = CameraDriver("cam", cfg(), phone)
+        d.handle("set_light", args("""{"on": true}"""))
+        val shot = async { runCatching { d.handle("capture", args("{}")) } }
+        delay(200)
+        val t0 = System.nanoTime()
+        assertEquals("light switched off", d.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
+        assertTrue((System.nanoTime() - t0) / 1e9 < 3, "the stop waited for the picture")
+        assertEquals(false, phone.torch)
+        val e = shot.await().exceptionOrNull()
+        assertTrue(e is ActionException && "emergency stop" in e.message!!, e.toString())
     }
 
     @Test fun aCameraWithoutALightHasNoLightAction() {

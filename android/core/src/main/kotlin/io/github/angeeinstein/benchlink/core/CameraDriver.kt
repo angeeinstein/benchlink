@@ -1,6 +1,8 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -183,15 +185,32 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         }
         action(ActionSpec("emergency_stop", if (lit.isEmpty()) "Nothing to switch off on a camera; answers ok." else "Switches the camera's light off.", mutating = true)) {
             val on = lightsOn()
-            if (on.isEmpty()) return@action if (lit.isEmpty()) "nothing to switch off: the camera only takes pictures" else "the light is off"
+            // a picture with the light on would hold the camera (up to 30 s) and switch the light on again
+            // afterwards: it is stopped first, so the light goes off within the hub's emergency-stop time
+            val r = running
+            val stopped = r != null && r.lit && r.job.isActive
+            if (stopped) r!!.job.cancel(kotlinx.coroutines.CancellationException("emergency stop"))
+            if (on.isEmpty()) return@action if (stopped) "the picture with light was stopped; the light is off" else if (lit.isEmpty()) "nothing to switch off: the camera only takes pictures" else "the light is off"
             val failed = mutableListOf<String>()
             for (n in on) {
-                try { lock.withLock { source.setLight(cameras.getValue(n), false) }; lights[n] = false } catch (e: Exception) { failed += "$n: ${e.message}" }
+                try {
+                    withTimeoutOrNull(STOP_WAIT_MS) { lock.withLock { source.setLight(cameras.getValue(n), false) } }
+                        ?: throw ActionException("the camera stayed busy for ${STOP_WAIT_MS / 1000} s")
+                    lights[n] = false
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed += "$n: ${e.message}"
+                }
             }
             if (failed.isNotEmpty()) throw ActionException("could not switch the light off (${failed.joinToString("; ")})")
             "light switched off"
         }
     }
+
+    /** The picture being taken, and whether a light is on for it (emergency_stop stops such a one). */
+    private class Running(val job: kotlinx.coroutines.Job, val lit: Boolean)
+    @Volatile private var running: Running? = null
 
     /** Cameras whose light is on: switched on here, or (the source knows) by an earlier driver of this app. */
     private fun lightsOn(): List<String> = lit.filter { lights[it] == true || source.isLightOn(cameras.getValue(it)) }
@@ -246,8 +265,18 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val data = lock.withLock {
             val rot = source.chosenRotation ?: rotation
             try {
-                withTimeoutOrNull((CAPTURE_TIMEOUT_S * 1000).toLong()) { if (light) source.take(cam, w, h, q, warmupS, rot, true) else source.take(cam, w, h, q, warmupS, rot) }
-                    ?: throw ActionException("the camera gave no picture within ${CAPTURE_TIMEOUT_S.toInt()} s")
+                kotlinx.coroutines.coroutineScope {
+                    val job = async { withTimeoutOrNull((CAPTURE_TIMEOUT_S * 1000).toLong()) { if (light) source.take(cam, w, h, q, warmupS, rot, true) else source.take(cam, w, h, q, warmupS, rot) } }
+                    running = Running(job, light || name in lightsOn())
+                    try {
+                        job.await()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        if (job.isCancelled && isActive) throw ActionException("the picture was not taken: an emergency stop switched the light off")
+                        throw e
+                    } finally {
+                        running = null
+                    }
+                } ?: throw ActionException("the camera gave no picture within ${CAPTURE_TIMEOUT_S.toInt()} s")
             } catch (e: ActionException) {
                 throw e
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -273,6 +302,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         const val MAX_SIDE = 4096
         const val MAX_DELAY_S = 30.0
         const val CAPTURE_TIMEOUT_S = 30.0
+        /** How long emergency_stop waits for the camera when switching its light off (the hub allows 10 s). */
+        const val STOP_WAIT_MS = 6000L
         val ROTATIONS = listOf(0, 90, 180, 270)
         const val DESCRIPTION = "A camera for single pictures, e.g. to look at a screen or a board while debugging."
 
