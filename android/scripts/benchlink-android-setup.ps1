@@ -11,8 +11,9 @@ Installs and configures the benchlink app on an Android instrument over ADB
   -AdbPath     adb.exe, if it is not on PATH or in a usual place (platform-tools in Downloads,
                C:\platform-tools, the Android SDK, winget or scoop)
   -Apk         the APK; default: download the latest release from GitHub
-  benchlink-<id>.toml   the device file from the dashboard (Devices > the device > new key >
-               Download agent config, type "Rigol MHO900, benchlink app on the scope itself");
+  benchlink-<id>.toml   the device file from the dashboard (Devices > + Add device, or the device >
+               Manage > New key; type "Rigol MHO900 oscilloscope, benchlink app on the scope itself",
+               then Download configuration file);
                without it, the app is installed or updated and keeps its settings
 
 Other commands:  .\benchlink-android-setup.ps1 [-Serial ...] -Command status|start|stop|restart|uninstall
@@ -61,11 +62,21 @@ function Find-Adb {
 }
 $AdbExe = Find-Adb
 "Using adb: $AdbExe"
-if ($Serial -like "*:*") { & $AdbExe connect $Serial | Out-Null }
+if ($Serial -like "*:*") { "Connecting to $Serial ..."; & $AdbExe connect $Serial }
 $AdbArgs = @(); if ($Serial) { $AdbArgs = @("-s", $Serial) }
 # not named "adb": PowerShell would call this function instead of the adb program (names ignore case)
 function Invoke-Adb { & $AdbExe @AdbArgs @args; if ($LASTEXITCODE -ne 0) { throw "adb $args failed" } }
-Invoke-Adb wait-for-device
+# not "adb wait-for-device": it waits forever when the instrument cannot be reached
+$ready = $false
+for ($i = 0; $i -lt 30 -and -not $ready; $i++) {
+    $state = (& $AdbExe @AdbArgs get-state 2>$null) -join ""
+    if ($state.Trim() -eq "device") { $ready = $true } else { Start-Sleep -Seconds 1 }
+}
+if (-not $ready) {
+    Write-Host "The instrument does not answer over ADB: check that ADB is switched on in its settings, that this" -ForegroundColor Red
+    Write-Host "computer may use it (allow the prompt on its screen, if one appears), and the address (adb connect <ip>:5555)." -ForegroundColor Red
+    exit 3
+}
 
 # A broadcast only the ADB shell may send (the receiver requires android.permission.DUMP).
 # -f 0x20 (FLAG_INCLUDE_STOPPED_PACKAGES): reaches the app even before it was ever started.

@@ -32,7 +32,7 @@ SLOW_RETRY_CODES = {CLOSE_UNAUTHORIZED, CLOSE_REVOKED, CLOSE_REPLACED}
 CLOSE_TEXT = {
     CLOSE_NORMAL: "disconnected",
     CLOSE_PROTOCOL: "protocol error",
-    CLOSE_UNAUTHORIZED: "key rejected (wrong key, or it belongs to another device)",
+    CLOSE_UNAUTHORIZED: "key rejected: wrong or revoked key, or the device was deleted (dashboard: Manage → New key)",
     CLOSE_REVOKED: "key revoked",
     CLOSE_TIMEOUT: "timed out",
     CLOSE_REPLACED: "replaced by another connection with the same device id",

@@ -16,8 +16,9 @@ claude.ai / Claude Code ──OAuth (GitHub)──> Worker "benchlink"   /mcp  +
                                      benchlink-agent (Python) ──SCPI TCP:5555──> Rigol MHO934
 ```
 
-First device: Rigol MHO934 oscilloscope via SCPI. Planned: ESP32-controlled DPS5020 power supply,
-can-lab.
+Devices so far: the Rigol MHO934 oscilloscope (through a PC, or the benchlink app on the scope
+itself) and phones as bench cameras. A Riden RD6024 power supply with its own ESP32 firmware is
+built in a separate repository and connects through the protocol; can-lab may follow.
 
 ## Repository
 

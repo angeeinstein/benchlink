@@ -153,12 +153,11 @@ OAuth app together.
 
 ## 6. Add the device in the dashboard
 
-Open `https://<host>/` and sign in with GitHub. On **Devices**, tap **+ Add device**, enter
-`mho934` and tap **Add device and create key**. The key (43 characters) is shown **once**: copy it
-now. The hub stores only its SHA-256 hash.
-
-Next to the key, **Download agent config** gives a small file with the hub URL, the device, the
-driver for the chosen device type and the key. In the agent window, **Import device file…** adds
+Open `https://<host>/` and sign in with GitHub. On **Devices**, tap **+ Add device**, choose what
+it is (e.g. *Rigol MHO900 oscilloscope, through a PC*), enter `mho934` and tap **Add device**. The
+card that opens shows the steps: **Download configuration file** gives a small file with the hub
+URL, the device, the driver for the chosen type and the device's key. It is offered only now (the
+hub stores only the key's SHA-256 hash); the key itself is under *Advanced* if you need it. In the agent window, **Import device file…** adds
 it in one step (or open it as `agent.toml`). The file is built in your browser; delete it after
 importing, since it holds the key.
 
@@ -278,7 +277,8 @@ only; Claude cannot open it.
 2. Restart the agent. The device page shows **Remote screen** while the scope is online.
 
 With the benchlink app on the scope itself (`android/README.md`), add `remote_screen = true` to the
-device in its config and hand the config over again with the setup script; the app relays the
+device in its config and hand the config over again with the setup script (or open it with **Import
+configuration…** on the scope's screen); the app relays the
 same two addresses on the scope (`ws://127.0.0.1:8080` on the MHO900, then `ws://127.0.0.1`).
 
 What to expect:
@@ -399,7 +399,9 @@ For the end-to-end tests with a simulated scope, a fake GitHub and a fake Cloudf
 | claude.ai: "couldn't connect" | `MCP_RESOURCE` must be exactly the URL you entered; check `/.well-known/oauth-protected-resource/mcp` |
 | "GitHub user … is not allowed" | `ALLOWED_GITHUB_LOGINS` (logins, comma-separated, case does not matter) |
 | GitHub says "redirect_uri is not associated with this application" | the OAuth app must list both `https://<host>/callback` and `https://<host>/callback/dashboard` as redirect URIs (step 1) |
-| Agent: "hub refused the WebSocket upgrade: HTTP 401" | wrong or revoked key, or the key belongs to another device id |
+| Agent or app: "key rejected: wrong or revoked key, or the device was deleted" | create a new key (device page → Manage → New key) and import the new config |
+| Agent or app: "the device id '…' does not match the key" | the id in the config must be exactly the id shown in the dashboard |
+| Agent or app: "cannot find the hub" | the hub URL (your benchlink address) and the internet connection |
 | Agent connects, then gets close code 4409 | a second agent with the same key is running; the newer connection wins |
 | Device shows offline although the agent runs | the agent log; the hub marks a device offline after 60 s without traffic |
 | Build fails: database or KV namespace not found | the ids in `wrangler.jsonc` must belong to the Cloudflare account you deploy to (step 2) |

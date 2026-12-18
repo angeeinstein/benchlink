@@ -168,9 +168,16 @@ class LinkTest {
         try {
             withTimeout(5000) { while (!link.status.startsWith("offline")) delay(10) }
             assertEquals(Protocol.CLOSE_UNAUTHORIZED, link.lastCloseCode)
-            assertTrue("HTTP 401" in link.status, link.status)
+            assertTrue("key rejected" in link.status && "New key" in link.status, link.status)
         } finally {
             link.stop(); job.cancel()
         }
+    }
+
+    @Test fun refusalsSayWhatToDo() {
+        assertTrue("does not match the key" in DeviceLink.helloRefused("unauthorized", "device_id does not match the key or URL", "device1"))
+        assertEquals(DeviceLink.KEY_REJECTED, DeviceLink.helloRefused("unauthorized", "unknown or revoked key", "x"))
+        assertEquals("hub refused the device: too many", DeviceLink.helloRefused("busy", "too many", "x"))
+        assertTrue("cannot find the hub 'nowhere.invalid'" in DeviceLink.connectFailure(java.net.UnknownHostException("nowhere.invalid"), "wss://nowhere.invalid/device/connect"))
     }
 }

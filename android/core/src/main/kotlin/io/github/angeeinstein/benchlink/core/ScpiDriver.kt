@@ -158,8 +158,13 @@ object Drivers {
     }
 
     fun create(dev: DeviceConfig): Driver {
+        // the simulators of the PC agent are not in the app: say so instead of polling 127.0.0.1
+        if (dev.raw["simulate"].let { it is kotlinx.serialization.json.JsonPrimitive && it.content == "true" }) {
+            throw ConfigException("device '${dev.id}': the simulated scope (simulate = true) runs only in the PC agent")
+        }
         val f = factories[dev.driver] ?: throw ConfigException(
-            if (dev.driver in PC_ONLY) "device '${dev.id}': driver '${dev.driver}' is not in this app yet; use driver = \"scpi_raw\""
+            if (dev.driver == "sim_psu") "device '${dev.id}': the simulated power supply (sim_psu) runs only in the PC agent"
+            else if (dev.driver in PC_ONLY) "device '${dev.id}': driver '${dev.driver}' runs only in the PC agent"
             else "unknown driver '${dev.driver}' (available: ${factories.keys.sorted().joinToString(", ")})",
         )
         return f(dev.id, dev)

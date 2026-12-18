@@ -252,7 +252,7 @@ class ScpiClient(
                 s.connect(InetSocketAddress(host, port), (connectTimeoutS * 1000).toInt())
             } catch (e: IOException) {
                 try { s.close() } catch (_: IOException) {}
-                throw ScpiException("cannot connect to $host:$port: ${reason(e)}")
+                throw ScpiException("cannot reach the instrument at $host:$port (${reason(e)}): is it switched on, on this network, and is the address right?")
             }
             socket = s; input = s.getInputStream(); output = s.getOutputStream()
         }

@@ -1,7 +1,7 @@
 # Rigol MHO900: SCPI notes for the `rigol_mho` driver
 
 Source: *MHO900 Programming Guide* (Rigol), plus measurements on an MHO934 with firmware 00.01.00.
-Items marked **verify** must be checked on the real instrument before they are trusted.
+What is verified on the real instrument is listed in the next section.
 
 ## Verified on the MHO934 (firmware 00.01.00, 2026-12-16)
 
@@ -138,8 +138,8 @@ These commands only change the export settings, not the acquisition.
 
 The guide gives no explicit maximum number of points per `:WAV:DATA?` in RAW mode; its examples
 read 100 000 points at once. The driver reads RAW data in windows of 250 000 points (configurable
-`raw_window_points`). Verified with a 10k memory depth (one window); larger depths still to be
-checked.
+`raw_window_points`). Verified with 10k and with 1,000,000 points (several windows, see the
+verified list above).
 
 ### Preamble
 
@@ -182,7 +182,7 @@ PWIDth NWIDth PDUTy NDUTy TVMAX TVMIN PSLewrate NSLewrate VUPPer VMID VLOWer PVR
 PEDGes NEDGes RRDelay RFDelay FRDelay FFDelay RRPHase RFPHase FRPHase FFPHase ACRMs`.
 Sources: `CHANnel1..4`, `MATH1..4`, `D0..D15`. Delay/phase items take two sources.
 
-**The query is not read-only** (field test, see below): `:MEASure:ITEM?` adds the item to the
+**The query is not read-only** (field test, see the verified list above): `:MEASure:ITEM?` adds the item to the
 measurement panel and switches its source on (measuring `CHAN3` turns CH3 on, measuring `D0` turns
 the whole logic analyser on). The `measure` action is therefore `mutating`; it switches a source
 that was off back off afterwards (`:CHANnel<n>:DISPlay OFF`, `:LA:ENABle OFF`) and reports that in

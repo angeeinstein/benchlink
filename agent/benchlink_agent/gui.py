@@ -125,13 +125,7 @@ def device_target(dev: dict) -> str:
 
 def validate_data(data: dict, base: Path) -> config.Config:
     """config.from_dict plus the checks the drivers would otherwise fail on at start."""
-    cfg = config.from_dict(data, base)
-    for d in cfg.devices:
-        if d.driver not in DRIVERS:
-            raise config.ConfigError(f"device '{d.id}': unknown driver '{d.driver}'")
-        if d.driver in agent_main.SIMULATED_DRIVERS and not d.raw.get("simulate") and not d.raw.get("host"):
-            raise config.ConfigError(f"device '{d.id}': set the instrument's IP address or tick the built-in simulator")
-    return cfg
+    return agent_main.validate(config.from_dict(data, base))
 
 
 # -- the agent in a background thread ------------------------------------------------------------
@@ -345,6 +339,10 @@ class AgentApp:
         self.tree.tag_configure("disabled", foreground="#8a8a85")
         self.tree.bind("<<TreeviewSelect>>", self.on_tree_select)
         self.tree.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
+        # first run: say where devices come from (placed over the empty list)
+        self.empty_hint = ttk.Label(left, wraplength=self.px(330), justify="left", foreground="#6b6b66",
+                                    text="No devices yet. In the benchlink dashboard: Devices → + Add device → Download configuration file, "
+                                         "then click Import device file… here.")
         bar = ttk.Frame(left)
         bar.grid(row=1, column=0, sticky="we", padx=6, pady=(0, 6))
         ttk.Button(bar, text="Add device", command=self.add_device).pack(side="left")
@@ -448,6 +446,10 @@ class AgentApp:
             self.tree.insert("", "end", iid=str(i), values=(d.get("id", ""), d.get("driver", ""), device_target(d), status), tags=(tag,) if tag else ())
         if sel and self.tree.exists(sel[0]):
             self.tree.selection_set(sel[0])
+        if self.data["device"]:
+            self.empty_hint.place_forget()
+        else:
+            self.empty_hint.place(in_=self.tree, x=self.px(12), y=self.px(36))
 
     def update_statuses(self):
         statuses = self.runner.statuses() if self.runner.running else {}
@@ -734,7 +736,10 @@ class AgentApp:
             self.alert("Import device file", f"Cannot import {p}:\n{exc}")
             return
         log.info("imported %s: %s", p, summary)
-        self.info("Import device file", f"{summary}.\n\nClick Save to keep it (Start also saves). The downloaded file holds the key: you can delete it now.")
+        no_host = [str(d.get("id")) for d in self.data["device"] if d.get("driver") in agent_main.SIMULATED_DRIVERS and not d.get("simulate") and not str(d.get("host") or "").strip()]
+        nxt = (f"Enter the instrument's IP address for {', '.join(no_host)} (Instrument IP address), then click Start agent." if no_host
+               else "Click Start agent to connect (it also saves).")
+        self.info("Import device file", f"{summary}.\n\n{nxt} The downloaded file holds the key: you can delete it now.")
 
     def import_devices(self, data: dict) -> str:
         """Merge the devices of a downloaded file into this configuration: new ids are added,

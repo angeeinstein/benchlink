@@ -213,7 +213,8 @@ class ScpiClient:
             )
         except (OSError, asyncio.TimeoutError) as exc:
             self._reader = self._writer = None
-            raise ScpiError(f"cannot connect to {self.host}:{self.port}: {_reason(exc)}") from None
+            raise ScpiError(f"cannot reach the instrument at {self.host}:{self.port} ({_reason(exc)}): is it switched on, "
+                            "on this network, and is the address right?") from None
         self._parser.reset()
         log.debug("connected to %s:%s", self.host, self.port)
 

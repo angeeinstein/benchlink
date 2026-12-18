@@ -1,8 +1,9 @@
 # Android agent
 
 The benchlink agent as an Android app, for instruments that run Android themselves (for example the
-Rigol MHO900 series). Installed once over ADB, it connects the instrument to benchlink without a
-PC. This is the design (status at the end); `PROTOCOL.md` is the contract it implements and
+Rigol MHO900 series), and for phones used as bench cameras (the same app, `driver = "camera"`).
+Installed once (over ADB on an instrument), it connects the instrument or phone to benchlink without
+a PC. This is the design (status at the end); `PROTOCOL.md` is the contract it implements and
 `DEVICE_SDK.md` describes the other ways to connect devices.
 
 ## Goals and limits
@@ -22,8 +23,9 @@ PC. This is the design (status at the end); `PROTOCOL.md` is the contract it imp
   `/data/UserData`, for the generator's arbitrary waveforms. Nothing else: no ADB, shell, other file
   access, the rest of the web interface or other services of the instrument are ever reachable
   through benchlink.
-- **No user interface needed on the instrument.** Setup and updates from a PC over ADB; the state
-  is visible in the benchlink dashboard.
+- **No user interface needed on the instrument.** Setup from a PC over ADB, updates from the
+  dashboard; the state is visible in the benchlink dashboard. On a phone, or an instrument with a
+  touchscreen, the app's own screen also imports the configuration file.
 
 ## Requirements on the instrument
 
@@ -49,11 +51,12 @@ PC. This is the design (status at the end); `PROTOCOL.md` is the contract it imp
   BootReceiver       starts the service after boot and after an app update
   WatchdogJob        periodic job (every 15 min) that restarts the service if it is not running
   ConfigReceiver     receives settings and start/stop/status from ADB (protected, see below)
-  MainActivity       status, log, start/stop (optional: nothing needs the touchscreen)
-  StatusOverlay      optional small indicator while benchlink sends commands (off by default)
+  MainActivity       status, log, start/stop, Import configuration…, the Camera section on phones
+                     (optional on an instrument: nothing needs the touchscreen)
 ```
 
-- Kotlin, `minSdk 24` (the MHO900 runs Android 7.1, API 25), no Google Play services. Libraries:
+- Kotlin, `minSdk 21` (the MHO900 runs Android 7.1, API 25; old phones Android 5 or 6), no Google
+  Play services. Libraries:
   OkHttp (WebSocket, TLS; its okio does Base64, which Android 7 lacks), kotlinx.serialization
   (JSON), kotlinx.coroutines and tomlj (TOML: the same `agent.toml` as the Python agent).
 - `:core` has no Android dependencies, so the protocol, SCPI and profile code is tested on the JVM
@@ -99,7 +102,8 @@ actions. Simple actions need no code:
   windows, waiting for the trigger state).
 - **Same names and results as the Python drivers**, so Claude sees the same device whichever agent
   runs it. The JVM tests compare both against the simulated scope.
-- Profiles ship inside the APK; more can be added through the configuration without a new app.
+- Planned: profiles ship inside the APK; more can be added through the configuration without a new
+  app. (Today the MHO900 support is code, `rigol_mho`; profiles are not implemented yet.)
 - Without a matching profile the app still offers raw `scpi`, `identify` and the configured
   emergency-stop commands, so any SCPI instrument works at a basic level.
 
@@ -109,7 +113,7 @@ A script for Windows (PowerShell) and Linux/macOS (shell) does everything over A
 
 1. `adb install -r benchlink-agent.apk`
 2. Hand over the configuration: the device file downloaded from the dashboard
-   (`Download agent config`), plus the profile to use if it is not detected by `*IDN?`.
+   (`Download configuration file`).
 3. Start the app once (Android does not deliver the boot broadcast to an app that was never
    started).
 4. Check the state (the app's status, or the device card in the dashboard).
@@ -186,8 +190,8 @@ update, including the tap on Install.
    `rigol_mho` (code, not a profile yet: the MHO900 actions and the waveform module, compared with
    the Python driver on the simulated scope: same results, same SCPI commands), tested on the JVM
    and against the device test tool; `:app` (service, boot, watchdog, config receiver, status
-   screen); CI build, lint, emulator test; setup scripts; release job.
-   The remote screen relay (opt-in, as in the Python agent).
-2. Next: JSON profiles for other instruments.
-3. Signing key (owner): until it exists, CI builds and tests the app but publishes no release.
-4. Checks and install on the MHO934 (owner present).
+   screen); CI build, lint, emulator tests (Android 7.1 and 6); setup scripts; release job.
+   The remote screen relay (opt-in, as in the Python agent); `upload_arb`; self-update from the
+   dashboard; Import configuration… on the app's screen; the camera driver for phones; crash reports
+   (`app_crashed`). Signed releases; installed and checked on the MHO934.
+2. Next, when needed: JSON profiles for other instruments.

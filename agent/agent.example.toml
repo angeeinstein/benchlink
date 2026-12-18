@@ -1,8 +1,11 @@
-# benchlink-agent configuration. Copy to agent.toml (git-ignored) and fill in.
+# benchlink-agent configuration. Easier: download the device's file in the dashboard (Devices →
+# + Add device → Download configuration file) and save it as agent.toml. Or copy this to agent.toml
+# (git-ignored) and fill in.
 
 [hub]
-# Your Worker URL; "/device/connect" is appended if missing. Use ws://localhost:8787 for wrangler dev.
-url = "wss://benchlink.<your-subdomain>.workers.dev"
+# Your benchlink address (the dashboard's https:// address works too); "/device/connect" is appended
+# if missing. Use ws://localhost:8787 for wrangler dev.
+url = "wss://<your benchlink host>"
 # Send the device key inside the hello message instead of the Authorization header.
 # Only needed for clients that cannot set headers; leave false.
 key_in_hello = false
