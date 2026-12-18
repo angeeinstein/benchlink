@@ -27,7 +27,8 @@ PC. This is the design (status at the end); `PROTOCOL.md` is the contract it imp
 
 ## Requirements on the instrument
 
-- Android 7.0 (API 24) or newer; no Google services needed.
+- Android 5.0 (API 21) or newer; no Google services needed (instruments such as the MHO900 run
+  Android 7.1; old phones used as cameras may run Android 5 or 6).
 - ADB access (USB or network), as on the MHO900.
 - A SCPI interface reachable from the instrument itself (typically TCP `127.0.0.1:5555`).
   To check on each new instrument type before relying on it.
@@ -173,9 +174,11 @@ update, including the tap on Install.
 - Whether the SCPI server accepts connections from `127.0.0.1` (it might only listen on the LAN
   interface).
 - Older Android versions with stricter or looser background rules than expected.
-- TLS: Android 7 may lack the newer root certificates that Cloudflare's certificates chain to. The
-  app trusts the system's roots plus the current Let's Encrypt (ISRG Root X1, X2) and Google Trust
-  Services (GTS Root R1, R3, R4) roots, which it bundles (public certificates).
+- TLS: Android 7 and older may lack the newer root certificates that Cloudflare's certificates chain
+  to. The app trusts the system's roots plus the current Let's Encrypt (ISRG Root X1, X2) and Google
+  Trust Services (GTS Root R1, R3, R4) roots, which it bundles (public certificates): from Android 7
+  through `network_security_config.xml`, before Android 7 (which ignores that file) by adding them to
+  the connection in code (`Compat.kt`).
 
 ## Status and order
 

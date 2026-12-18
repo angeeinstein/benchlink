@@ -195,12 +195,20 @@ try:
     adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", "android.permission.CAMERA")
     res = call("capture", device=CAM, confirmed=True, timeout_ms=60_000)
     meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
-    check("camera: capture gives a JPEG within the asked size", res.get("ok") is True
-          and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", []))
-          and 0 < (meta.get("width") or 0) <= 640 and 0 < (meta.get("height") or 0) <= 480, json.dumps(res)[:300])
+    def cam_log() -> str:
+        """Android's camera log lines, for a failed camera check (the error codes behind the message)."""
+        all_lines = adb("logcat", "-d", "-t", "3000").splitlines()
+        crash = [ln for ln in all_lines if " F DEBUG " in ln or "Fatal signal" in ln][:16]  # a crash of the camera driver
+        lines = [ln for ln in all_lines if "amera" in ln or "benchlink" in ln and "picture" in ln]
+        return "\n    " + "\n    ".join(crash + lines[-30:])
+
+    shot_ok = res.get("ok") is True and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", [])) \
+        and 0 < (meta.get("width") or 0) <= 640 and 0 < (meta.get("height") or 0) <= 480
+    check("camera: capture gives a JPEG within the asked size", shot_ok, json.dumps(res)[:300] + ("" if shot_ok else cam_log()))
     for other in [n for n in names if n != "back"][:1]:
         res = call("capture", {"camera": other, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
-        check(f"camera: the {other} camera too", res.get("ok") is True and any(c.get("type") == "image" for c in res.get("content", [])), json.dumps(res)[:300])
+        other_ok = res.get("ok") is True and any(c.get("type") == "image" for c in res.get("content", []))
+        check(f"camera: the {other} camera too", other_ok, json.dumps(res)[:300] + ("" if other_ok else cam_log()))
 
     # the app's own Test picture button, tapped as on a phone (it crashed the app on every tap: the
     # app had no main-thread dispatcher for its coroutines)
@@ -388,7 +396,9 @@ try:
         check("after Install the app restarts by itself with the new version (MY_PACKAGE_REPLACED, not the 15-min watchdog)",
               back, f"{time.time() - t0:.0f} s; last screen: {screen or last_ui[0][:300]}")
         jobs = adb("shell", "dumpsys", "jobscheduler")
-        check("the watchdog job survives the update", "io.github.angeeinstein.benchlink/.app.WatchdogJob" in jobs, jobs[-600:])
+        # the component is written short or in full depending on the Android version
+        ours = [ln.strip() for ln in jobs.splitlines() if "WatchdogJob" in ln and "io.github.angeeinstein.benchlink" in ln]
+        check("the watchdog job survives the update", bool(ours), " | ".join(ours)[:400] or " | ".join(ln.strip() for ln in jobs.splitlines() if "benchlink" in ln)[:600] or jobs[:600])
         res = call("app_update_check")
         v = data(res)
         check("app_update afterwards: up to date", res.get("ok") is True and v.get("newer") is False

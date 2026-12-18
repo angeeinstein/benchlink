@@ -125,7 +125,7 @@ class MainActivity : Activity() {
      */
     private fun ensureCameraAccess() {
         if (Build.VERSION.SDK_INT < 30 || cameraFor.orEmpty().isEmpty() || !Settings.enabled(this) || !Settings.hasConfig(this)) return
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED || AgentState.cameraReady) return
+        if (!hasPermission(Manifest.permission.CAMERA) || AgentState.cameraReady) return
         // called twice in a row (allowing the camera or importing a configuration, then onResume): a second
         // stopService before the first start is handled would crash the app
         if (AgentState.startPending) return
@@ -164,7 +164,7 @@ class MainActivity : Activity() {
         if (devices.isEmpty()) return
         val pad = (8 * resources.displayMetrics.density).toInt()
         val cams = PhoneCamera.list(this)
-        val allowed = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val allowed = hasPermission(Manifest.permission.CAMERA)
         fun text(t: String, size: Float = 14f, bold: Boolean = false) = TextView(this).apply {
             text = t; textSize = size; if (bold) setTypeface(typeface, Typeface.BOLD); setPadding(0, pad / 2, 0, pad / 2)
         }
@@ -172,7 +172,7 @@ class MainActivity : Activity() {
             cameraBox.addView(text("Camera: benchlink may not use the camera yet.", 14f, bold = true))
             cameraBox.addView(Button(this).apply {
                 text = "Allow camera"
-                setOnClickListener { requestPermissions(arrayOf(Manifest.permission.CAMERA), 1) }
+                setOnClickListener { if (Build.VERSION.SDK_INT >= 23) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1) }
             })
         }
         for (dev in devices) {
@@ -238,7 +238,10 @@ class MainActivity : Activity() {
     private fun upright(jpeg: ByteArray): Bitmap? {
         val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = 2 }) ?: return null
         val deg = try {
-            when (ExifInterface(ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            // reading from memory needs Android 7; before that from a file
+            val exif = if (Build.VERSION.SDK_INT >= 24) ExifInterface(ByteArrayInputStream(jpeg))
+            else java.io.File(cacheDir, "test.jpg").let { f -> f.writeBytes(jpeg); ExifInterface(f.path).also { f.delete() } }
+            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
                 ExifInterface.ORIENTATION_ROTATE_90 -> 90f
                 ExifInterface.ORIENTATION_ROTATE_180 -> 180f
                 ExifInterface.ORIENTATION_ROTATE_270 -> 270f

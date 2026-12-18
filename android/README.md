@@ -27,7 +27,7 @@ scope gives no success signal over SCPI (docs/RIGOL_MHO900.md). The app writes o
 runs on: with `arb_upload` the device's `host` must be `127.0.0.1`; for a scope elsewhere the PC
 agent pushes the file with adb.
 
-**Camera** (an old phone as a bench camera, trait `camera/1`): a device with `driver = "camera"`
+**Camera** (an old phone as a bench camera, Android 5 or later, trait `camera/1`): a device with `driver = "camera"`
 (dashboard: device type *Camera: Android phone with the benchlink app*). `capture` takes one JPEG
 with Android's camera API and `get_info` lists the phone's cameras, named by where they face:
 `back`, `front`, `back2`, ... (with Android's id, the largest size and the focal length). Options:
@@ -54,7 +54,8 @@ The camera is opened only for a picture and closed right after.
 - **Android 11 and later** let an app use the camera from the background only if its service was
   started while the app was on the screen. After a reboot (and after allowing the camera), open the
   app once: it starts its service again (a few seconds offline), and from then on pictures work in
-  the background. Android 7 to 10 have no such limit. Other devices keep running either way.
+  the background. Android 5 to 10 have no such limit (before Android 6 the camera permission is
+  granted when the app is installed). Other devices keep running either way.
 - Pictures follow the dashboard's camera rules: only on explicit request for Claude unless you
   switch the camera to free mode (device page).
 
@@ -173,8 +174,8 @@ core/build/install/core/bin/core -c agent.toml           # run
 ```
 
 Tests in CI: the JVM tests, the core against the device test tool (`benchlink-agent conform`) and
-the simulated scope, lint, and the app on an Android 7.1 emulator (the MHO900's version) against a
-local Worker: install and configure with the setup script, actions, stop and start, reboot
+the simulated scope, lint, and the app on Android 7.1 (the MHO900's version) and Android 6 (old phones)
+emulators against a local Worker: install and configure with the setup script, actions, stop and start, reboot
 (`e2e/android_check.py`).
 
 ## Releases and signing (maintainers)

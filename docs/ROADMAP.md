@@ -43,6 +43,10 @@ better. `PROTOCOL.md` stays the contract for what is implemented.
 - Since then: dashboard with device cards, measurement history and an activity page; access
   levels, traits, UI hints, events with levels, telemetry (`get_telemetry`, `get_events`), and the
   simulated power supply `sim_psu` (sections 1 to 4 below).
+- Then: the Android app (`android/`) on the scope itself (SCPI, remote screen, `upload_arb`,
+  self-update from the dashboard) and on phones used as cameras (Android 5 and later); the ESP32
+  firmware library (`firmware/`, built and tested in CI, not yet run on a real board); the dashboard
+  as a phone-first app with benches; the remote screen; cameras.
 
 ## 1. Traits: optional conventions on top of free actions
 
@@ -127,8 +131,9 @@ Read-only mode stays as it is: it refuses everything marked `mutating`, except `
 
 Implemented as in `PROTOCOL.md` section 3.10, with these choices: one stored row per device per
 `telemetry_interval_s` (5 s, samples batched in it), full resolution for 24 h, dashboard charts
-updated every 5 s by polling only the new samples (no WebSocket to the browser yet). Still open:
-per-minute aggregates for longer history, live push to the browser. The original sketch:
+updated every 5 s by polling only the new samples (no WebSocket to the browser yet). Still open,
+parked for now (the first version is enough so far): per-minute aggregates for longer history, live
+push to the browser. The original sketch:
 
 New message type, device → hub, only sent after the hub's `welcome` lists
 `"features": ["telemetry"]`:
@@ -151,12 +156,11 @@ New message type, device → hub, only sent after the hub's `welcome` lists
 
 ## 4. Events (levels and `get_events` done)
 
-`event` messages exist already and are stored. Next steps:
+`event` messages are stored, with an optional `"level": "info" | "warning" | "alarm"`. Done: shown
+on the device card and page, warnings and alarms as a banner until dismissed (e.g. `app_crashed` from
+the Android app); MCP tool `get_events(device_id?, since?, level?)` so Claude can react ("the supply
+hit its current limit at 14:02").
 
-- Optional `"level": "info" | "warning" | "alarm"`.
-- Shown on the device card and page; alarms highlighted.
-- MCP tool `get_events(device_id?, since?, level?)` so Claude can react ("the supply hit its
-  current limit at 14:02").
 - Later, optional: notifications for alarms (e-mail, push).
 
 ## 5. Sequences
@@ -186,6 +190,13 @@ limits.
 
 ## 6. ESP32 + Riden RD6024 power supply
 
+**Moved to its own repository.** The owner builds the power supply's firmware as a separate project:
+the ESP32 gets its own web interface with advanced controls of the supply (battery charging profiles
+and more), and the benchlink connection is one part of it, built on the firmware library
+(`firmware/`) or speaking protocol v1 directly. This repository keeps the library, the protocol, the
+simulator `sim_psu` and the dashboard side (power panels, telemetry, limits). The notes below stay as
+the benchlink side's expectations of that firmware.
+
 - The ESP32 talks to the RD6024 over its serial port. The RD60xx series is controlled with
   Modbus RTU over the TTL serial / Wi-Fi-module port, as far as known; **to verify** on the
   device (register map, baud rate, wiring).
@@ -208,12 +219,13 @@ Three ways, all speaking protocol v1 (details in `DEVICE_SDK.md` and `ANDROID_AG
 
 - **Bridge agent** (done): the Python agent on a PC, container or Raspberry Pi, for instruments on
   the LAN, USB or serial.
-- **Android agent** (planned): an APK installed over ADB on instruments that run Android, such as
-  the Rigol MHO900. Instrument knowledge in profiles and modules; nothing else on the instrument is
-  changed, and uninstalling removes it completely.
-- **Firmware library** (planned): an ESP32 library with a portable, PC-testable core, for
-  self-built devices. The RD60xx power supply becomes an example built on it, not the library's
-  purpose.
+- **Android agent** (done): an APK installed over ADB on instruments that run Android, such as
+  the Rigol MHO900 (verified on the MHO934), and the same app on phones used as cameras. Instrument
+  knowledge in profiles and modules; nothing else on the instrument is changed, and uninstalling
+  removes it completely.
+- **Firmware library** (done, not yet run on a real board): an ESP32 library with a portable,
+  PC-testable core, for self-built devices. The RD60xx power supply firmware lives in its own
+  repository (section 6).
 
 A **device test tool** checks any device against the protocol without a hub account, and runs in
 CI against all three.
@@ -234,11 +246,12 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   dashboard; generally: the owner sets the access level of any action within the device's
   `access_min`), the camera view on the device page, and the `camera` driver of the Python agent
   (webcams on Windows, Linux and macOS via ffmpeg, Raspberry Pi cameras, any command, simulated).
-- Done: the camera driver in the Android app, so an old phone becomes a camera (Android 7 and
+- Done: the camera driver in the Android app, so an old phone becomes a camera (Android 5 and
   later; the same app as on the scope, with a Camera section that appears only for camera devices:
   permission, which camera, rotation, a test picture).
-- Next: a camera module in the ESP32 library (ESP32-CAM, ESP32-S3 camera boards; the library already sends large
-  pictures in chunks without copying).
+- Not planned for now: a camera module in the ESP32 library (ESP32-CAM, ESP32-S3 camera boards);
+  a phone with the app does the same. The library already sends large pictures in chunks, should it
+  come later.
 - Maybe: a light (phone flash, LED), zoom and focus where a camera has them (`set_light` is in
   the convention already).
 
@@ -312,8 +325,7 @@ Ideas, roughly in order:
    - done: **remote screen** (docs/PROTOCOL.md section 3.11): a device's own screen, live and
      operated by tapping, e.g. the MHO900's web control (H.264, decoded in the browser with
      WebCodecs); opt-in in the agent, dashboard only, one viewer, audited, 30-minute sessions,
-     watch only on read-only devices. The Python agent relays it; the Android agent on the scope
-     itself is next (docs/ANDROID_AGENT.md);
+     watch only on read-only devices. The Python agent and the Android app on the scope relay it;
    - next: the panel library (`worker/src/panels.ts`, plain JavaScript shared with the earlier
      pages) as TypeScript components of the app.
 
@@ -323,7 +335,8 @@ The dashboard has grown to the point where a client-side app is worth it: see it
 
 - **Previews** (Cloudflare Worker Previews) with a separate D1/KV and Cloudflare Access as the
   login, for trying features before they reach production.
-- **Agent on the scope** in Termux (phase 2 in `BRIEF.md`).
+- **Open-source readiness** (licence, contributing guide, generic example configs, device list):
+  later, once the owner has chosen a licence.
 - **Large RAW reads**: check memory depths above 10k on the MHO934 (`HARDWARE_CHECKS.md`, step 11).
 
 ## Open questions

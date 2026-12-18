@@ -442,12 +442,16 @@ class DeviceLink(
         const val MAX_TELEMETRY_BATCH = 200
         const val SEND_QUEUE_BYTES = 1L shl 20
 
+        /** Applied to [defaultClient] when it is first used (the Android app: certificate roots on old Android). */
+        @Volatile var configureClient: (OkHttpClient.Builder) -> OkHttpClient.Builder = { it }
+
         val defaultClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(0, TimeUnit.SECONDS) // protocol-level pings detect a dead hub
-                .pingInterval(0, TimeUnit.SECONDS)
-                .build()
+            configureClient(
+                OkHttpClient.Builder()
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(0, TimeUnit.SECONDS) // protocol-level pings detect a dead hub
+                    .pingInterval(0, TimeUnit.SECONDS),
+            ).build()
         }
     }
 }

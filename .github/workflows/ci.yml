@@ -282,9 +282,22 @@ jobs:
           path: android/apks/
 
   android-emulator:
-    name: Android app on an emulator (Android 7.1, as the MHO900; local Worker, simulated scope)
+    # Android 7.1 as on the MHO900, Android 6 as on old phones used as cameras
+    name: Android app on an emulator (${{ matrix.name }}; local Worker, simulated scope)
     needs: android
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 25
+            name: Android 7.1, as the MHO900
+            extra: ""
+          # without the emulator's GL DMA: the Android 6 image's media server crashes now and then in
+          # goldfish_dma_write (libOpenglSystemCommon) while camera frames go through the emulated GPU
+          - api: 23
+            name: Android 6, as old phones
+            extra: -feature -GLDMA
     env:
       WRANGLER_SEND_METRICS: "false"
       CI: "1"
@@ -320,11 +333,11 @@ jobs:
           for i in $(seq 60); do curl -sf http://127.0.0.1:8787/healthz && break; sleep 1; done
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 25
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: default
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front emulated
+          emulator-options: -no-window -gpu swiftshader_indirect ${{ matrix.extra }} -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front emulated
           script: agent/.venv/bin/python e2e/android_check.py app-debug.apk app-debug-update.apk
       - name: wrangler logs
         if: failure()

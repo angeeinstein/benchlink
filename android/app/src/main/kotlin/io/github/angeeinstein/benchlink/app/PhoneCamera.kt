@@ -3,7 +3,6 @@ package io.github.angeeinstein.benchlink.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
@@ -22,10 +21,12 @@ import io.github.angeeinstein.benchlink.core.CameraInfo
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -45,19 +46,61 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     override val model = "${Build.MANUFACTURER} ${Build.MODEL} camera"
     override val chosenCamera: String? get() = Settings.camera(ctx, deviceId)
     override val chosenRotation: Int? get() = Settings.rotation(ctx, deviceId)
-    private val mgr = ctx.getSystemService(CameraManager::class.java)
+    private val mgr = ctx.service<CameraManager>(Context.CAMERA_SERVICE)!!
 
     /** Named by where they face: back, front, back2, ..., external; details for get_info and the app. */
     override fun cameras(): List<CameraInfo> = list(ctx)
 
-    @SuppressLint("MissingPermission") // checked right before, with a message saying how to allow it
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray = lock.withLock {
-        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+        if (!ctx.hasPermission(Manifest.permission.CAMERA)) {
             throw IOException(
                 "no permission to use the camera: open the benchlink app on the phone and allow it (Camera section), " +
                     "or over ADB: adb shell pm grant ${ctx.packageName} android.permission.CAMERA",
             )
         }
+        // a camera that reports an error while the picture is set up, or whose camera service restarted
+        // (Android restarts it when a camera driver crashes), gets a second try once the service is back
+        try {
+            takeOnce(camera, maxW, maxH, quality, warmupS, rotation)
+        } catch (e: CameraFailed) {
+            Log.w("benchlink.$deviceId", "camera ${camera.name}: ${e.message}; trying once more")
+            delay(1000)
+            waitForCameraService(10_000)
+            try {
+                takeOnce(camera, maxW, maxH, quality, warmupS, rotation)
+            } catch (e2: CameraFailed) {
+                throw IOException(e2.message, e2)
+            }
+        }
+    }
+
+    /** Waits (at most [ms]) until Android's camera service answers again after a restart. */
+    private suspend fun waitForCameraService(ms: Long) {
+        val until = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < until) {
+            try {
+                if (mgr.cameraIdList.isNotEmpty()) return
+            } catch (e: Exception) {
+                // still restarting
+            }
+            delay(500)
+        }
+    }
+
+    /** The camera itself reported an error (onError / onDisconnected) while the picture was being taken. */
+    private class CameraFailed(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+    /** What the camera reported after it was opened (its callbacks run on the camera thread). */
+    private class DeviceState {
+        @Volatile var error: String? = null
+        /** Android closes a camera asynchronously: the next opening (a retry, another camera) waits for it. */
+        val closed = CompletableDeferred<Unit>()
+        /** Android answered the opening (opened, error or disconnected): it closes that camera later. */
+        @Volatile var started = false
+    }
+
+    @SuppressLint("MissingPermission") // checked in take()
+    private suspend fun takeOnce(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray {
         val ch = mgr.getCameraCharacteristics(camera.id)
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no picture sizes")
         val size = pickSize(map.getOutputSizes(ImageFormat.JPEG).toList(), maxW, maxH) ?: throw IOException("camera ${camera.id} cannot take JPEG pictures")
@@ -78,10 +121,13 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             }
         }, handler)
         Log.i("benchlink.$deviceId", "taking a picture: camera ${camera.name} (${camera.id}), ${size.width}x${size.height}")
-        try {
-            val device = open(camera.id, handler)
+        val state = DeviceState()
+        return try {
+            val device = open(camera.id, handler, state)
             try {
-                val session = session(device, listOf(jpegReader.surface, previewReader.surface), handler)
+                // a camera that fails while the session is set up may never answer: not forever
+                val session = withTimeoutOrNull(10_000) { session(device, listOf(jpegReader.surface, previewReader.surface), handler) }
+                    ?: throw CameraFailed(state.error ?: "the camera did not get ready within 10 s")
                 try {
                     val warm = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(previewReader.surface)
@@ -114,7 +160,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                             picture.completeExceptionally(IOException("the camera could not take the picture (reason ${f.reason})"))
                         }
                     }, handler)
-                    withTimeoutOrNull(15_000) { picture.await() } ?: throw IOException("the camera gave no picture within 15 s")
+                    withTimeoutOrNull(15_000) { picture.await() }
+                        ?: throw state.error?.let { CameraFailed(it) } ?: IOException("the camera gave no picture within 15 s")
                 } finally {
                     session.close()
                 }
@@ -122,8 +169,16 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 device.close()
             }
         } catch (e: CameraAccessException) {
+            state.error?.let { throw CameraFailed(it, e) }
+            // the camera service is restarting: worth a second try once it is back
+            if (e.reason == CameraAccessException.CAMERA_DISCONNECTED) throw CameraFailed(accessText(e), e)
             throw IOException(accessText(e), e)
+        } catch (e: IllegalStateException) {
+            // e.g. "CameraDevice was already closed": the camera failed after opening, say why
+            throw CameraFailed(state.error ?: "the camera stopped while taking the picture (${e.message})", e)
         } finally {
+            // the camera's own callbacks (on this thread) say when it is really closed
+            if (state.started) withContext(NonCancellable) { withTimeoutOrNull(3000) { state.closed.await() } }
             jpegReader.close()
             previewReader.close()
             thread.quitSafely()
@@ -131,21 +186,33 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun open(id: String, handler: Handler): CameraDevice = suspendCancellableCoroutine { cont ->
+    private suspend fun open(id: String, handler: Handler, state: DeviceState): CameraDevice = suspendCancellableCoroutine { cont ->
         mgr.openCamera(id, object : CameraDevice.StateCallback() {
+            override fun onClosed(d: CameraDevice) {
+                state.closed.complete(Unit)
+            }
+
             override fun onOpened(d: CameraDevice) {
+                state.started = true
                 // closed again if the caller was cancelled before it got the camera
                 if (cont.isActive) cont.resume(d) { d.close() } else d.close()
             }
 
             override fun onDisconnected(d: CameraDevice) {
+                state.started = true
+                val why = "the camera is in use by another app, or was disconnected"
+                state.error = why
                 d.close()
-                if (cont.isActive) cont.resumeWithException(IOException("the camera is in use by another app, or was disconnected"))
+                if (cont.isActive) cont.resumeWithException(CameraFailed(why)) // retried once (take)
             }
 
             override fun onError(d: CameraDevice, error: Int) {
+                state.started = true
+                val why = openErrorText(error)
+                state.error = why
+                Log.w("benchlink.$deviceId", "camera $id reported error $error: $why")
                 d.close()
-                if (cont.isActive) cont.resumeWithException(IOException(openErrorText(error)))
+                if (cont.isActive) cont.resumeWithException(CameraFailed(why)) // retried once (take)
             }
         }, handler)
     }
@@ -169,7 +236,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         private val lock = Mutex()
 
         fun list(ctx: Context): List<CameraInfo> {
-            val mgr = ctx.getSystemService(CameraManager::class.java) ?: return emptyList()
+            val mgr = ctx.service<CameraManager>(Context.CAMERA_SERVICE) ?: return emptyList()
             val ids = try {
                 mgr.cameraIdList.toList()
             } catch (e: Exception) {
@@ -215,6 +282,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         private fun accessText(e: CameraAccessException) = when (e.reason) {
             CameraAccessException.CAMERA_DISABLED -> "the camera is disabled on this phone (a device policy, or Android 11+ while the app was not opened since the start: open the benchlink app once)"
             CameraAccessException.CAMERA_IN_USE, CameraAccessException.MAX_CAMERAS_IN_USE -> "the camera is in use by another app"
+            CameraAccessException.CAMERA_DISCONNECTED -> "the camera service is not available (it may be restarting): ${e.message}"
             else -> "the camera is not available: ${e.message}"
         }
     }
