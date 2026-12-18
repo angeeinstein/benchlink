@@ -52,9 +52,9 @@ shows after each change while debugging.
 
 | Action | Access | Arguments | Result |
 |---|---|---|---|
-| `capture` | **explicit**, with `access_min: "normal"`; not mutating | `width`?, `height`? (largest size, the aspect ratio is kept), `quality`? (JPEG, 1–100), `delay_s`? (wait before taking it, 0–30), `camera`? (devices with several cameras) | one `image` item (`image/jpeg`, or `image/png`), and a `json` item `{"width", "height", "taken_at", "camera"}` |
+| `capture` | **explicit**, with `access_min: "normal"`; not mutating | `width`?, `height`? (largest size, the aspect ratio is kept), `quality`? (JPEG, 1–100), `delay_s`? (wait before taking it, 0–30), `camera`? (devices with several cameras), `light`? (only where a camera has a light: on for this picture) | one `image` item (`image/jpeg`, or `image/png`), and a `json` item `{"width", "height", "taken_at", "camera"}` |
 | `get_info` | normal, not mutating | none | `{"cameras": [{"id", "name"}], "default_size": [w, h], "light": bool, "zoom": bool}` |
-| `set_light` (optional) | normal, mutating | `on` | `{"light": bool}` |
+| `set_light` (optional, only where a camera has a light) | normal, mutating | `on`, `camera`? | `{"light": bool, "camera"}`; stays so until switched again; `emergency_stop` switches it off |
 
 - **Picture mode**: `capture` is `explicit` by default, so Claude takes a picture only when you ask
   for one in the conversation (`confirm: true`). Because the device allows `normal`

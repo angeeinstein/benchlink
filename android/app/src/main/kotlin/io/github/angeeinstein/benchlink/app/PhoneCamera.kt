@@ -51,7 +51,31 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     /** Named by where they face: back, front, back2, ..., external; details for get_info and the app. */
     override fun cameras(): List<CameraInfo> = list(ctx)
 
-    override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray = lock.withLock {
+    override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray =
+        take(camera, maxW, maxH, quality, warmupS, rotation, false)
+
+    override fun isLightOn(camera: CameraInfo): Boolean = torch[camera.id] == true
+
+    /** Android 6+: a camera with a flash LED can light the picture ([light]) and be switched on as a torch. */
+    override fun hasLight(camera: CameraInfo): Boolean = Build.VERSION.SDK_INT >= 23 && try {
+        mgr.getCameraCharacteristics(camera.id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+    } catch (e: Exception) {
+        false
+    }
+
+    override suspend fun setLight(camera: CameraInfo, on: Boolean) {
+        if (Build.VERSION.SDK_INT < 23) throw IOException("switching the light needs Android 6 or later")
+        lock.withLock {
+            try {
+                mgr.setTorchMode(camera.id, on)
+            } catch (e: CameraAccessException) {
+                throw IOException(accessText(e), e)
+            }
+            torch[camera.id] = on
+        }
+    }
+
+    override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean): ByteArray = lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) {
             throw IOException(
                 "no permission to use the camera: open the benchlink app on the phone and allow it (Camera section), " +
@@ -60,18 +84,37 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         }
         // a camera that reports an error while the picture is set up, or whose camera service restarted
         // (Android restarts it when a camera driver crashes), gets a second try once the service is back
+        // a light switched on with set_light stays on for the picture; Android switches the torch off while
+        // the camera is open, so it is switched on again afterwards
+        val lit = light || torch[camera.id] == true
         try {
-            takeOnce(camera, maxW, maxH, quality, warmupS, rotation)
-        } catch (e: CameraFailed) {
-            Log.w("benchlink.$deviceId", "camera ${camera.name}: ${e.message}; trying once more")
-            delay(1000)
-            waitForCameraService(10_000)
             try {
-                takeOnce(camera, maxW, maxH, quality, warmupS, rotation)
-            } catch (e2: CameraFailed) {
-                throw IOException(e2.message, e2)
+                takeOnce(camera, maxW, maxH, quality, warmupS, rotation, lit)
+            } catch (e: CameraFailed) {
+                Log.w("benchlink.$deviceId", "camera ${camera.name}: ${e.message}; trying once more")
+                delay(1000)
+                waitForCameraService(10_000)
+                try {
+                    takeOnce(camera, maxW, maxH, quality, warmupS, rotation, lit)
+                } catch (e2: CameraFailed) {
+                    throw IOException(e2.message, e2)
+                }
+            }
+        } finally {
+            if (torch[camera.id] == true && Build.VERSION.SDK_INT >= 23) {
+                try {
+                    mgr.setTorchMode(camera.id, true)
+                } catch (e: Exception) {
+                    Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e")
+                }
             }
         }
+    }
+
+    /** The flash LED steadily on for this request (exposure set automatically, without the flash's own flash). */
+    private fun torchOn(b: CaptureRequest.Builder) {
+        b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+        b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
     }
 
     /** Waits (at most [ms]) until Android's camera service answers again after a restart. */
@@ -100,7 +143,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     }
 
     @SuppressLint("MissingPermission") // checked in take()
-    private suspend fun takeOnce(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray {
+    private suspend fun takeOnce(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean): ByteArray {
         val ch = mgr.getCameraCharacteristics(camera.id)
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no picture sizes")
         val size = pickSize(map.getOutputSizes(ImageFormat.JPEG).toList(), maxW, maxH) ?: throw IOException("camera ${camera.id} cannot take JPEG pictures")
@@ -132,6 +175,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     val warm = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(previewReader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        if (light) torchOn(this)
                     }.build()
                     session.setRepeatingRequest(warm, null, handler)
                     delay((maxOf(0.3, warmupS) * 1000).toLong())
@@ -153,6 +197,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         addTarget(jpegReader.surface)
                         set(CaptureRequest.JPEG_QUALITY, quality.coerceIn(1, 100).toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, (sensor + rotation) % 360)
+                        if (light) torchOn(this)
                     }.build()
                     session.stopRepeating()
                     session.capture(still, object : CameraCaptureSession.CaptureCallback() {
@@ -235,6 +280,9 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         /** One picture at a time on the whole phone (the agent and the app's test picture). */
         private val lock = Mutex()
 
+        /** Lights switched on with set_light, by Android camera id (kept on across pictures). */
+        private val torch = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
         fun list(ctx: Context): List<CameraInfo> {
             val mgr = ctx.service<CameraManager>(Context.CAMERA_SERVICE) ?: return emptyList()
             val ids = try {
@@ -264,6 +312,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     put("facing", facing)
                     biggest?.let { put("max_size", JsonArray(listOf(JsonPrimitive(it.width), JsonPrimitive(it.height)))) }
                     if (focal.isNotEmpty()) put("focal_length_mm", JsonArray(focal.map { JsonPrimitive(it) }))
+                    put("light", ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true)
                 })
             }
         }

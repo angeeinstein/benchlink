@@ -1,5 +1,7 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -42,7 +44,102 @@ class CameraDriverTest {
         }
     }
 
+    /** A phone whose back camera has a light (flash LED). */
+    private class LitPhone : CameraSource {
+        override val backend = "android"
+        val calls = mutableListOf<String>()
+        override fun cameras() = listOf(CameraInfo("0", "back"), CameraInfo("1", "front"))
+        override fun hasLight(camera: CameraInfo) = camera.id == "0"
+        val on = mutableMapOf<String, Boolean>() // the phone's torch state: outlives a driver, as PhoneCamera's
+        override suspend fun setLight(camera: CameraInfo, on: Boolean) { calls += "light ${camera.id} $on"; this.on[camera.id] = on }
+        override fun isLightOn(camera: CameraInfo) = on[camera.id] == true
+        override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray {
+            calls += "take ${camera.id}"
+            return jpeg(64, 48)
+        }
+        override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean): ByteArray {
+            calls += "take ${camera.id} light=$light"
+            return jpeg(64, 48)
+        }
+    }
+
     @AfterTest fun tearDown() { Drivers.cameraSource = null }
+
+    @Test fun aCameraWithALightOffersItAndSwitchesItOffOnEmergencyStop() = runBlocking<Unit> {
+        val phone = LitPhone()
+        val d = CameraDriver("cam", cfg(buildJsonObject { put("warmup_s", 0) }), phone)
+        val actions = d.manifest()["actions"]!!.jsonArray.map { it.jsonObject }
+        val light = actions.single { it["name"]!!.jsonPrimitive.content == "set_light" }
+        assertEquals(listOf("back"), light["input_schema"]!!.jsonObject["properties"]!!.jsonObject["camera"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertTrue(light["mutating"]!!.jsonPrimitive.content == "true")
+        val cap = actions.single { it["name"]!!.jsonPrimitive.content == "capture" }
+        assertTrue("light" in cap["input_schema"]!!.jsonObject["properties"]!!.jsonObject)
+        val info = d.handle("get_info", args("{}"))[0]["data"]!!.jsonObject
+        assertEquals("true", info["light"]!!.jsonPrimitive.content)
+
+        d.handle("capture", args("""{"light": true}"""))
+        assertFailsWith<ActionException> { d.handle("capture", args("""{"camera": "front", "light": true}""")) }
+        d.handle("capture", args("""{"camera": "front"}"""))
+        d.handle("set_light", args("""{"on": true}"""))
+        assertEquals("light switched off", d.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
+        assertEquals("the light is off", d.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
+        assertEquals(listOf("take 0 light=true", "take 1", "light 0 true", "light 0 false"), phone.calls)
+    }
+
+    @Test fun aLightLeftOnByAnEarlierDriverIsSwitchedOff() = runBlocking<Unit> {
+        // the agent restarts in the same app: a new driver, the torch still on
+        val phone = LitPhone()
+        CameraDriver("cam", cfg(), phone).handle("set_light", args("""{"on": true}"""))
+        val d2 = CameraDriver("cam", cfg(), phone)
+        assertEquals("light switched off", d2.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
+        assertEquals(false, phone.on["0"])
+        // and a driver that stops switches its light off
+        d2.handle("set_light", args("""{"on": true}"""))
+        d2.close()
+        assertEquals(false, phone.on["0"])
+    }
+
+    @Test fun emergencyStopEndsAPictureWithLightAtOnce() = runBlocking<Unit> {
+        // a slow picture (20 s) with the torch on: the stop must not wait for it
+        val phone = object : CameraSource {
+            override val backend = "android"
+            var torch = false
+            override fun cameras() = listOf(CameraInfo("0", "back"))
+            override fun hasLight(camera: CameraInfo) = true
+            override fun isLightOn(camera: CameraInfo) = torch
+            override suspend fun setLight(camera: CameraInfo, on: Boolean) { torch = on }
+            override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray {
+                try { delay(20_000) } finally { if (torch) torch = true } // as PhoneCamera: the torch back on afterwards
+                return jpeg(64, 48)
+            }
+        }
+        val d = CameraDriver("cam", cfg(), phone)
+        d.handle("set_light", args("""{"on": true}"""))
+        val shot = async { runCatching { d.handle("capture", args("{}")) } }
+        delay(200)
+        val t0 = System.nanoTime()
+        assertEquals("light switched off", d.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
+        assertTrue((System.nanoTime() - t0) / 1e9 < 3, "the stop waited for the picture")
+        assertEquals(false, phone.torch)
+        val e = shot.await().exceptionOrNull()
+        assertTrue(e is ActionException && "emergency stop" in e.message!!, e.toString())
+    }
+
+    @Test fun emergencyStopEndsAPictureWithLightStillInItsDelay() = runBlocking<Unit> {
+        val phone = LitPhone()
+        val d = CameraDriver("cam", cfg(buildJsonObject { put("warmup_s", 0) }), phone)
+        val shot = async { runCatching { d.handle("capture", args("""{"light": true, "delay_s": 2}""")) } }
+        delay(200)
+        assertEquals("the picture with light was stopped; the light is off", d.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
+        val e = shot.await().exceptionOrNull()
+        assertTrue(e is ActionException && "emergency stop" in e.message!!, e.toString())
+        assertTrue(phone.calls.none { it.startsWith("take") }, "no picture with light after the stop: ${phone.calls}")
+    }
+
+    @Test fun aCameraWithoutALightHasNoLightAction() {
+        val names = CameraDriver("cam", cfg(), FakePhone()).manifest()["actions"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertTrue("set_light" !in names, names.toString())
+    }
 
     private fun cfg(options: JsonObject = JsonObject(emptyMap())) =
         DeviceConfig("cam", "k", "camera", buildJsonObject { put("options", options) })

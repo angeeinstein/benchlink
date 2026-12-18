@@ -212,7 +212,7 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
     /** Called once before the first connection. */
     open suspend fun start() {}
 
-    /** Release resources. Must not send commands to the instrument. */
+    /** Release resources. Must not send commands to the instrument (a camera switches off its own light). */
     open suspend fun close() {}
 
     companion object {
