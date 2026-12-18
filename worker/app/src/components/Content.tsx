@@ -1,5 +1,5 @@
 // What an action returned: text, images, JSON; waveforms and other series are also plotted.
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import type { CallResult, ContentItem } from "../api";
 import { human, valueText } from "../labels";
 import { seriesTable, tableCsv } from "../../../src/csv";
@@ -100,6 +100,13 @@ function download(text: string, name: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+/** Download CSV for a result with a series (built once per result, not on every render). */
+function CsvButton({ data }: { data: unknown }) {
+  const table = useMemo(() => seriesTable(data), [data]);
+  if (!table) return null;
+  return <button type="button" class="small" data-csv onClick={() => download(tableCsv(table), "benchlink-data.csv", "text/csv")}>Download CSV <span class="mut">({table.rows.length} rows)</span></button>;
+}
+
 export function ContentItems({ items }: { items: ContentItem[] }) {
   return (
     <>
@@ -108,13 +115,12 @@ export function ContentItems({ items }: { items: ContentItem[] }) {
         if (c.type === "image") return <Zoomable src={`data:${c.mime_type};base64,${c.data}`} alt="image from the device" />;
         if (c.type === "audio") return <audio class="rec" controls preload="metadata" src={`data:${c.mime_type};base64,${c.data}`} data-audio />;
         const series = findSeries(c.data);
-        const table = seriesTable(c.data);
         const txt = JSON.stringify(c.data, null, 2);
         const rows = tableRows(c.data);
         return (
           <>
             {series && <SeriesPlot s={series} />}
-            {table && <button type="button" class="small" data-csv onClick={() => download(tableCsv(table), "benchlink-data.csv", "text/csv")}>Download CSV <span class="mut">({table.rows.length} rows)</span></button>}
+            <CsvButton data={c.data} />
             {rows ? (
               <>
                 <table class="kv"><tbody>{rows.map(([k, v]) => <tr><th>{k}</th><td>{v}</td></tr>)}</tbody></table>

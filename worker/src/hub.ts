@@ -2,7 +2,7 @@
 // stores its manifest and last_seen, queues requests (one at a time) and matches responses.
 
 import { activeAlert, parseClears } from "./alerts";
-import { telemetryCsv } from "./csv";
+import { telemetryCsvRows } from "./csv";
 import { DurableObject } from "cloudflare:workers";
 import * as db from "./db";
 import type { Env } from "./env";
@@ -935,37 +935,51 @@ export class DeviceHub extends DurableObject<Env> {
     };
   }
 
-  /** Every sample in [fromMs, toMs] as CSV (at most maxRows, the newest kept), for the dashboard's export. */
-  async telemetryCsv(opts: { fromMs: number; toMs: number; maxRows?: number }): Promise<{ csv: string; rows: number; truncated: boolean }> {
+  /**
+   * For the CSV export (read in pages, so neither the Durable Object nor one RPC answer holds the whole
+   * file): the channels of the samples in [fromMs, toMs] (declared ones first) and how many there are.
+   */
+  async telemetryCsvInfo(opts: { fromMs: number; toMs: number }): Promise<{ channels: string[]; samples: number }> {
     this.ensureTelemetry();
-    const max = opts.maxRows ?? 200_000;
-    let samples: TelemetrySample[] = [];
-    let truncated = false;
-    const cursor = this.ctx.storage.sql.exec<{ samples: string }>(
-      "SELECT samples FROM telemetry WHERE k >= ? AND t_first <= ? ORDER BY k",
-      opts.fromMs,
-      opts.toMs,
-    );
-    const keep = (s: TelemetrySample) => {
+    const seen = new Set<string>();
+    let n = 0;
+    const take = (s: TelemetrySample) => {
       if (s.t < opts.fromMs || s.t > opts.toMs) return;
-      samples.push(s);
-      if (samples.length > max * 1.5) {
-        samples = samples.slice(-max);
-        truncated = true;
-      }
+      n++;
+      for (const k in s.v) seen.add(k);
     };
-    for (const row of cursor) for (const s of JSON.parse(row.samples) as TelemetrySample[]) keep(s);
-    for (const s of this.telemetryBuf) keep(s);
-    samples.sort((a, b) => a.t - b.t);
-    if (samples.length > max) {
-      samples = samples.slice(-max);
-      truncated = true;
-    }
-    const manifest = await this.ctx.storage.get<Manifest>("manifest");
-    const declared = (manifest?.telemetry ?? []).map((c) => c.name);
-    const seen = new Set(samples.flatMap((s) => Object.keys(s.v)));
-    const channels = [...declared.filter((n) => seen.has(n)), ...[...seen].filter((n) => !declared.includes(n))];
-    return { csv: telemetryCsv(samples, channels), rows: samples.length, truncated };
+    const cursor = this.ctx.storage.sql.exec<{ samples: string }>("SELECT samples FROM telemetry WHERE k >= ? AND t_first <= ? ORDER BY k", opts.fromMs, opts.toMs);
+    for (const row of cursor) for (const s of JSON.parse(row.samples) as TelemetrySample[]) take(s);
+    for (const s of this.telemetryBuf) take(s);
+    const declared = ((await this.ctx.storage.get<Manifest>("manifest"))?.telemetry ?? []).map((c) => c.name);
+    return { channels: [...declared.filter((c) => seen.has(c)), ...[...seen].filter((c) => !declared.includes(c))], samples: n };
+  }
+
+  /**
+   * One page of the CSV export: the rows after stored row [afterK] (0: from the start), oldest first,
+   * the first [skip] samples left out (the oldest, when the export is longer than its limit). The last
+   * page (nextK null) also has the samples not written yet.
+   */
+  async telemetryCsvPage(opts: { fromMs: number; toMs: number; channels: string[]; afterK: number; skip: number; rows?: number }): Promise<{ csv: string; nextK: number | null; skip: number }> {
+    this.ensureTelemetry();
+    const limit = Math.max(1, Math.min(opts.rows ?? 50, 500)); // stored rows hold up to 600 samples each
+    const rows = this.ctx.storage.sql
+      .exec<{ k: number; samples: string }>(
+        "SELECT k, samples FROM telemetry WHERE k >= ? AND k > ? AND t_first <= ? ORDER BY k LIMIT ?",
+        opts.fromMs, opts.afterK, opts.toMs, limit,
+      )
+      .toArray();
+    let skip = opts.skip;
+    const keep: TelemetrySample[] = [];
+    const take = (s: TelemetrySample) => {
+      if (s.t < opts.fromMs || s.t > opts.toMs) return;
+      if (skip > 0) skip--;
+      else keep.push(s);
+    };
+    for (const row of rows) for (const s of JSON.parse(row.samples) as TelemetrySample[]) take(s);
+    const last = rows.length < limit;
+    if (last) for (const s of [...this.telemetryBuf].sort((a, b) => a.t - b.t)) take(s);
+    return { csv: telemetryCsvRows(keep, opts.channels), nextK: last ? null : rows[rows.length - 1].k, skip };
   }
 
   // -- internals ----------------------------------------------------------------------------

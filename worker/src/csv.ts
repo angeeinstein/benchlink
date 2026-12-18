@@ -14,12 +14,22 @@ export function csvRow(fields: unknown[]): string {
   return fields.map(csvField).join(",") + "\r\n";
 }
 
-/** Telemetry samples (t: Unix ms) as rows: time (ISO), unix_ms, one column per channel, in the given order. */
+/** The header of a telemetry CSV: time (ISO), unix_ms, one column per channel. */
+export function telemetryCsvHeader(channels: string[]): string {
+  return csvRow(["time", "unix_ms", ...channels]);
+}
+
+/** Telemetry samples (t: Unix ms) as rows, one column per channel in the given order (no header). */
+export function telemetryCsvRows(samples: { t: number; v: Record<string, number | null> }[], channels: string[]): string {
+  let out = "";
+  for (const s of samples) out += csvRow([new Date(s.t).toISOString(), s.t, ...channels.map((n) => s.v[n] ?? null)]);
+  return out;
+}
+
+/** Header and rows in one string (small exports and tests). */
 export function telemetryCsv(samples: { t: number; v: Record<string, number | null> }[], channels?: string[]): string {
   const names = channels?.length ? channels : [...new Set(samples.flatMap((s) => Object.keys(s.v)))];
-  let out = csvRow(["time", "unix_ms", ...names]);
-  for (const s of samples) out += csvRow([new Date(s.t).toISOString(), s.t, ...names.map((n) => s.v[n] ?? null)]);
-  return out;
+  return telemetryCsvHeader(names) + telemetryCsvRows(samples, names);
 }
 
 const isNumArray = (a: unknown): a is (number | null)[] => Array.isArray(a) && a.every((x) => x === null || typeof x === "number");

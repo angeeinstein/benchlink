@@ -401,6 +401,16 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
               and "attachment" in (hdrs.get("Content-Disposition") or ""), f"{st} {lines[:2]}")
         st, _, _ = Browser().request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv")
         check("psu: the CSV needs a login", st == 401, str(st))
+        # read in pages of one stored row; longer than max_samples: the newest kept, the last line says so
+        st, hdrs, body = admin.request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv?minutes=5&page_rows=1&max_samples=2")
+        small = body.decode().splitlines() if st == 200 else []
+        check("psu: a CSV over its limit keeps the newest samples and says what it left out",
+              len(small) == 4 and small[0] == lines[0] and small[-1].startswith("# truncated: the oldest ") and hdrs.get("X-Benchlink-Truncated"),
+              str(small)[:300])
+        st, _, body = admin.request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv?minutes=5&page_rows=1")
+        paged = body.decode().splitlines() if st == 200 else []
+        check("psu: the CSV read in pages of one stored row has every sample, in time order",
+              len(paged) >= len(lines) and all(paged[i].split(",")[1] <= paged[i + 1].split(",")[1] for i in range(1, len(paged) - 1)), f"{len(paged)} vs {len(lines)}")
 
         # live values (PROTOCOL.md 3.12): while a page watches, the agent samples every 0.25 s and the
         # hub pushes each sample; without a session or with another Origin the socket is refused

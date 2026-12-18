@@ -63,7 +63,12 @@ function useTablet(initial: boolean): [boolean, (on: boolean) => void, string] {
       if (gone || document.visibilityState !== "visible") return;
       const wl = (navigator as unknown as { wakeLock?: { request(t: "screen"): Promise<{ release(): Promise<void> }> } }).wakeLock;
       if (!wl) { setNote("this browser cannot keep the screen on: set the display's sleep time in its settings"); return; }
-      try { lock = await wl.request("screen"); setNote(""); } catch { setNote("the screen may turn off (the browser did not allow keeping it on)"); }
+      try {
+        const l = await wl.request("screen");
+        // left tablet mode while the request was pending: let go at once
+        if (gone) { void l.release().catch(() => {}); return; }
+        lock = l; setNote("");
+      } catch { setNote("the screen may turn off (the browser did not allow keeping it on)"); }
     };
     void take();
     const vis = () => { void take(); };
@@ -73,6 +78,8 @@ function useTablet(initial: boolean): [boolean, (on: boolean) => void, string] {
       document.removeEventListener("visibilitychange", vis);
       document.documentElement.classList.remove("tablet");
       void lock?.release().catch(() => {});
+      // left the bench some other way than Exit (a link, the bench deleted): out of full screen too
+      try { if (document.fullscreenElement) void document.exitFullscreen().catch(() => {}); } catch { /* not offered */ }
     };
   }, [on]);
   const set = (v: boolean) => {
