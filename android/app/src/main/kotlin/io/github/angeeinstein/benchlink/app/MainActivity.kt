@@ -48,7 +48,6 @@ class MainActivity : Activity() {
     private lateinit var config: TextView
     private lateinit var status: TextView
     private lateinit var log: TextView
-    private lateinit var logScroll: ScrollView
     private val ui = Handler(Looper.getMainLooper())
 
     private lateinit var cameraBox: LinearLayout
@@ -72,7 +71,6 @@ class MainActivity : Activity() {
         config = label(14f)
         status = label(16f, bold = true)
         log = label(12f).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
-        logScroll = ScrollView(this).apply { addView(log) }
         cameraBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val buttons = LinearLayout(this).apply {
             gravity = Gravity.START
@@ -92,23 +90,31 @@ class MainActivity : Activity() {
                 }
             })
         }
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            addView(label(20f, bold = true).apply { text = "benchlink ${BuildConfig.VERSION_NAME}" })
-            addView(config)
-            addView(status)
-            addView(buttons)
-            addView(cameraBox)
-            addView(logScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        }, android.view.ViewGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // the whole screen scrolls: on a small phone the camera section would otherwise be cut off
+        // below the log; the log comes last, newest first, so the controls stay at the top
+        val page = ScrollView(this).apply {
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(pad, pad, pad, pad)
+                addView(label(20f, bold = true).apply { text = "benchlink ${BuildConfig.VERSION_NAME}" })
+                addView(config)
+                addView(status)
+                addView(buttons)
+                addView(cameraBox)
+                addView(label(14f, bold = true).apply { text = "Log (newest first)" })
+                addView(log)
+            }, android.view.ViewGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        setContentView(page, android.view.ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
     override fun onResume() {
         super.onResume()
         AgentState.screenVisible = true
         buildCameraSection()
-        if (Settings.enabled(this) && Settings.hasConfig(this) && !AgentState.running) AgentService.send(this) // started while visible
+        if (Settings.enabled(this) && Settings.hasConfig(this) && !AgentState.running) {
+            if (AgentService.send(this)) AgentState.startPending = true // started while visible
+        }
         else ensureCameraAccess()
         ui.post(tick)
     }
@@ -120,15 +126,18 @@ class MainActivity : Activity() {
     private fun ensureCameraAccess() {
         if (Build.VERSION.SDK_INT < 30 || cameraFor.orEmpty().isEmpty() || !Settings.enabled(this) || !Settings.hasConfig(this)) return
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED || AgentState.cameraReady) return
+        // called twice in a row (allowing the camera or importing a configuration, then onResume): a second
+        // stopService before the first start is handled would crash the app
+        if (AgentState.startPending) return
         if (!AgentState.running) {
-            AgentService.send(this)
+            if (AgentService.send(this)) AgentState.startPending = true
             return
         }
         Log.i("benchlink", "starting the service again from the app, so it may use the camera in the background")
         // stopService finishes the old service before the new start is handled: a fresh service, started
         // now while the app is visible, at once (no gap in which leaving the app or Stop could interfere)
         stopService(Intent(this, AgentService::class.java))
-        AgentService.send(this, AgentService.ACTION_SCREEN)
+        if (AgentService.send(this, AgentService.ACTION_SCREEN)) AgentState.startPending = true
     }
 
     override fun onDestroy() {
@@ -332,9 +341,7 @@ class MainActivity : Activity() {
             "Configuration error: ${e.message}"
         }
         status.text = AgentState.summary() + if (!Settings.enabled(this)) "\n(switched off: Start to run it again)" else ""
-        val atBottom = !logScroll.canScrollVertically(1)
-        log.text = AgentState.log(200).joinToString("\n")
-        if (atBottom) logScroll.post { logScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+        log.text = AgentState.log(200).asReversed().joinToString("\n")
     }
 
     companion object {

@@ -68,7 +68,15 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         val jpegReader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
         // preview frames only let exposure and white balance settle; they are dropped at once
         val previewReader = ImageReader.newInstance(preview.width, preview.height, ImageFormat.YUV_420_888, 2)
-        previewReader.setOnImageAvailableListener({ r -> r.acquireLatestImage()?.close() }, handler)
+        // the listeners run on the camera thread, outside any try: a throw there (a frame arriving while
+        // the readers are being closed) would end the whole app
+        previewReader.setOnImageAvailableListener({ r ->
+            try {
+                r.acquireLatestImage()?.close()
+            } catch (e: Exception) {
+                // closed meanwhile: the frame is not needed
+            }
+        }, handler)
         Log.i("benchlink.$deviceId", "taking a picture: camera ${camera.name} (${camera.id}), ${size.width}x${size.height}")
         try {
             val device = open(camera.id, handler)
@@ -83,12 +91,16 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     delay((maxOf(0.3, warmupS) * 1000).toLong())
                     val picture = CompletableDeferred<ByteArray>()
                     jpegReader.setOnImageAvailableListener({ r ->
-                        val img = r.acquireNextImage() ?: return@setOnImageAvailableListener
                         try {
-                            val buf = img.planes[0].buffer
-                            picture.complete(ByteArray(buf.remaining()).also { buf.get(it) })
-                        } finally {
-                            img.close()
+                            val img = r.acquireNextImage() ?: return@setOnImageAvailableListener
+                            try {
+                                val buf = img.planes[0].buffer
+                                picture.complete(ByteArray(buf.remaining()).also { buf.get(it) })
+                            } finally {
+                                img.close()
+                            }
+                        } catch (e: Exception) {
+                            picture.completeExceptionally(IOException("the camera's picture could not be read: $e", e))
                         }
                     }, handler)
                     val still = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {

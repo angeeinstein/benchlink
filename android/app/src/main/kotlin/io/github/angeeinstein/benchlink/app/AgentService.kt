@@ -61,6 +61,7 @@ class AgentService : Service() {
             .apply { setReferenceCounted(false); acquire() }
         scope.launch {
             while (isActive) {
+                CrashReport.report(AgentState.links) // an earlier crash, once a device is connected
                 val text = AgentState.summary()
                 if (text != lastText) {
                     lastText = text
@@ -72,6 +73,7 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        AgentState.startPending = false // startForeground ran in onCreate (or the service already was in the foreground)
         when (intent?.action) {
             ACTION_STOP -> {
                 stopAgent()

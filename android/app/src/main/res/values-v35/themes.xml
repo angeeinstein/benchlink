@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 15+ draws apps that target API 35 edge to edge, under the status and title bar: the
+         first lines of the screen were hidden there. Keep the classic layout below the bars. -->
+    <style name="Benchlink" parent="@android:style/Theme.Material.Light.DarkActionBar">
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>
