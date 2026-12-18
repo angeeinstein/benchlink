@@ -17,6 +17,7 @@ import io.github.angeeinstein.benchlink.core.Protocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -61,6 +62,9 @@ object AppUpdate {
         access = "dashboard",
         ui = buildJsonObject { put("group", "App") },
     )
+
+    /** Held from the download until Android's installer has taken the APK. */
+    private val busy = Mutex()
 
     /** The outcome of the last installer session (the status receiver; kept across the update). */
     @Volatile private var waiting: CompletableDeferred<Pair<Int, String?>>? = null
@@ -119,8 +123,13 @@ object AppUpdate {
         if (!install) return@withContext Protocol.jsonContent(info)
         // Android refuses a lower version code; the same one is a reinstall: only ever offer newer ones
         if (!newer) throw ActionException("no newer version: installed ${BuildConfig.VERSION_NAME} (${installed}), newest ${rel.name} (${rel.code})")
-        val apk = download(ctx, cfg, dev, rel)
-        val status = installApk(ctx, apk)
+        // one update at a time for the whole app: its devices share the download and the installer
+        if (!busy.tryLock()) throw ActionException("an update of the app is already in progress (from another of its devices or page)")
+        val status = try {
+            installApk(ctx, download(ctx, cfg, dev, rel))
+        } finally {
+            busy.unlock()
+        }
         Protocol.jsonContent(JsonObject(info + buildJsonObject {
             put("status", status)
             put("note", "Android's installer is open on the instrument's screen: tap Install there or in the remote screen. " +
