@@ -38,7 +38,8 @@ import java.util.concurrent.TimeUnit
  * through benchlink. The owner switches it on in the configuration (`remote_screen = true`).
  */
 class ScreenRelay(
-    baseUrl: String,
+    /** Candidates for the web control's address, tried in order; the one that serves is kept. */
+    baseUrls: List<String>,
     private val scope: CoroutineScope,
     private val sendText: suspend (JsonObject) -> Unit,
     private val sendBytes: suspend (ByteArray) -> Unit,
@@ -46,7 +47,14 @@ class ScreenRelay(
     private val tag: String = "benchlink.screen",
     private val http: OkHttpClient = localClient,
 ) {
-    private val base = baseUrl.trimEnd('/')
+    constructor(
+        baseUrl: String, scope: CoroutineScope, sendText: suspend (JsonObject) -> Unit, sendBytes: suspend (ByteArray) -> Unit,
+        maxFrameBytes: Int, tag: String = "benchlink.screen", http: OkHttpClient = localClient,
+    ) : this(listOf(baseUrl), scope, sendText, sendBytes, maxFrameBytes, tag, http)
+
+    private val bases = baseUrls.map { it.trimEnd('/') }.also { require(it.isNotEmpty()) { "no address for the web control" } }
+    /** The address that worked last (first: the preferred one). */
+    @Volatile var base = bases[0]; private set
     val maxPayload = maxOf(4096, maxFrameBytes - 1024)
     @Volatile var sid: Int? = null; private set
     private var job: Job? = null
@@ -122,12 +130,12 @@ class ScreenRelay(
             Log.d(tag, "remote screen: tap $msg")
             for (attempt in 1..2) {
                 try {
-                    val c = control ?: connect("$base/ws/control").also { control = it }
+                    val c = control ?: open("/ws/control").also { control = it }
                     if (!c.ws.send(msg)) throw IOException("control connection closed")
                     break
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) { // refused upgrade, network error, ...: this loop must go on
+                } catch (e: Throwable) { // refused upgrade, network error, ...: this loop must go on
                     control?.close()
                     control = null
                     if (attempt == 2) Log.w(tag, "remote screen: tap not delivered: ${ScpiClient.reason(e)}")
@@ -147,7 +155,7 @@ class ScreenRelay(
                 reason = "the instrument closed its screen stream"
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) { // also a refused upgrade (HTTP error): retry, then tell the hub
+            } catch (e: Throwable) { // also a refused upgrade (HTTP error): retry, then tell the hub
                 reason = "no connection to the instrument's screen: ${ScpiClient.reason(e)}"
                 Log.w(tag, "remote screen: $reason")
             }
@@ -167,7 +175,7 @@ class ScreenRelay(
 
     private suspend fun stream(sid: Int) {
         val header = byteArrayOf(Protocol.SCREEN_DATA.toByte(), (sid shr 8).toByte(), (sid and 0xFF).toByte())
-        val disp = connect("$base/ws/display")
+        val disp = open("/ws/display")
         try {
             disp.ws.send("""{"type":"SET_ENCODER","size":null,"rate":null}""")
             val buf = java.io.ByteArrayOutputStream()
@@ -237,6 +245,27 @@ class ScreenRelay(
         } catch (_: ClosedReceiveChannelException) {
             throw IOException("the instrument closed the connection")
         }
+    }
+
+    /** A WebSocket to [path] on the web control: the address that worked last first, then the others. */
+    private suspend fun open(path: String): Conn {
+        val errors = mutableListOf<Pair<String, String>>()
+        for (b in listOf(base) + bases.filter { it != base }) {
+            val c = try {
+                connect(b + path)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) { // refused, no WebSocket there, unreachable: try the next one
+                errors += b to ScpiClient.reason(e)
+                continue
+            }
+            if (b != base) {
+                Log.i(tag, "remote screen: the web control answers at $b")
+                base = b
+            }
+            return c
+        }
+        throw IOException(if (errors.size == 1) errors[0].second else errors.joinToString("; ") { (b, r) -> "$b: $r" })
     }
 
     private suspend fun connect(url: String): Conn {

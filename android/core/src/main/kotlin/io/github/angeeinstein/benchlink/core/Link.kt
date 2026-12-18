@@ -29,7 +29,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-const val AGENT_VERSION = "benchlink-android/0.1.0"
+/** The core's own version string (the CLI on a PC); the app passes its release version instead. */
+const val AGENT_VERSION = "benchlink-core/0.1.0"
 
 /**
  * One WebSocket connection to the hub for one device (protocol v1): a port of
@@ -88,7 +89,7 @@ class DeviceLink(
                 session(manifest)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.w(tag, "connection failed: ${ScpiClient.reason(e)}")
                 Triple(null, false, "connection failed: ${ScpiClient.reason(e)}")
             }
@@ -285,8 +286,8 @@ class DeviceLink(
         }
         if (driver.telemetryChannels.isNotEmpty() && "telemetry" in features) extra += launch { telemetryLoop(s) }
         // the remote screen, if the owner switched it on and the hub understands it (PROTOCOL.md 3.11)
-        val relay = driver.remoteScreenUrl?.takeIf { "remote_screen" in features }?.let { url ->
-            ScreenRelay(url, this, sendText = { send(s, Protocol.dumps(it)) }, sendBytes = { sendBinary(s, it) }, maxFrameBytes = maxFrameBytes, tag = tag)
+        val relay = driver.remoteScreenUrls?.takeIf { "remote_screen" in features }?.let { urls ->
+            ScreenRelay(urls, this, sendText = { send(s, Protocol.dumps(it)) }, sendBytes = { sendBinary(s, it) }, maxFrameBytes = maxFrameBytes, tag = tag)
         }
 
         var end: Incoming
@@ -382,7 +383,7 @@ class DeviceLink(
                 Log.w(tag, "telemetry read failed: timed out"); null
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.w(tag, "telemetry read failed: ${ScpiClient.reason(e)}"); null
             }
             if (values != null && values.isNotEmpty()) batch += driver.now() to values
@@ -416,7 +417,7 @@ class DeviceLink(
             ok = false; err = "action '$action' timed out after ${"%.1f".format(timeoutS)} s"
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) { // driver bug: report it, keep the agent running
+        } catch (e: Throwable) { // driver bug, even an Error (e.g. NoSuchMethodError on an old Android): report it, keep running
             Log.e(tag, "action $action failed: $e")
             ok = false; err = "internal error: ${e.javaClass.simpleName}: ${e.message}"
         }

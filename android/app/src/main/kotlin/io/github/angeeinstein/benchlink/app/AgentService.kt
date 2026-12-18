@@ -1,5 +1,6 @@
 package io.github.angeeinstein.benchlink.app
 
+import io.github.angeeinstein.benchlink.BuildConfig
 import io.github.angeeinstein.benchlink.R
 import android.app.Notification
 import android.app.PendingIntent
@@ -15,6 +16,7 @@ import io.github.angeeinstein.benchlink.core.Agent
 import io.github.angeeinstein.benchlink.core.ConfigException
 import io.github.angeeinstein.benchlink.core.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +31,13 @@ import kotlinx.coroutines.launch
  * restarts the agent after a failure, and Android restarts the service (START_STICKY).
  */
 class AgentService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Whatever fails inside the agent is logged and the agent restarted (see startAgent): an
+    // uncaught exception would end the process with "benchlink has stopped" on top of the
+    // instrument's own screen.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
+        AgentState.problem = "internal error: ${e.javaClass.simpleName}: ${e.message}"
+        Log.e("benchlink", "uncaught in the agent: $e")
+    })
     private var agentJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastText = ""
@@ -88,10 +96,10 @@ class AgentService : Service() {
             waitForNetwork()
             while (isActive) {
                 try {
-                    Agent(cfg) { AgentState.links = it }.run()
+                    Agent(cfg, agentVersion = VERSION) { AgentState.links = it }.run()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     // a driver or configuration problem: report it, try again later
                     AgentState.problem = "agent stopped: ${e.message ?: e.javaClass.simpleName}"
                     AgentState.links = emptyList()
@@ -144,6 +152,8 @@ class AgentService : Service() {
     companion object {
         private const val NOTIFICATION = 1
         const val ACTION_STOP = "io.github.angeeinstein.benchlink.STOP"
+        /** What the hub and the log show, e.g. benchlink-android/0.1.150 (the release's version). */
+        val VERSION = "benchlink-android/${BuildConfig.VERSION_NAME}"
         const val ACTION_RESTART = "io.github.angeeinstein.benchlink.RESTART"
 
         /** Starts (or restarts) the service; false if Android refused (background start limits). */
@@ -152,7 +162,7 @@ class AgentService : Service() {
             if (action == ACTION_STOP) ctx.startService(i)
             else if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
             true
-        } catch (e: Exception) { // IllegalStateException / ForegroundServiceStartNotAllowedException
+        } catch (e: Throwable) { // IllegalStateException / ForegroundServiceStartNotAllowedException
             Log.w("benchlink", "cannot start the service now: ${e.message}")
             false
         }

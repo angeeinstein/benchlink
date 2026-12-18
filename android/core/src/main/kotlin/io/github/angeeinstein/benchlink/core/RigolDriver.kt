@@ -23,6 +23,10 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
     override val defaultDescription = "Rigol MHO900 series oscilloscope (12-bit, 4 channels)."
     // its web control serves the screen as H.264 at /ws/display and takes taps at /ws/control
     override val remoteScreenSize: Pair<Int, Int> = 1024 to 600
+    // the MHO934's web control: 80 from the LAN; on the scope itself it listens on 8080 (80 does not
+    // answer on 127.0.0.1 there). Other models or firmware may differ: both are tried.
+    override val webControlPorts = listOf(80, 8080)
+    override val localWebControlPorts = listOf(8080, 80)
 
     private val channels = options.num("channels")?.toInt() ?: 4
     private val littleEndian = (options.strOrNull("word_byteorder") ?: "little") == "little"
@@ -519,13 +523,17 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         }
 
         // Generator setpoints in raw SCPI (short or long form, any case): what limits and read-back cover.
+        // Numbered groups only: named-group access needs Matcher.start(String), which Android 7 (the
+        // MHO900) does not have (CI checks this). Groups: 1 channel, then one per kind (GEN_KINDS).
         private val GEN_SET_RE = Regex(
             "^:?SOUR(?:CE)?([12])?:(?:" +
-                "(?<freq>FREQ(?:UENCY)?(?::FIX(?:ED)?)?)" +
-                "|VOLT(?:AGE)?(?::LEV(?:EL)?)?(?::IMM(?:EDIATE)?)?(?:(?<ampl>:AMPL(?:ITUDE)?)|(?<offs>:OFFS(?:ET)?)|(?<high>:HIGH)|(?<low>:LOW))?" +
+                "(FREQ(?:UENCY)?(?::FIX(?:ED)?)?)" +
+                "|VOLT(?:AGE)?(?::LEV(?:EL)?)?(?::IMM(?:EDIATE)?)?(?:(:AMPL(?:ITUDE)?)|(:OFFS(?:ET)?)|(:HIGH)|(:LOW))?" +
                 ")$",
             RegexOption.IGNORE_CASE,
         )
+        private val GEN_KINDS = listOf("freq", "ampl", "offs", "high", "low") // regex groups 2..6
+
         val GEN_QUERY = mapOf(
             "freq" to ":SOURce{n}:FREQuency?", "ampl" to ":SOURce{n}:VOLTage:AMPLitude?", "offs" to ":SOURce{n}:VOLTage:OFFSet?",
             "high" to ":SOURce{n}:VOLTage:HIGH?", "low" to ":SOURce{n}:VOLTage:LOW?",
@@ -580,7 +588,7 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         fun generatorSetpoint(header: String, arg: String): Triple<Int, String, String>? {
             val m = GEN_SET_RE.matchEntire(header) ?: return null
             if (header.endsWith("?") || arg.isEmpty()) return null
-            val kind = listOf("freq", "ampl", "offs", "high", "low").firstOrNull { m.groups[it] != null } ?: "ampl"
+            val kind = GEN_KINDS.indices.firstOrNull { m.groups[it + 2] != null }?.let { GEN_KINDS[it] } ?: "ampl"
             return Triple(m.groupValues[1].toIntOrNull() ?: 1, kind, arg)
         }
 

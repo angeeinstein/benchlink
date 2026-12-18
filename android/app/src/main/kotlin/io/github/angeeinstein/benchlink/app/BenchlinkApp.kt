@@ -69,7 +69,7 @@ object Settings {
                 Drivers.create(d).manifest()
             } catch (e: ConfigException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 throw ConfigException("device '${d.id}': ${e.message ?: e.javaClass.simpleName}")
             }
         }

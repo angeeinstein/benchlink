@@ -94,6 +94,10 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
     open val defaultTelemetryPeriodS: Double = 1.0
     /** (width, height) of the instrument web control's screen this driver can relay, or null. */
     open val remoteScreenSize: Pair<Int, Int>? = null
+    /** Ports where the instrument's web control may listen, tried in this order until one serves the screen. */
+    open val webControlPorts: List<Int> = listOf(80)
+    /** The order when the agent runs on the instrument itself (host 127.0.0.1); null: [webControlPorts]. */
+    open val localWebControlPorts: List<Int>? = null
 
     protected val tag = "benchlink.$deviceId"
     val options: JsonObject get() = config.raw["options"] as? JsonObject ?: JsonObject(emptyMap())
@@ -102,18 +106,31 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
         get() = options.num("telemetry_period_s")?.let { maxOf(0.1, it) } ?: defaultTelemetryPeriodS
 
     /** ws:// address of the instrument's web control, if the owner switched the remote screen on. */
-    val remoteScreenUrl: String? by lazy {
+    val remoteScreenUrls: List<String>? by lazy {
         if (config.raw.bool("remote_screen") != true) return@lazy null
         if (remoteScreenSize == null) {
             Log.w(tag, "remote_screen = true is ignored: driver ${javaClass.simpleName} has no remote screen")
             return@lazy null
         }
-        val url = config.str("remote_screen_url")?.takeIf { it.isNotEmpty() } ?: "ws://${config.str("host") ?: ""}"
-        require((url.startsWith("ws://") || url.startsWith("wss://")) && url.substringAfter("://").isNotEmpty()) {
-            "remote_screen_url must be ws://host[:port], not '$url'"
+        val host = config.str("host") ?: ""
+        val local = host == "127.0.0.1" || host == "localhost" || host == "::1"
+        val given = config.str("remote_screen_url")?.takeIf { it.isNotEmpty() }
+        val urls = if (given != null) {
+            listOf(given) // given: only this one
+        } else {
+            val name = if (local) "127.0.0.1" else host
+            ((if (local) localWebControlPorts else null) ?: webControlPorts).map { p -> "ws://$name" + (if (p == 80) "" else ":$p") }
         }
-        url
+        for (url in urls) {
+            require((url.startsWith("ws://") || url.startsWith("wss://")) && url.substringAfter("://").isNotEmpty()) {
+                "remote_screen_url must be ws://host[:port], not '$url'"
+            }
+        }
+        urls
     }
+
+    /** The first (preferred) of [remoteScreenUrls]. */
+    val remoteScreenUrl: String? get() = remoteScreenUrls?.firstOrNull()
 
     private class Action(val spec: ActionSpec, val run: suspend (JsonObject) -> Any?)
 

@@ -154,6 +154,10 @@ class RigolMhoDriver(ScpiRawDriver):
     supports_scpi = True
     # its web control serves the screen as H.264 at /ws/display and takes taps at /ws/control
     remote_screen_size = (1024, 600)
+    # the MHO934's web control: 80 from the LAN; on the scope itself it listens on 8080 (80 does not
+    # answer on 127.0.0.1 there). Other models or firmware may differ: both are tried.
+    web_control_ports = (80, 8080)
+    local_web_control_ports = (8080, 80)
 
     def __init__(self, device_id: str, config: dict):
         super().__init__(device_id, config)

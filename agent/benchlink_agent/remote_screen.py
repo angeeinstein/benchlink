@@ -48,8 +48,10 @@ def _connect_kwargs() -> dict:
 
 
 class ScreenRelay:
-    def __init__(self, base_url: str, send_text, send_bytes, max_frame_bytes: int, log: logging.Logger):
-        self.base = base_url.rstrip("/")
+    def __init__(self, base_url: str | list[str], send_text, send_bytes, max_frame_bytes: int, log: logging.Logger):
+        # candidates for the web control's address, tried in order; the one that serves is kept
+        self.bases = [u.rstrip("/") for u in ([base_url] if isinstance(base_url, str) else base_url)]
+        self.base = self.bases[0]
         self._send_text = send_text
         self._send_bytes = send_bytes
         self.max_payload = max(4096, max_frame_bytes - 1024)
@@ -117,13 +119,31 @@ class ScreenRelay:
             for attempt in (1, 2):
                 try:
                     if self._control is None:
-                        self._control = await connect(self.base + "/ws/control", **self._kwargs)
+                        self._control = await self._open("/ws/control")
                     await self._control.send(msg)
                     break
                 except Exception as exc:  # refused upgrade, network error, ...: this loop must go on
                     self._control = None
                     if attempt == 2:
                         self.log.warning("remote screen: tap not delivered: %s", _reason(exc))
+
+    async def _open(self, path: str):
+        """A WebSocket to path on the web control: the address that worked last first, then the other
+        candidates; the first that accepts is kept for the next connections."""
+        errors = []
+        for base in [self.base] + [b for b in self.bases if b != self.base]:
+            try:
+                ws = await connect(base + path, **self._kwargs)
+            except Exception as exc:  # refused, no WebSocket there, unreachable: try the next one
+                errors.append((base, _reason(exc)))
+                continue
+            if base != self.base:
+                self.log.info("remote screen: the web control answers at %s", base)
+                self.base = base
+            return ws
+        if len(errors) == 1:
+            raise ConnectionError(errors[0][1])
+        raise ConnectionError("; ".join(f"{b}: {r}" for b, r in errors))
 
     # -- the stream ------------------------------------------------------------------------------
     async def _run(self, sid: int) -> None:
@@ -156,7 +176,7 @@ class ScreenRelay:
 
     async def _stream(self, sid: int) -> None:
         header = bytes([SCREEN_DATA, sid >> 8, sid & 0xFF])
-        async with connect(self.base + "/ws/display", **self._kwargs) as disp:
+        async with await self._open("/ws/display") as disp:
             await disp.send(json.dumps({"type": "SET_ENCODER", "size": None, "rate": None}))
             buf = bytearray()
             last = time.monotonic()

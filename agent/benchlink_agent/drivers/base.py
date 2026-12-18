@@ -119,6 +119,11 @@ class Driver:
     #: (width, height) of the screen a driver can relay from the instrument's web control
     #: (remote_screen.py); None: it cannot. Used only if the device sets remote_screen = true.
     remote_screen_size: tuple[int, int] | None = None
+    #: Ports where the instrument's web control may listen, tried in this order until one serves the
+    #: screen; local_web_control_ports: the order when the agent runs on the instrument itself
+    #: (host 127.0.0.1), where the port can differ from the one the LAN sees.
+    web_control_ports: tuple[int, ...] = (80,)
+    local_web_control_ports: tuple[int, ...] | None = None
     MAX_PENDING_EVENTS = 100
 
     def __init__(self, device_id: str, config: dict):
@@ -132,17 +137,27 @@ class Driver:
             self.telemetry_period_s = max(0.1, float(self.options["telemetry_period_s"]))
         self._events: list[dict] = []
         self._event_signal: asyncio.Event | None = None
-        #: ws:// address of the instrument's web control, if the owner switched the remote screen on
-        self.remote_screen_url: str | None = None
+        #: ws:// addresses where the instrument's web control may be, tried in order (the remote
+        #: screen relay keeps the first that serves the screen); set if the owner switched it on
+        self.remote_screen_urls: list[str] = []
+        self.remote_screen_url: str | None = None  # the first (preferred) of them
         if config.get("remote_screen"):
             if self.remote_screen_size is None:
                 self.log.warning("remote_screen = true is ignored: driver %s has no remote screen", type(self).__name__)
             else:
                 host = config.get("host", "")
-                url = str(config.get("remote_screen_url") or f"ws://{host}")
-                if not url.startswith(("ws://", "wss://")) or not url.split("://", 1)[1]:
-                    raise ValueError(f"remote_screen_url must be ws://host[:port], not {url!r}")
-                self.remote_screen_url = url
+                local = host in ("127.0.0.1", "localhost", "::1")
+                if config.get("remote_screen_url"):
+                    urls = [str(config["remote_screen_url"])]  # given: only this one
+                else:
+                    ports = self.local_web_control_ports if local and self.local_web_control_ports else self.web_control_ports
+                    name = "127.0.0.1" if local else host
+                    urls = [f"ws://{name}" + ("" if p == 80 else f":{p}") for p in ports]
+                for url in urls:
+                    if not url.startswith(("ws://", "wss://")) or not url.split("://", 1)[1]:
+                        raise ValueError(f"remote_screen_url must be ws://host[:port], not {url!r}")
+                self.remote_screen_urls = urls
+                self.remote_screen_url = urls[0]
 
     # -- events and telemetry -------------------------------------------------------------
     def emit_event(self, name: str, data: Any = None, level: str = "info") -> None:

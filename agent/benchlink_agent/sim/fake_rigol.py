@@ -88,7 +88,8 @@ class FakeRigol:
         }
         self.gen_out = {1: 1, 2: 0}
         # generator setpoints; like the real MHO934, out-of-range values are clamped silently
-        self.gen = {n: {"FUNC": "SIN", "FREQ": 1000.0, "AMPL": 5.0, "OFFS": 0.0} for n in (1, 2)}
+        self.gen = {n: {"FUNC": "SIN", "FREQ": 1000.0, "AMPL": 5.0, "OFFS": 0.0, "HIGH": 2.5, "LOW": -2.5} for n in (1, 2)}
+        self.arb_loaded: dict[int, str] = {}
         self.la_enabled = 0
         self.wav = {"SOUR": "CHAN1", "MODE": "NORM", "FORM": "ASC", "POIN": 1000, "STAR": 1, "STOP": 1000}
         self.png = make_png()
@@ -171,6 +172,22 @@ class FakeRigol:
         return INVALID
 
     # -- command handling ---------------------------------------------------------------------
+    @staticmethod
+    def resolve(cmd: str) -> list[str]:
+        """The ';' parts of a line, as an instrument reads them: a header without a leading ':'
+        continues the path of the one before (':SOUR1:FUNC SIN;VOLT 1.5' sets :SOUR1:VOLT)."""
+        out, path = [], ":"
+        for part in (p.strip() for p in cmd.split(";")):
+            if not part:
+                continue
+            header = part.split(None, 1)[0]
+            if not header.startswith("*"):
+                if not header.startswith(":"):
+                    part, header = path + part, path + header
+                path = header[: header.rfind(":") + 1]
+            out.append(part)
+        return out
+
     def handle(self, line: str) -> bytes | None:
         self.commands.append(line)
         header, _, arg = line.strip().partition(" ")
@@ -285,10 +302,18 @@ class FakeRigol:
             return b"DC\n"
         if h == ":TRIG:NREJ?":
             return b"0\n"
-        m = re.match(r":SOUR(\d)?:(FUNC|FREQ|VOLT|VOLT:AMPL|VOLT:OFFS)(\?)?$", h)
+        m = re.match(r":SOUR(\d)?:LOAD:ARB$", h)
+        if m:  # loads an ARB file the owner (or upload_arb) put into /data/UserData ("C:/...")
+            if not re.fullmatch(r'"C:/[^"/]+\.txt"', arg):
+                self.errors.append('-224,"Illegal parameter value"')
+            else:
+                self.arb_loaded[int(m.group(1) or 1)] = arg.strip('"')
+                self.gen[int(m.group(1) or 1)]["FUNC"] = "ARB"
+            return ok()
+        m = re.match(r":SOUR(\d)?:(FUNC|FREQ|VOLT|VOLT:AMPL|VOLT:OFFS|VOLT:HIGH|VOLT:LOW)(\?)?$", h)
         if m:
             n = int(m.group(1) or 1)
-            key = {"FUNC": "FUNC", "FREQ": "FREQ", "VOLT": "AMPL", "VOLT:AMPL": "AMPL", "VOLT:OFFS": "OFFS"}[m.group(2)]
+            key = {"FUNC": "FUNC", "FREQ": "FREQ", "VOLT": "AMPL", "VOLT:AMPL": "AMPL", "VOLT:OFFS": "OFFS", "VOLT:HIGH": "HIGH", "VOLT:LOW": "LOW"}[m.group(2)]
             if q:
                 v = self.gen[n][key]
                 return (v if isinstance(v, str) else f"{v:.6E}").encode() + b"\n"
@@ -300,7 +325,7 @@ class FakeRigol:
             except ValueError:
                 self.errors.append('-224,"Illegal parameter value"')
                 return ok()
-            lim = {"FREQ": (1e-3, 100e6), "AMPL": (0.002, 10.0), "OFFS": (-5.0, 5.0)}[key]
+            lim = {"FREQ": (1e-3, 100e6), "AMPL": (0.002, 10.0), "OFFS": (-5.0, 5.0), "HIGH": (-5.0, 5.0), "LOW": (-5.0, 5.0)}[key]
             self.gen[n][key] = min(max(v, lim[0]), lim[1])
             return ok()
         self.errors.append(f'-113,"Undefined header";{line}')
@@ -315,8 +340,8 @@ class FakeRigol:
                 cmd = line.decode(errors="replace").strip()
                 if not cmd:
                     continue
-                for part in [p for p in cmd.split(";") if p.strip()]:
-                    out = self.handle(part.strip())
+                for part in self.resolve(cmd):
+                    out = self.handle(part)
                     if out is None:
                         continue
                     if self.latency_s:

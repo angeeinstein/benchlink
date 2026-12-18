@@ -195,6 +195,15 @@ class RigolSimTest(unittest.IsolatedAsyncioTestCase):
         rb = out[1]["data"]["generator_readback"]["SOUR1:ampl"]
         self.assertEqual((rb["sent"], rb["now"]), ("20", 10))
 
+    async def test_compound_command_with_a_relative_header(self):
+        # like the instrument: 'VOLT' after ':SOUR1:FUNC SIN;' is :SOUR1:VOLT, not an undefined header
+        out = await self.call("scpi", {"command": ":SOUR1:FUNC SIN;VOLT 1.5"})
+        self.assertEqual(out[1]["data"]["generator_readback"]["SOUR1:ampl"]["now"], 1.5)
+        self.assertEqual(self.sim.gen[1]["AMPL"], 1.5)
+        self.assertEqual(self.sim.errors, [])
+        self.assertEqual(self.sim.resolve(":SOUR1:FUNC SIN;VOLT 1;*OPC?;:CHAN1:SCAL 1;OFFS 0"),
+                         [":SOUR1:FUNC SIN", ":SOUR1:VOLT 1", "*OPC?", ":CHAN1:SCAL 1", ":CHAN1:OFFS 0"])
+
     async def test_screenshot_delay_and_settings_extras(self):
         loop = asyncio.get_running_loop()
         t0 = loop.time()

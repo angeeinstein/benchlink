@@ -44,7 +44,7 @@ class ConfigReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val (ok, text) = try {
             handle(context, intent)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             false to "error: ${e.message ?: e.javaClass.simpleName}"
         }
         Log.log(if (ok) Log.Level.INFO else Log.Level.WARNING, "benchlink.adb", text.lineSequence().first())

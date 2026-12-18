@@ -90,6 +90,10 @@ Behaviour found while driving the scope through benchlink, including its generat
   giving the length + the data + a trailing `\n`. Example from the guide: `#9000387356...`.
 - A fresh TCP connection per command works. The driver keeps one connection open and reconnects on
   error; `emergency_stop` uses its own short-lived connection so it never waits behind a long read.
+- Web control (remote screen, `/ws/display` and `/ws/control`): on the scope itself it listens on
+  port 8080 (`:::8080`); port 80 answers only from the LAN. The driver tries both (from another
+  computer 80 first, on the scope 8080 first) and keeps the first that answers; `remote_screen_url`
+  sets one address instead.
 
 ## Waveform export (`:WAVeform`, guide section 3.28)
 

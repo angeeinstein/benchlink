@@ -41,6 +41,8 @@ class LinkTest {
             action(ActionSpec("big", "big")) { "y".repeat(300_000) }
             action(ActionSpec("slow", "slow")) { delay(10_000); "never" }
             action(ActionSpec("crash", "crash")) { error("boom") }
+            // an Error, as on the MHO934 with an API its Android lacked: must not end the agent
+            action(ActionSpec("crash_error", "crash_error")) { throw NoSuchMethodError("Matcher.start(String)") }
             action(ActionSpec("emergency_stop", "stop", mutating = true)) { stopped = true; "stopped" }
         }
 
@@ -95,7 +97,7 @@ class LinkTest {
             val hello = hub.next("hello")
             assertEquals("Bearer secret", server.takeRequest().getHeader("Authorization"))
             assertEquals("dev1", hello.str("device_id"))
-            assertEquals(listOf("echo", "big", "slow", "crash", "emergency_stop"),
+            assertEquals(listOf("echo", "big", "slow", "crash", "crash_error", "emergency_stop"),
                 hello["manifest"]!!.jsonObject["actions"]!!.jsonArray.map { it.jsonObject.str("name") })
             hub.send("""{"type":"welcome","features":["telemetry"],"telemetry_interval_s":0.5,"ping_interval_s":0.3,"chunk_bytes":49152,"max_frame_bytes":262144}""")
             withTimeout(5000) { while (!link.connected) delay(10) }
@@ -111,6 +113,10 @@ class LinkTest {
 
             hub.send("""{"type":"request","id":"r3","action":"crash"}""")
             assertTrue(hub.next("response").str("error").startsWith("internal error"))
+            hub.send("""{"type":"request","id":"r3b","action":"crash_error"}""")
+            val err = hub.next("response")
+            assertEquals("r3b", err.str("id"))
+            assertTrue(err.str("error").startsWith("internal error: NoSuchMethodError"), err.str("error"))
 
             hub.send("""{"type":"request","id":"r4","action":"big"}""")
             r = hub.next("response")
