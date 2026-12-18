@@ -135,8 +135,18 @@ local Worker: install and configure with the setup script, actions, stop and sta
 ## Releases and signing (maintainers)
 
 Android installs an update only if it is signed with the same key as the installed app. CI signs
-release builds with a key from the repository secrets and publishes them on every push to `main`
-as the `android-latest` release (APK and setup scripts). Without the secrets nothing is published.
+release builds with a key from the repository secrets. On a push to `main` that changed something
+under `android/`, it publishes a new version `0.1.<run number>`:
+
+- its own release `android-v0.1.<N>` (APK, setup scripts, `benchlink-agent.json`), never changed
+  afterwards, with the changes under `android/` since the version before in its notes;
+- the same files in `android-latest`, the moving pointer the docs link to and the app's self-update
+  reads (its tag is moved to the new commit).
+
+A push without app changes publishes nothing, so the dashboard offers no empty updates. Old
+versions stay for reference; going back to one means uninstalling first (Android refuses a lower
+version over a higher one) and installing it with the setup script. Without the secrets nothing is
+published.
 
 The repository owner creates the key once, on their own computer, and keeps a backup of it (with
 a lost key, existing installs can only be updated after an uninstall). `keytool` comes with any
@@ -168,4 +178,4 @@ Never commit the key or put it anywhere else in the repository (`*.jks` and `*.k
 ignored).
 
 After adding the secrets no full CI run is needed: in **Actions**, open the last run on `main` and
-re-run only the job **Publish the Android app (release android-latest)**.
+re-run only the job **Publish the Android app (release android-v0.1.N and android-latest)**.

@@ -129,9 +129,10 @@ Updates: from the dashboard (section Updates below), or the same script with the
 Android only installs an update over an existing app if both are signed with the same key. CI
 builds and tests the APK on every pull request; release builds are signed with a key kept as a
 GitHub Actions secret, which the repository owner creates once (`android/README.md`, "Releases
-and signing"). Releases are published like the single-file agent: the `android-latest` release
-holds the newest APK, the setup scripts and `benchlink-agent.json` (version code and name, SHA-256
-and size of the APK).
+and signing"). Releases are published like the single-file agent: every app version that changed
+something under `android/` gets its own release `android-v0.1.<N>`, and `android-latest`, the
+moving pointer, holds the newest APK, the setup scripts and `benchlink-agent.json` (version code and
+name, SHA-256 and size of the APK).
 
 ## Updates
 

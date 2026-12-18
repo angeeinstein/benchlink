@@ -15,6 +15,7 @@ back to Python), so one file runs on Windows, Linux and macOS with Python 3.10 o
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -35,10 +36,27 @@ sys.exit(main(sys.argv[1:] or ["gui"]))
 '''
 
 
-def build(out: Path) -> Path:
+VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
+
+
+def stamp_version(init_py: Path, version: str) -> None:
+    """Sets __version__ in the copied package (the release's version, e.g. 0.1.163), so the agent
+    reports it to the hub (agent_version) and shows it in its window."""
+    if not VERSION_RE.fullmatch(version):
+        raise ValueError(f"version must look like 0.1.163, not {version!r}")
+    text = init_py.read_text(encoding="utf-8")
+    new, n = re.subn(r'^__version__ = "[^"]*"$', f'__version__ = "{version}"', text, flags=re.M)
+    if n != 1:
+        raise ValueError(f"no __version__ line in {init_py}")
+    init_py.write_text(new, encoding="utf-8")
+
+
+def build(out: Path, version: str | None = None) -> Path:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "app"
         shutil.copytree(HERE / "benchlink_agent", root / "benchlink_agent", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        if version:
+            stamp_version(root / "benchlink_agent" / "__init__.py", version)
         subprocess.run(
             [sys.executable, "-m", "pip", "install", "--quiet", "--no-compile", "--no-deps", "--target", str(root), *VENDORED],
             check=True,
@@ -61,5 +79,7 @@ def build(out: Path) -> Path:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default=str(HERE / "dist" / "benchlink-agent.pyzw"))
-    out = build(Path(ap.parse_args().out))
+    ap.add_argument("--version", help="release version to build in, e.g. 0.1.163 (default: the source's)")
+    args = ap.parse_args()
+    out = build(Path(args.out), args.version)
     print(f"built {out} ({out.stat().st_size // 1024} KiB)")
