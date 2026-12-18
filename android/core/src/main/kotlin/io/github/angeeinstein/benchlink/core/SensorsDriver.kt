@@ -87,6 +87,8 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
         var full = false
     }
     private var rec: Rec? = null
+    // the source runs at a recording's rate (until record_stop, or the recording is full)
+    private var fastRate = false
 
     // watches: channel -> (min, max, currently out?)
     private class Watch(val min: Double?, val max: Double?) { var out = false }
@@ -160,8 +162,14 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
                 ui = group(),
             )) { a ->
                 val s = a.num("seconds") ?: throw ActionException("seconds is required")
-                startRecording(a.num("rate_hz") ?: DEFAULT_RATE_HZ, s)
-                delay((s * 1000).toLong() + 50)
+                val r = startRecording(a.num("rate_hz") ?: DEFAULT_RATE_HZ, s)
+                try {
+                    delay((s * 1000).toLong() + 50)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // the request timed out or the connection went: no recording left behind, the normal rate again
+                    discardRecording(r)
+                    throw e
+                }
                 stopRecording(a.num("max_points")?.toInt() ?: DEFAULT_POINTS)
             }
             action(ActionSpec(
@@ -308,17 +316,24 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
         r.rows += doubleArrayOf(s, ang[0], ang[1], ang[2], dyn, if (gyroDps.isNaN()) Double.NaN else gyroDps)
     }
 
-    private fun startRecording(rateHz: Double, maxS: Double) {
+    private fun startRecording(rateHz: Double, maxS: Double): Rec {
         val rate = rateHz.coerceIn(1.0, MAX_RATE_HZ)
-        synchronized(lock) {
+        val r = synchronized(lock) {
             if (rec != null && !rec!!.full) throw ActionException("a recording is running already: record_stop first")
-            rec = Rec(rate, maxS.coerceIn(0.1, MAX_LONG_RECORD_S))
+            Rec(rate, maxS.coerceIn(0.1, MAX_LONG_RECORD_S)).also { rec = it; fastRate = true }
         }
         source.start(maxOf(rate, IDLE_RATE_HZ), ::onReading)
+        return r
+    }
+
+    /** A recording nobody will collect (its request was cancelled): dropped, the idle rate again. */
+    private fun discardRecording(r: Rec) {
+        synchronized(lock) { if (rec === r) rec = null; fastRate = false }
+        source.start(IDLE_RATE_HZ, ::onReading)
     }
 
     private fun stopRecording(maxPoints: Int): JsonObject {
-        val r = synchronized(lock) { rec.also { rec = null } } ?: throw ActionException("no recording is running (record_start first)")
+        val r = synchronized(lock) { rec.also { rec = null; fastRate = false } } ?: throw ActionException("no recording is running (record_start first)")
         source.start(IDLE_RATE_HZ, ::onReading)
         return recording(r.rows, r.rateHz, maxPoints.coerceIn(10, MAX_POINTS), r.full)
     }
@@ -354,6 +369,8 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     }
 
     override suspend fun readTelemetry(): JsonObject? {
+        // a recording that is full (max_s reached) waits for record_stop at the idle rate
+        if (synchronized(lock) { fastRate && rec?.full == true }.also { if (it) fastRate = false }) source.start(IDLE_RATE_HZ, ::onReading)
         // watches on channels no sensor callback drives (the battery) are checked here too
         if (watches.isNotEmpty()) checkWatches()
         val vals = synchronized(lock) { values() } ?: return null

@@ -1,5 +1,7 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -142,6 +144,20 @@ class SensorsDriverTest {
         val removed = drv.takeEvents()
         assertEquals(listOf("in_range:light"), removed.map { it.str("name") })
         assertEquals(listOf("out_of_range:light"), removed[0]["clears"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test fun aCancelledRecordingLeavesNothingBehind() = runBlocking<Unit> {
+        val src = Manual()
+        val drv = SensorsDriver("level", cfg(), src)
+        drv.start()
+        val job = launch { drv.handle("record", args("""{"seconds": 10, "rate_hz": 200}""")) }
+        delay(100)
+        assertEquals(200.0, src.rate)
+        job.cancel(); job.join() // the request timed out
+        assertEquals(SensorsDriver.IDLE_RATE_HZ, src.rate)
+        drv.handle("record_start", args("""{"rate_hz": 50}""")) // not "a recording is running already"
+        drv.handle("record_stop", args("{}"))
+        assertEquals(SensorsDriver.IDLE_RATE_HZ, src.rate)
     }
 
     @Test fun anImpossibleHeadingIsNoValueNotAnInvalidNumber() = runBlocking<Unit> {
