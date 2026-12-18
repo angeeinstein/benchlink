@@ -134,7 +134,8 @@ class MainActivity : Activity() {
      */
     private fun ensureCameraAccess() {
         if (Build.VERSION.SDK_INT < 30 || !Settings.enabled(this) || !Settings.hasConfig(this)) return
-        // the camera for camera devices, the position for sensors devices with location = true: restarted
+        // the camera for camera devices, the position for sensors devices with location = true, the
+        // microphone for microphone devices: restarted
         // when one of them is allowed but the running service does not have it yet (e.g. allowed later)
         val needed = AgentService.neededTypes(this)
         if (needed == 0 || needed and AgentState.activeTypes.inv() == 0) return
@@ -159,7 +160,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != ASK_CAMERA && requestCode != ASK_LOCATION) return
+        if (requestCode != ASK_CAMERA && requestCode != ASK_LOCATION && requestCode != ASK_MICROPHONE) return
         cameraFor = null
         buildCameraSection()
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) ensureCameraAccess()
@@ -169,6 +170,10 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 23 && !PhoneSensors.hasLocationPermission(this)) {
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), ASK_LOCATION)
         }
+    }
+
+    private fun askForMicrophone() {
+        if (Build.VERSION.SDK_INT >= 23 && !PhoneMicrophone.hasPermission(this)) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), ASK_MICROPHONE)
     }
 
     private fun askForCamera() {
@@ -195,7 +200,8 @@ class MainActivity : Activity() {
         val loc = Settings.locationDevices(this)
         // built again when the devices or a permission changed (also when allowed in Android's settings)
         val battery = Build.VERSION.SDK_INT >= 23 && service<android.os.PowerManager>(POWER_SERVICE)?.isIgnoringBatteryOptimizations(packageName) == false
-        val shown: List<Any> = listOf(hasPermission(Manifest.permission.CAMERA), battery, PhoneSensors.hasLocationPermission(this), phone, loc)
+        val mics = Settings.microphoneDevices(this)
+        val shown: List<Any> = listOf(hasPermission(Manifest.permission.CAMERA), battery, PhoneSensors.hasLocationPermission(this), PhoneMicrophone.hasPermission(this), phone, loc, mics)
         if (devices == cameraFor && shown == cameraStateShown) return
         cameraFor = devices
         cameraStateShown = shown
@@ -212,6 +218,13 @@ class MainActivity : Activity() {
             cameraBox.addView(Button(this).apply {
                 text = "Allow location"
                 setOnClickListener { askForLocation() }
+            })
+        }
+        if (mics.isNotEmpty() && !PhoneMicrophone.hasPermission(this)) {
+            cameraBox.addView(text("Microphone: ${mics.joinToString(", ")} may record sound, but benchlink may not use the microphone yet.", 14f, bold = true))
+            cameraBox.addView(Button(this).apply {
+                text = "Allow microphone"
+                setOnClickListener { askForMicrophone() }
             })
         }
         if (devices.isNotEmpty() && !allowed) {
@@ -361,6 +374,7 @@ class MainActivity : Activity() {
                 // service may need camera access (Android 11+)
                 if (Settings.cameraDevices(this).isNotEmpty()) askForCamera()
                 else if (Settings.locationDevices(this).isNotEmpty()) askForLocation()
+                else if (Settings.microphoneDevices(this).isNotEmpty()) askForMicrophone()
                 ensureCameraAccess()
             } catch (e: ConfigException) {
                 importResult("Not imported: ${e.message}", ok = false)
@@ -412,6 +426,7 @@ class MainActivity : Activity() {
         private const val ASK_CAMERA = 1
         private const val ASK_NOTIFICATIONS = 2
         private const val ASK_LOCATION = 3
+        private const val ASK_MICROPHONE = 5
         private const val MAX_CONFIG_BYTES = 64 * 1024
     }
 }

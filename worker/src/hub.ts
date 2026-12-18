@@ -139,7 +139,7 @@ export interface HistoryEntry {
   action: string;
   args: string;
   caller: string;
-  kind: "image" | "waveform" | "json" | "text";
+  kind: "image" | "audio" | "waveform" | "json" | "text";
   size: number;
   preview: string;
 }
@@ -797,7 +797,8 @@ export class DeviceHub extends DurableObject<Env> {
     const image = content.find((c) => c.type === "image");
     const jsonItem = content.find((c) => c.type === "json") as { data: unknown } | undefined;
     const data = jsonItem?.data as Record<string, unknown> | undefined;
-    const kind = image ? "image" : data && (data.summary || data.decimated) ? "waveform" : jsonItem ? "json" : "text";
+    const audio = content.some((c) => c.type === "audio");
+    const kind = image ? "image" : audio ? "audio" : data && (data.summary || data.decimated) ? "waveform" : jsonItem ? "json" : "text";
     const firstText = content.find((c) => c.type === "text") as { text: string } | undefined;
     const preview = image ? "" : (jsonItem ? JSON.stringify(jsonItem.data) : (firstText?.text ?? "")).slice(0, 300);
     this.ensureHistory();

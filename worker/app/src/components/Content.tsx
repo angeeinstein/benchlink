@@ -96,6 +96,7 @@ export function ContentItems({ items }: { items: ContentItem[] }) {
       {items.map((c) => {
         if (c.type === "text") return <pre class="mono">{c.text}</pre>;
         if (c.type === "image") return <Zoomable src={`data:${c.mime_type};base64,${c.data}`} alt="image from the device" />;
+        if (c.type === "audio") return <audio class="rec" controls preload="metadata" src={`data:${c.mime_type};base64,${c.data}`} data-audio />;
         const series = findSeries(c.data);
         const txt = JSON.stringify(c.data, null, 2);
         const rows = tableRows(c.data);

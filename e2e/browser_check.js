@@ -649,6 +649,23 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
       liveSockets === 1 && liveFrames.filter((t) => t > since).length >= 5, `${liveSockets} sockets, ${liveFrames.filter((t) => t > since).length} samples in 2 s`);
     page.off("websocket", onSocket);
   }
+  // the microphone card (audio/1): record, asked first (explicit), then a player and what was heard
+  const mic = process.env.BENCHLINK_MIC_DEVICE;
+  if (mic) {
+    await page.goto(`${HUB}/app/devices/${mic}`);
+    const card = page.locator('[data-panel="microphone"]');
+    await card.waitFor({ timeout: 15000 }).catch(() => {});
+    let asked = "";
+    page.once("dialog", (d) => { asked = d.message(); d.accept(); });
+    await card.locator("select").selectOption("2");
+    await card.locator("button", { hasText: "Record" }).click();
+    const player = card.locator("audio[data-audio]");
+    await player.waitFor({ timeout: 15000 }).catch(() => {});
+    const msg = (await card.locator(".pmsg").textContent().catch(() => "")) || "";
+    check("browser: the microphone card records after asking (explicit) and plays the recording back",
+      asked.includes("record_audio") && (await player.count()) === 1 && /^data:audio\/wav;base64,/.test((await player.getAttribute("src")) || ""), asked);
+    check("browser: ...and says what it heard (level, loudest frequency, the beeps)", /dBFS/.test(msg) && /1000 Hz/.test(msg) && /4 tones/.test(msg), msg);
+  }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 
   await browser.close();

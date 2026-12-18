@@ -229,7 +229,7 @@ class Pending:
                 continue
             item = {k: v for k, v in item.items() if k != "chunked"}
             try:
-                if item.get("type") == "image":
+                if item.get("type") in ("image", "audio"):
                     item["data"] = base64.b64encode(data).decode()
                 elif item.get("type") == "text":
                     item["text"] = data.decode("utf-8")

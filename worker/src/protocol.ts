@@ -22,6 +22,7 @@ export const ESTOP_TIMEOUT_MS = 10_000;
 // Limits for what is handed to the model.
 export const MAX_TEXT_CHARS = 200_000;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
 
 export const CLOSE = {
   NORMAL: 1000,
@@ -44,7 +45,11 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | { [k: s
 export type ContentItem =
   | { type: "text"; text: string }
   | { type: "json"; data: JsonValue }
-  | { type: "image"; mime_type: string; data: string };
+  | { type: "image"; mime_type: string; data: string }
+  | { type: "audio"; mime_type: string; data: string };
+
+/** Audio a device may return (a recording, e.g. a phone's microphone); anything else is dropped. */
+export const AUDIO_TYPES = new Set(["audio/wav", "audio/mpeg", "audio/ogg", "audio/webm", "audio/mp4", "audio/aac", "audio/flac"]);
 
 /**
  * Who may run an action (PROTOCOL.md section 3.1). Enforced by the hub.
@@ -665,6 +670,9 @@ export function normalizeContent(raw: unknown): ContentItem[] {
     else if (i.type === "json") out.push({ type: "json", data: (i.data ?? null) as JsonValue });
     else if (i.type === "image" && typeof i.data === "string") {
       out.push({ type: "image", mime_type: typeof i.mime_type === "string" ? i.mime_type : "image/png", data: i.data });
+    } else if (i.type === "audio" && typeof i.data === "string") {
+      const mime = typeof i.mime_type === "string" ? i.mime_type : "audio/wav";
+      if (AUDIO_TYPES.has(mime)) out.push({ type: "audio", mime_type: mime, data: i.data });
     }
   }
   return out;
@@ -721,7 +729,7 @@ export class ChunkAssembler {
     const items = (this.head.content as Record<string, unknown>[]).map((item) => {
       if (item.chunked !== true) return item;
       const { chunked: _c, ...rest } = item;
-      if (rest.type === "image") return { ...rest, data: bytesToB64(all) };
+      if (rest.type === "image" || rest.type === "audio") return { ...rest, data: bytesToB64(all) };
       const text = new TextDecoder().decode(all);
       if (rest.type === "text") return { ...rest, text };
       if (rest.type === "json") {
@@ -740,7 +748,7 @@ export class ChunkAssembler {
 // ---------------------------------------------------------------------------------------------
 // MCP conversion
 
-export type McpContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+export type McpContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string } | { type: "audio"; data: string; mimeType: string };
 
 export function toMcpContent(items: ContentItem[]): McpContent[] {
   const out: McpContent[] = [];
@@ -751,6 +759,10 @@ export function toMcpContent(items: ContentItem[]): McpContent[] {
       const bytes = Math.floor((it.data.length * 3) / 4);
       if (bytes > MAX_IMAGE_BYTES) out.push({ type: "text", text: `[image of ${bytes} bytes omitted: larger than ${MAX_IMAGE_BYTES}]` });
       else out.push({ type: "image", data: it.data, mimeType: it.mime_type });
+    } else if (it.type === "audio") {
+      const bytes = Math.floor((it.data.length * 3) / 4);
+      if (bytes > MAX_AUDIO_BYTES) out.push({ type: "text", text: `[audio of ${bytes} bytes omitted: larger than ${MAX_AUDIO_BYTES}]` });
+      else out.push({ type: "audio", data: it.data, mimeType: it.mime_type });
     }
   }
   return out;

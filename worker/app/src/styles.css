@@ -105,6 +105,7 @@ button.big{min-height:52px;padding:10px 18px;font-size:16px}
 .seg button{min-height:36px;padding:6px 12px}
 img.zoom{max-width:100%;border-radius:8px;cursor:zoom-in;display:block}
 img.zoom:fullscreen{object-fit:contain;background:#000;border-radius:0}
+audio.rec{width:100%;max-width:520px;display:block;margin:6px 0}
 .panels{display:flex;flex-direction:column;gap:12px}
 .charts{display:grid;grid-template-columns:1fr;gap:10px;margin-top:10px}
 svg.tplot,svg.plot{width:100%;height:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px}

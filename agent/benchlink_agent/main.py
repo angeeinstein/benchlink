@@ -162,7 +162,7 @@ async def run_local(cfg: config.Config, device_id: str, action: str, args: dict,
             print(item["text"])
         elif item["type"] == "json":
             print(json.dumps(item["data"], indent=2))
-        elif item["type"] == "image":
+        elif item["type"] in ("image", "audio"):
             import base64
 
             name = f"{device_id}_{action}.{item['mime_type'].split('/')[-1]}"

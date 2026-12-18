@@ -647,6 +647,43 @@ def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         delete_device(admin, csrf, "cam-sim")
 
 
+class MicAgent(AgentProc):
+    """Agent with one simulated microphone (driver sim_microphone)."""
+
+    def __init__(self, key: str):
+        super().__init__(key, 0)
+        ws = HUB.replace("http://", "ws://").replace("https://", "wss://")
+        with open(self.cfg, "w") as f:
+            f.write(f'[hub]\nurl = "{ws}"\n[logging]\nfile = "{self.dir}/agent.log"\nlevel = "INFO"\n'
+                    f'[[device]]\nid = "mic-sim"\ndriver = "sim_microphone"\nkey = "{key}"\n')
+
+
+def microphone_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
+    """audio/1: recordings as audio content, explicit like a camera picture, kept in the history."""
+    key = add_device(admin, csrf, "mic-sim", "simulated microphone")
+    agent = MicAgent(key)
+    agent.start()
+    try:
+        check("microphone: simulated microphone connects", wait_for(lambda: (device(mcp, "mic-sim") or {}).get("online"), 20) is not None, agent.log()[-500:])
+        desc = json.loads(text_of(mcp.tool("describe_device", device_id="mic-sim")))
+        rec = next(a for a in desc["actions"] if a["name"] == "record_audio")
+        check("microphone: record_audio is explicit by default (like a camera picture) and the note says so",
+              rec.get("access") == "explicit" and rec.get("access_min") == "normal" and any("This is a microphone" in n for n in desc.get("notes", [])), json.dumps(rec)[:200])
+        r = mcp.tool("call", device_id="mic-sim", action="record_audio", args={"seconds": 1})
+        check("microphone: Claude without confirm is refused", r.get("isError") and "explicit" in text_of(r), text_of(r)[:200])
+        r = mcp.tool("call", device_id="mic-sim", action="record_audio", args={"seconds": 2}, confirm=True)
+        audio = [c for c in r.get("content", []) if c.get("type") == "audio"]
+        wav = base64.b64decode(audio[0]["data"]) if audio else b""
+        check("microphone: with confirm Claude gets the WAV as MCP audio content (chunked through the hub) and the summary",
+              not r.get("isError") and audio and audio[0].get("mimeType") == "audio/wav" and wav[:4] == b"RIFF" and len(wav) == 44 + 2 * 32000
+              and '"tones"' in text_of(r), text_of(r)[:300])
+        hist = json.loads(admin.request("GET", HUB + "/dashboard/api/history/mic-sim")[2])
+        check("microphone: the recording is in the history as audio", bool(hist) and hist[0]["action"] == "record_audio" and hist[0]["kind"] == "audio", str(hist[:1])[:300])
+    finally:
+        agent.stop()
+        delete_device(admin, csrf, "mic-sim")
+
+
 def main() -> int:
     gh = http.server.ThreadingHTTPServer(("127.0.0.1", FAKE_GH_PORT), FakeGitHub)
     threading.Thread(target=gh.serve_forever, daemon=True).start()
@@ -906,6 +943,7 @@ def main() -> int:
     # simulated power supply: access levels, hard limits, events, telemetry
     psu_check(admin, csrf, mcp)
     camera_check(admin, csrf, mcp)
+    microphone_check(admin, csrf, mcp)
     bench_check(admin, csrf)
     app_check(admin, csrf)
 
