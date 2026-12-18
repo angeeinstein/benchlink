@@ -1,6 +1,8 @@
 package io.github.angeeinstein.benchlink.core
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -37,6 +39,12 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
     private val estop: List<String> = if ("emergency_stop_commands" in options) emergencyStopCommands else DEFAULT_ESTOP
     private val generatorChannels = options.num("generator_channels")?.toInt() ?: 2 // built-in AFG outputs
     // optional generator limits, checked on raw SCPI before anything is sent (options)
+    // ARB loads: the scope drops one sent within 1.5 s of the one before
+    private val arbLoadLock = Mutex()
+    @Volatile private var arbLastLoad = System.nanoTime() - ARB_LOAD_GAP_MS * 1_000_000
+
+    private fun octal(mode: Int) = Integer.toOctalString(mode).padStart(4, '0')
+
     private val genLimits: Map<String, Double?> = mapOf(
         "ampl" to options.num("generator_max_vpp"),
         "freq" to options.num("generator_max_frequency_hz"),
@@ -132,9 +140,12 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
             action(ActionSpec(
                 "upload_arb",
                 "Write an arbitrary waveform for the built-in generator as a new file on the scope: values is " +
-                    "a list of numbers (one period; the scope scales min..max to the amplitude and offset set, so " +
-                    "set those before loading). Only a new file is written (benchlink_<name>.txt in " +
-                    "/data/UserData, never overwritten); load it with the scpi tool using load_with from the result.",
+                    "a list of 2 to 16384 numbers, one period. The file always has 16384 points (resampled, scaled to " +
+                    "-1..1; the scope scales min..max to the amplitude and offset set, so set those before loading). " +
+                    "Only a new file is written (benchlink_<name>.csv in /data/UserData, never overwritten). Load it " +
+                    "with the scpi tool using load_with from the result; loads less than 1.5 s apart are dropped by " +
+                    "the scope (the scpi tool waits). The load always answers OK: check it with a screenshot " +
+                    "(delay_ms 800 shows the toast 'Operation Success!' or 'Operation Failed!') or the waveform.",
                 buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
@@ -154,22 +165,32 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         val name = a.str("name")
         if (!ARB_NAME_RE.matches(name)) throw ActionException("name: 1 to 40 lowercase letters, digits, '-' or '_', starting with a letter or digit")
         val text = arbText(a["values"])
-        val file = "benchlink_$name.txt"
+        val file = "benchlink_$name.csv"
         val f = java.io.File(arbDir, file)
-        try {
-            if (!f.createNewFile()) throw ActionException("${f.path} exists already; files are never overwritten: choose another name")
-            f.writeText(text, Charsets.US_ASCII)
-        } catch (e: ActionException) {
-            throw e
+        val created = try {
+            f.createNewFile()
         } catch (e: Exception) { // IOException, SecurityException (Android's file permissions)
             throw ActionException("the app cannot write to $arbDir on this instrument (${e.message}); upload with the PC agent instead")
         }
+        if (!created) throw ActionException("${f.path} exists already; files are never overwritten: choose another name")
+        val mode = try {
+            f.writeText(text, Charsets.US_ASCII)
+            // the app's files are private (0600); the scope's own app, another user, must read it
+            if (!f.setReadable(true, false)) throw java.io.IOException("cannot make it readable for other apps")
+            val m = fileMode(f)
+            if (m != null && m and 0b000_000_100 == 0) throw java.io.IOException("mode ${octal(m)}, not readable for the scope's app")
+            m ?: 0b110_100_100
+        } catch (e: Exception) {
+            f.delete() // only the file this call has just created, unusable as it is
+            throw ActionException("the app could not write ${f.path} (${e.message}); upload with the PC agent instead")
+        }
         return Protocol.jsonContent(buildJsonObject {
             put("file", "$ARB_DIR/$file")
-            put("points", (a["values"] as JsonArray).size)
-            put("load_with", ":SOURce<n>:LOAD:ARBitrary \"C:/$file\"")
-            put("note", "set amplitude and offset before loading; changing :VOLTage:HIGH/LOW after loading " +
-                "de-synchronises two channels (docs/RIGOL_MHO900.md)")
+            put("original_points", (a["values"] as JsonArray).size)
+            put("written_points", ARB_POINTS)
+            put("mode", octal(mode))
+            put("load_with", ":SOURce<n>:LOAD:ARBitrary C:/$file")
+            put("note", ARB_NOTE)
         })
     }
 
@@ -246,7 +267,19 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
                 throw ActionException("refused: generator $name $arg on SOURce$n exceeds the limit ${fmtLimit(limit)} $unit set in the agent config; nothing was sent")
             }
         }
-        val content = rawScpi(command, timeoutS)
+        val content = if (arbLoadCheck(parts)) {
+            arbLoadLock.withLock {
+                val wait = arbLastLoad + ARB_LOAD_GAP_MS * 1_000_000 - System.nanoTime()
+                if (wait > 0) delay((wait + 999_999) / 1_000_000)
+                try {
+                    rawScpi(command, timeoutS)
+                } finally {
+                    arbLastLoad = System.nanoTime()
+                }
+            }
+        } else {
+            rawScpi(command, timeoutS)
+        }
         if (sets.isEmpty()) return content
         // the MHO900 clamps out-of-range values silently: say what it actually took
         val readback = LinkedHashMap<String, JsonElement>()
@@ -487,26 +520,78 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         const val NORM_POINTS = 1000 // NORM reads the screen: 1000 points
 
         // ARB upload: a plain list of numbers, written as a new file into the instrument's user folder,
-        // which :SOURce<n>:LOAD:ARBitrary reads as C:/.
+        // which :SOURce<n>:LOAD:ARBitrary reads as C:/. Field test on the MHO934 (docs/RIGOL_MHO900.md):
+        // only .csv files load (a .txt is silently ignored), only with exactly 16384 points ("Operation
+        // Failed!" otherwise), only with an unquoted path, and a load sent within ~1.5 s of the one before
+        // is dropped. None of this shows over SCPI.
         const val ARB_DIR = "/data/UserData"
         private val LOCAL_HOSTS = setOf("127.0.0.1", "localhost", "::1")
         @Volatile var arbDir = ARB_DIR // tests only
+        /** Permission bits of a file, read by the app (android.system.Os); null where unknown. */
+        @Volatile var fileMode: (java.io.File) -> Int? = { null }
         private val ARB_NAME_RE = Regex("^[a-z0-9][a-z0-9_-]{0,39}$")
-        const val ARB_MAX_POINTS = 16384 // verified on the MHO934
+        const val ARB_POINTS = 16384
         const val ARB_MIN_POINTS = 2
+        private const val ARB_MAX_ABS = 1e15
+        private val ARB_LOAD_RE = Regex("^:?SOUR(?:CE)?[12]?:LOAD:ARB(?:ITRARY)?$", RegexOption.IGNORE_CASE)
+        const val ARB_LOAD_GAP_MS = 1500L
+        const val ARB_NOTE = "Set amplitude and offset before loading. The scope gives no success signal over SCPI (the load " +
+            "always answers OK, the error queue stays empty, :LOAD:ARBitrary? names the file even if it was not " +
+            "loaded): check with a screenshot (delay_ms 800 shows the toast 'Operation Success!' or 'Operation " +
+            "Failed!') or by reading the waveform. A load within 1.5 s of another is dropped; the scpi tool waits " +
+            "for that. Changing :VOLTage:HIGH/LOW after loading de-synchronises two channels (docs/RIGOL_MHO900.md)."
 
-        /** The file: one number per line. Only finite numbers; nothing else ever goes into it. */
-        fun arbText(values: JsonElement?): String {
+        /** values (2..16384 finite numbers, one period) resampled to exactly ARB_POINTS points of one period
+         *  (linear interpolation, wrapping to the first value, so no duplicated end point) and scaled to -1..1.
+         *  The same arithmetic as the PC agent, so both write the same file. */
+        fun arbPoints(values: JsonElement?): DoubleArray {
             val list = values as? JsonArray
-            if (list == null || list.size !in ARB_MIN_POINTS..ARB_MAX_POINTS) throw ActionException("values: a list of $ARB_MIN_POINTS to $ARB_MAX_POINTS numbers")
-            val sb = StringBuilder()
-            for (v in list) {
-                val p = v as? JsonPrimitive
+            if (list == null || list.size !in ARB_MIN_POINTS..ARB_POINTS) throw ActionException("values: a list of $ARB_MIN_POINTS to $ARB_POINTS numbers")
+            val vals = DoubleArray(list.size) { i ->
+                val p = list[i] as? JsonPrimitive
                 val d = p?.takeIf { !it.isString && it !is JsonNull && it.content != "true" && it.content != "false" }?.content?.toDoubleOrNull()
-                if (d == null || !d.isFinite()) throw ActionException("values: only finite numbers")
-                sb.append(p.content).append('\n')
+                if (d == null || !d.isFinite() || kotlin.math.abs(d) > ARB_MAX_ABS) throw ActionException("values: only finite numbers, up to 1e15 in size")
+                d
             }
+            if (vals.min() == vals.max()) throw ActionException("values: all the same; a waveform needs at least two different values")
+            val n = vals.size
+            val out = DoubleArray(ARB_POINTS) { j ->
+                val pos = j.toLong() * n
+                val i = (pos / ARB_POINTS).toInt()
+                val r = (pos % ARB_POINTS).toInt()
+                val a = vals[i]
+                if (r == 0) a else a + (vals[(i + 1) % n] - a) * (r / ARB_POINTS.toDouble())
+            }
+            val lo = out.min()
+            val hi = out.max()
+            return DoubleArray(ARB_POINTS) { (out[it] - lo) / (hi - lo) * 2 - 1 }
+        }
+
+        /** -1..1 with 6 decimals, rounded half up exactly as the PC agent does. */
+        fun arbNumber(z: Double): String {
+            val k = Math.floor(z * 1e6 + 0.5).toLong()
+            val m = kotlin.math.abs(k)
+            return (if (k < 0) "-" else "") + (m / 1_000_000) + "." + (m % 1_000_000).toString().padStart(6, '0')
+        }
+
+        /** The file: one number per line (LF). Only numbers the driver formatted itself go into it. */
+        fun arbText(values: JsonElement?): String {
+            val sb = StringBuilder(ARB_POINTS * 10)
+            for (z in arbPoints(values)) sb.append(arbNumber(z)).append('\n')
             return sb.toString()
+        }
+
+        /** Refuses ARB loads the scope would ignore without any error; true if the command loads one. */
+        fun arbLoadCheck(parts: List<Pair<String, String>>): Boolean {
+            val loads = parts.filter { (h, _) -> ARB_LOAD_RE.matches(h) }
+            if (loads.size > 1) throw ActionException("refused: one :LOAD:ARBitrary per scpi call; the scope drops a load sent within 1.5 s of another")
+            for ((h, a) in loads) {
+                if (a.startsWith("\"") || a.startsWith("'")) throw ActionException("refused: the scope ignores a quoted path; send $h C:/<file>.csv without quotes")
+                if (!a.lowercase().endsWith(".csv")) {
+                    throw ActionException("refused: the scope loads only .csv files for :LOAD:ARBitrary (other files are ignored without an error)")
+                }
+            }
+            return loads.isNotEmpty()
         }
         const val MEASURE_RETRY_MS = 300L // the first value after a setting change is often invalid: one retry
 

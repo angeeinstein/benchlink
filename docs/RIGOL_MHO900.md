@@ -50,14 +50,39 @@ Behaviour found while driving the scope through benchlink, including its generat
   `ARB` the commands are accepted without error and ignored.
 - `:SOURce<n>:PHASe:SYNChronize` aligns the carriers only; the two internal modulation sources keep a
   fixed offset (about 8 % of the modulation period).
-- ARB files: plain text, one value per line, floats fine, 16384 points worked. The scope normalises
-  each file (min..max → the set amplitude/offset); absolute values in the file are ignored. Changing
+- ARB files (field test 2026-12-18, app 0.1.154; each result seen on the screen: toast and the
+  waveform on CH1):
+  - Only `.csv` loads. A `.txt` with the same content is silently ignored: no toast, no error, and
+    `:SOURce1:LOAD:ARBitrary?` still names the `.txt`.
+  - Exactly 16384 points. 100, 1024, 4096 and 8192 points give the toast "Operation Failed!".
+  - The path without quotes: `:SOURce1:LOAD:ARBitrary C:/benchlink_x.csv`. A quoted path answers OK
+    and is ignored.
+  - The scope's own app (uid 1000) must be able to read the file: an app's private file (0600) does
+    not load; 0644 does.
+  - One value per line (LF); integers (0..1000), decimals (-1..1) and exponent notation (2.441e-06)
+    all load. The scope normalises each file (min..max → the set amplitude/offset); absolute values
+    are ignored.
+  - A load sent right after another (same batch, no delay) is silently dropped; about 1.5 s between
+    loads works, also across SOURce1/SOURce2.
+  - There is no success signal over SCPI: the load always answers OK, `:SYSTem:ERRor?` stays empty,
+    and `:LOAD:ARBitrary?` can name a file that was not loaded. The toast "Operation Success!" or
+    "Operation Failed!" shows for 1-2 s; a screenshot about 800 ms after the load catches it.
+  - Names with `-` and 54-character file names load.
+
+  `upload_arb` follows all of this: it writes `benchlink_<name>.csv` with exactly 16384 points (any
+  2..16384 values resampled as one period by linear interpolation, scaled to -1..1, 6 decimals),
+  mode 0644, and the `scpi` tool refuses quoted or non-`.csv` load paths and more than one load per
+  call, and waits 1.5 s between loads. Changing
   `:VOLTage:HIGH`/`:LOW` after loading de-synchronises the two channels permanently (about 1/4
   period); `SYNChronize` and `:PHASe` do not fix it, re-loading both files and `SYNChronize` does.
   `AMPLitude`/`OFFSet` set before loading (and `OFFSet` changed after) are fine. The files have to
   be in `/data/UserData` on the scope (`C:/` for `:SOURce<n>:LOAD:ARBitrary`); SCPI cannot upload
   them. The driver's `upload_arb` (opt-in, `arb_upload = true`) writes such a file: the PC agent
-  with `adb push`, the Android app directly (to check on the instrument whether Android allows it).
+  with `adb push`, the Android app directly (it may write there, verified). Files of app versions up
+  to 0.1.154 (`.txt`, 0600, owned by the app) do not load and `adb shell` cannot remove them:
+  `adb root`, then `adb shell rm /data/UserData/benchlink_<name>.txt`.
+- XY figure from two files: upload X and Y, load SOURce1, wait 1.5 s (the `scpi` tool does), load
+  SOURce2, `:SOURce1:PHASe:SYNChronize`, then the XY display (below).
 - XY: `:TIMebase:XY:ENABle ON` opens the XY window next to the YT view; `:TIMebase:XY:X` and `:Y`
   select the channels. Lissajous figures and ARB drawings worked.
 - Edge trigger at 0 V on a slow, slightly noisy sine fires on the wrong slope about 25 % of the

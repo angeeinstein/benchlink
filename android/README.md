@@ -19,11 +19,16 @@ on the scope itself) when someone opens it in the dashboard, and nothing else of
 interface. Off unless switched on.
 
 **Arbitrary waveforms** for the generator: add `arb_upload = true` to the device in the config.
-The action `upload_arb` then writes a list of numbers as a new file `benchlink_<name>.txt` into the
-scope's `/data/UserData` (never overwriting); load it with the `scpi` tool (`load_with` in the
-result). Whether Android lets the app write there is checked on the first instrument; if not, the
-action says so and the PC agent can upload instead (it pushes the file with adb). The app writes
-only for the scope it runs on: with `arb_upload` the device's `host` must be `127.0.0.1`.
+The action `upload_arb` then writes a list of numbers as a new file `benchlink_<name>.csv` into the
+scope's `/data/UserData` (always 16384 points, readable for the scope's own app, never overwriting);
+load it with the `scpi` tool (`load_with` in the result) and check the result with a screenshot: the
+scope gives no success signal over SCPI (docs/RIGOL_MHO900.md). The app writes only for the scope it
+runs on: with `arb_upload` the device's `host` must be `127.0.0.1`; for a scope elsewhere the PC
+agent pushes the file with adb.
+
+Files written by app versions up to 0.1.154 (`benchlink_<name>.txt`, mode 0600, owned by the app)
+cannot be loaded, and `adb shell` cannot remove them; remove them as root:
+`adb root`, then `adb shell rm /data/UserData/benchlink_<name>.txt`.
 
 ## Install and configure
 

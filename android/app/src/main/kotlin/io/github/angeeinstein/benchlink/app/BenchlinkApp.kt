@@ -14,6 +14,7 @@ import io.github.angeeinstein.benchlink.core.ConfigException
 import io.github.angeeinstein.benchlink.core.Drivers
 import io.github.angeeinstein.benchlink.core.DeviceLink
 import io.github.angeeinstein.benchlink.core.Log
+import io.github.angeeinstein.benchlink.core.RigolDriver
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -90,6 +91,8 @@ object Settings {
 class BenchlinkApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // upload_arb reports (and checks) the permission bits of the file it wrote: the scope's app must read it
+        RigolDriver.fileMode = { f -> android.system.Os.stat(f.path).st_mode and 0b111_111_111 }
         val previous = Log.sink
         Log.sink = { level, tag, msg ->
             val prio = when (level) {

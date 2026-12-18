@@ -18,6 +18,7 @@ class AndroidCompatibilityTest {
         Regex("""groups\[\s*"""") to "named-group access groups[\"...\"] (Matcher.start(String) is API 26+)",
         Regex("""\.groups\.get\(\s*"""") to "named-group access groups.get(\"...\")",
         Regex("""java\.util\.Base64""") to "java.util.Base64 is API 26+ (use b64encode/b64decode, okio)",
+        Regex("""java\.nio\.file\.""") to "java.nio.file is API 26+ (use java.io.File)",
         Regex("""java\.time\.""") to "java.time is API 26+ (desugared only in :app, not on a plain JVM path)",
     )
 

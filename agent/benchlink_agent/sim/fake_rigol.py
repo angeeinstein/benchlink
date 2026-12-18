@@ -90,6 +90,8 @@ class FakeRigol:
         # generator setpoints; like the real MHO934, out-of-range values are clamped silently
         self.gen = {n: {"FUNC": "SIN", "FREQ": 1000.0, "AMPL": 5.0, "OFFS": 0.0, "HIGH": 2.5, "LOW": -2.5} for n in (1, 2)}
         self.arb_loaded: dict[int, str] = {}
+        self.arb_sent: dict[int, str] = {}
+        self.arb_last_load = -10.0
         self.la_enabled = 0
         self.wav = {"SOUR": "CHAN1", "MODE": "NORM", "FORM": "ASC", "POIN": 1000, "STAR": 1, "STOP": 1000}
         self.png = make_png()
@@ -302,13 +304,19 @@ class FakeRigol:
             return b"DC\n"
         if h == ":TRIG:NREJ?":
             return b"0\n"
-        m = re.match(r":SOUR(\d)?:LOAD:ARB$", h)
+        m = re.match(r":SOUR(\d)?:LOAD:ARB(\?)?$", h)
         if m:  # loads an ARB file the owner (or upload_arb) put into /data/UserData ("C:/...")
-            if not re.fullmatch(r'"C:/[^"/]+\.txt"', arg):
-                self.errors.append('-224,"Illegal parameter value"')
-            else:
-                self.arb_loaded[int(m.group(1) or 1)] = arg.strip('"')
-                self.gen[int(m.group(1) or 1)]["FUNC"] = "ARB"
+            n = int(m.group(1) or 1)
+            if m.group(2):  # like the MHO934: the last path sent, whether it loaded or not
+                return f"{self.arb_sent.get(n, '')}\n".encode()
+            # like the MHO934, never an error: a quoted path, another extension or a load within
+            # 1.5 s of the one before is just ignored
+            self.arb_sent[n] = arg
+            now = time.monotonic()
+            if re.fullmatch(r"C:/[^\"'/\s]+\.csv", arg, re.IGNORECASE) and now - self.arb_last_load >= 1.5:
+                self.arb_loaded[n] = arg
+                self.gen[n]["FUNC"] = "ARB"
+            self.arb_last_load = now
             return ok()
         m = re.match(r":SOUR(\d)?:(FUNC|FREQ|VOLT|VOLT:AMPL|VOLT:OFFS|VOLT:HIGH|VOLT:LOW)(\?)?$", h)
         if m:
