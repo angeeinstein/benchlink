@@ -292,8 +292,12 @@ jobs:
         include:
           - api: 25
             name: Android 7.1, as the MHO900
+            gpu: swiftshader_indirect
+          # rendering in the guest: with swiftshader_indirect the Android 6 image's media server crashes
+          # now and then in goldfish_dma_write while camera frames go through the emulated GPU
           - api: 23
             name: Android 6, as old phones
+            gpu: guest
     env:
       WRANGLER_SEND_METRICS: "false"
       CI: "1"
@@ -333,7 +337,7 @@ jobs:
           arch: x86_64
           target: default
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front emulated
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front emulated
           script: agent/.venv/bin/python e2e/android_check.py app-debug.apk app-debug-update.apk
       - name: wrangler logs
         if: failure()
