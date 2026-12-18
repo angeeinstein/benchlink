@@ -20,13 +20,37 @@ describe("audit log text", () => {
     expect(g.map((x) => x.count)).toEqual([1, 1, 1, 1]);
   });
   it("names the dashboard and Claude", () => {
-    expect(whoText(row(1, "run"))).toBe("dashboard · alice");
-    expect(whoText(row(1, "run", { caller: "alice", tool: "call" }))).toBe("Claude · alice · call");
+    expect(whoText(row(1, "run"))).toBe("Dashboard (alice)");
+    expect(whoText(row(1, "run", { caller: "alice", tool: "call" }))).toBe("Claude (alice)");
+    expect(whoText(row(1, "scpi", { caller: "alice", tool: "scpi" }))).toBe("Claude (alice), raw SCPI");
   });
   it("shows one time, or the span of a run", () => {
     const now = new Date().toISOString();
-    expect(whenText(now, now, 1, 5)).toBe("just now · 5 ms");
-    expect(whenText(now, now, 3, 5)).toBe("just now");
-    expect(whenText(now, new Date(Date.now() - 600_000).toISOString(), 3, 5)).toBe("10 min ago – just now");
+    expect(whenText(now, now, 1)).toBe("just now");
+    expect(whenText(now, now, 3)).toBe("just now");
+    expect(whenText(now, new Date(Date.now() - 600_000).toISOString(), 3)).toBe("10 min ago – just now");
+  });
+});
+
+describe("plain-language labels", () => {
+  it("writes arguments and event data as text", async () => {
+    const { argsText, eventText, valueText } = await import("../app/src/labels");
+    expect(argsText({ enabled: true, voltage_v: 5 })).toBe("Enabled: yes, Voltage v: 5");
+    expect(argsText('{"channel":1}')).toBe("Channel: 1");
+    expect(argsText("{}")).toBe("");
+    expect(eventText({ message: "limit hit", v: 3 })).toBe("limit hit");
+    expect(eventText({ v: 3 })).toBe("V: 3");
+    expect(valueText([1, 2])).toBe("1, 2");
+    expect(valueText({ a: { b: 1 } })).toBe('{"a":{"b":1}}');
+  });
+});
+
+describe("STOP ALL result", () => {
+  it("tells stopped, offline and failed devices apart", async () => {
+    const { stopSummary } = await import("../app/src/labels");
+    expect(stopSummary({ psu: { ok: true }, cam: { ok: false, error: "device 'cam' is offline" }, scope: { ok: false, error: "timeout" } }))
+      .toBe("Emergency stop FAILED for scope (timeout). Stopped: psu. Offline, so not reachable (check them on the bench): cam.");
+    expect(stopSummary({ psu: { ok: true } })).toBe("Stopped: psu.");
+    expect(stopSummary({})).toBe("No devices to stop.");
   });
 });

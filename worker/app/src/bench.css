@@ -52,3 +52,5 @@ details.manage>summary{font-weight:600;cursor:pointer}
   .bgrid.editing .bth,.bgrid.editing .bframe .fl{cursor:default}
   .library{position:fixed;inset:auto 0 calc(var(--nav-h) + env(safe-area-inset-bottom)) 0;width:auto;max-height:65vh;border-radius:16px 16px 0 0;z-index:30;box-shadow:0 -6px 24px rgba(0,0,0,.25)}
 }
+
+@media (pointer:coarse){.bth button{min-height:40px;min-width:40px}.bframe .fl button{min-height:40px;min-width:40px}}

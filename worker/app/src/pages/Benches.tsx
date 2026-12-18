@@ -2,13 +2,13 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, type BenchSummary } from "../api";
 import { navigate } from "../router";
-import { ago } from "../util";
+import { ago, errText } from "../util";
 
 export function BenchesPage() {
   const [benches, setBenches] = useState<BenchSummary[] | null>(null);
   const [err, setErr] = useState("");
   const [name, setName] = useState("");
-  useEffect(() => { api.benches().then(setBenches, (e) => setErr(String(e))); }, []);
+  useEffect(() => { api.benches().then(setBenches, (e) => setErr(errText(e))); }, []);
 
   async function create(ev: Event) {
     ev.preventDefault();

@@ -20,6 +20,7 @@ import {
 import { appUpdateFile } from "./appupdate";
 import * as benches from "./benches";
 import { consentPage, loginPage, messagePage } from "./dashboard";
+import { safeNext } from "./nextpath";
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries, listPanelDevices } from "./devices";
 import type { Env } from "./env";
@@ -122,13 +123,15 @@ app.get("/callback", async (c) => {
 
 app.get("/login", async (c) => {
   const state = crypto.randomUUID();
-  const signed = await sign(c.env.COOKIE_ENCRYPTION_KEY, { state, exp: Date.now() + 600_000 });
+  // the app page that was asked for, so the login leads back to it (nextpath.ts: app pages only)
+  const next = safeNext(c.req.query("next"));
+  const signed = await sign(c.env.COOKIE_ENCRYPTION_KEY, { state, exp: Date.now() + 600_000, ...(next ? { next } : {}) });
   const h = new Headers({ "Set-Cookie": cookie(LOGIN_STATE_COOKIE, signed, 600) });
   return redirect(githubAuthorizeUrl(c.env, new URL("/callback/dashboard", c.req.url).href, state), h);
 });
 
 app.get("/callback/dashboard", async (c) => {
-  const saved = await verify<{ state: string; exp: number }>(c.env.COOKIE_ENCRYPTION_KEY, getCookie(c.req.raw, LOGIN_STATE_COOKIE));
+  const saved = await verify<{ state: string; exp: number; next?: string }>(c.env.COOKIE_ENCRYPTION_KEY, getCookie(c.req.raw, LOGIN_STATE_COOKIE));
   const clear = new Headers({ "Set-Cookie": cookie(LOGIN_STATE_COOKIE, "", 0) });
   if (!saved || saved.exp < Date.now() || saved.state !== c.req.query("state")) {
     return html(loginPage("Login expired or invalid. Please try again."), 400, clear);
@@ -145,7 +148,7 @@ app.get("/callback/dashboard", async (c) => {
     return html(loginPage(`GitHub user ${user.login} is not allowed.`), 403, clear);
   }
   clear.append("Set-Cookie", await createSession(c.env, user.login));
-  return redirect("/", clear);
+  return redirect(safeNext(saved.next) ?? "/", clear);
 });
 
 app.post("/logout", async (c) => {
@@ -197,7 +200,11 @@ const PUBLIC_APP_FILES = /^\/app\/(icon\.svg|icon-(192|512)\.png|icon-maskable-5
 
 async function serveApp(c: { env: Env; req: { raw: Request; url: string } }): Promise<Response> {
   const publicFile = PUBLIC_APP_FILES.test(new URL(c.req.url).pathname);
-  if (!publicFile && !(await readSession(c.env, c.req.raw))) return redirect("/login");
+  if (!publicFile && !(await readSession(c.env, c.req.raw))) {
+    const u = new URL(c.req.url);
+    const next = safeNext(u.pathname + u.search);
+    return redirect(next ? "/login?next=" + encodeURIComponent(next) : "/login");
+  }
   if (!c.env.ASSETS) return html(messagePage("benchlink", "The app is not built: run npm run build in worker/app (wrangler dev and deploy do it)."), 503);
   const url = new URL(c.req.url);
   const isAsset = url.pathname.startsWith("/app/assets/") || publicFile;

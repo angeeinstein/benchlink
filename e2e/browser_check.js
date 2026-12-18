@@ -29,6 +29,22 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
   // the addresses of the earlier server-rendered pages lead into the app
   await page.goto(`${HUB}/activity?device=x`);
   check("browser: old page addresses lead into the app", page.url() === `${HUB}/app/activity?device=x`, page.url());
+  // an app page opened without a session: the login leads back to it, not to the device list
+  {
+    const fresh = await browser.newContext();
+    const fp = await fresh.newPage();
+    fp.on("pageerror", (e) => errors.push("app (fresh session): " + e));
+    await fp.goto(`${HUB}/app/activity?device=x&errors=1`);
+    await fp.waitForURL(`${HUB}/app/activity?device=x&errors=1`, { timeout: 15000 }).catch(() => {});
+    check("browser: a page opened without a session comes back after the login", fp.url() === `${HUB}/app/activity?device=x&errors=1`, fp.url());
+    // the session ends while the page is open (12 h): one notice with a way back, not a bare error
+    await fp.route("**/dashboard/api/**", (r) => r.fulfill({ status: 401, body: "" }));
+    await fp.locator(".chips .chip", { hasText: "Errors only" }).click();
+    let href = "";
+    for (let i = 0; i < 30 && !href.startsWith("/login?next="); i++) { href = (await fp.locator("[data-signed-out] a").getAttribute("href").catch(() => "")) || ""; if (!href) await fp.waitForTimeout(200); }
+    check("browser: an expired sign-in says so and offers to sign in again on this page", href === "/login?next=" + encodeURIComponent("/app/activity?device=x"), href);
+    await fresh.close();
+  }
 
   // Pages opened right after the simulated supply connected, before its first telemetry message
   // (the agent sends the first batch telemetry_interval_s = 5 s after connecting).
@@ -290,7 +306,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the app's device card shows live values", await until(async () => (await card.locator('[data-ch="out1.v"]').count()) === 1));
     check("browser: an on/off channel is shown as ON or OFF, not 1 or 0", await until(async () => ["ON", "OFF"].includes(((await card.locator('[data-ch="out1.on"] b').textContent().catch(() => "")) || "").trim())));
     await card.locator("button.stop").tap();
-    check("browser: the app's STOP on a card stops that device", await until(async () => (await status()).enabled === false) && await until(async () => (await card.textContent()).includes("stopped")));
+    check("browser: the app's STOP on a card stops that device", await until(async () => (await status()).enabled === false) && await until(async () => (await card.textContent()).includes("Stopped")));
     // the app's device page: open it from the card, use the power panel and an action
     await card.locator("a.btn", { hasText: "Open" }).tap();
     await ap.waitForURL(`${HUB}/app/devices/${psu}`);
@@ -345,13 +361,13 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: ...and are usable again when it is changed back", await until(async () => { await ap.locator(".top .brand").tap(); await ap.goBack(); return await until(async () => (await psw.count()) === 1 && await psw.isEnabled(), 6000); }, 20000));
     await ap.locator(".top .brand").tap();
     await ap.locator(".tabs a", { hasText: "Activity" }).tap();
-    check("browser: the app's activity page lists the stop", await until(async () => (await ap.locator(".entry", { hasText: psu }).filter({ hasText: "emergency_stop" }).count()) > 0));
+    check("browser: the app's activity page lists the stop", await until(async () => (await ap.locator(".entry", { hasText: psu }).filter({ hasText: "Emergency stop" }).count()) > 0));
     // quick filters: who made the requests
     await ap.locator(".chips .chip", { hasText: "Dashboard" }).tap();
     const whoLines = async () => ap.locator(".log .entry > .mut").allTextContents();
-    check("browser: the Dashboard filter shows only the dashboard's requests", await until(async () => ap.url().includes("source=dashboard") && (await whoLines()).length > 0 && (await whoLines()).every((t) => t.startsWith("dashboard ·"))));
+    check("browser: the Dashboard filter shows only the dashboard's requests", await until(async () => ap.url().includes("source=dashboard") && (await whoLines()).length > 0 && (await whoLines()).every((t) => t.startsWith("Dashboard ("))));
     await ap.locator(".chips .chip", { hasText: "Claude" }).tap();
-    check("browser: the Claude filter leaves out the dashboard's requests", await until(async () => ap.url().includes("source=claude") && (await ap.locator(".log .entry > .mut", { hasText: "dashboard ·" }).count()) === 0));
+    check("browser: the Claude filter leaves out the dashboard's requests", await until(async () => ap.url().includes("source=claude") && (await ap.locator(".log .entry > .mut", { hasText: "Dashboard (" }).count()) === 0));
     const fits = async () => ap.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
     check("browser: on a phone the activity page is no wider than the screen (long error texts wrap)", await fits());
     // another filter whose answer fails: the rows of the earlier filter are not shown under it
@@ -387,7 +403,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: a device added in the app shows its new key once", await until(async () => (await nk.count()) === 1 && (await nk.textContent()).includes(nid)));
     const appKey = ((await nk.locator("[data-key]").textContent()) || "").trim();
     await nk.locator("select").selectOption("sim_psu");
-    const [adl] = await Promise.all([ap.waitForEvent("download"), nk.locator("a", { hasText: "Download agent config" }).tap()]);
+    const [adl] = await Promise.all([ap.waitForEvent("download"), nk.locator("a", { hasText: "Download configuration file" }).tap()]);
     const adlPath = process.env.BENCHLINK_DOWNLOAD_PATH || "/tmp/benchlink-download.toml"; // browser_check.py loads it with the agent
     await adl.saveAs(adlPath);
     const acfg = fs.readFileSync(adlPath, "utf8");
@@ -487,10 +503,10 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     // a warning (a refused setpoint) is shown, and a person can dismiss it; it stays in the activity
     await api("set_output", { voltage_v: 30 }); // above the hard limit (25 V): refused, a warning
     const warn = devPage.locator(".devhead .alert:not(.alarm)");
-    check("browser: a warning shows in the banner", await until(async () => (await warn.count()) === 1 && (await warn.textContent()).includes("setpoint_refused"), 10000));
+    check("browser: a warning shows in the banner", await until(async () => (await warn.count()) === 1 && (await warn.textContent()).includes("Setpoint refused"), 10000));
     await warn.locator("[data-dismiss]").click();
     check("browser: Dismiss hides it", await until(async () => (await warn.count()) === 0, 10000));
-    check("browser: ...and it stays in the device's activity", (await devPage.locator("#recent").textContent()).includes("setpoint_refused"));
+    check("browser: ...and it stays in the device's activity", (await devPage.locator("#recent").textContent()).includes("Setpoint refused"));
     await devPage.close();
   }
   // App update card: a stand-in for the Android app's dashboard-only app_update (e2e/update_standin.py)

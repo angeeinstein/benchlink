@@ -3,18 +3,19 @@
 // device, for "Import device file…" in the agent window. The device type decides the driver lines.
 import { useEffect, useMemo, useState } from "preact/hooks";
 
-export interface NewKeyInfo { device_id: string; key: string; label?: string; hub_url: string }
+export interface NewKeyInfo { device_id: string; key: string; label?: string; hub_url: string; type?: DeviceType; existing?: boolean }
 
 const TYPES = [
-  ["rigol_mho", "Rigol MHO900 oscilloscope"],
-  ["rigol_mho_app", "Rigol MHO900, benchlink app on the scope itself"],
-  ["rigol_sim", "Simulated Rigol scope (built into the agent)"],
-  ["scpi_raw", "Other SCPI instrument"],
-  ["sim_psu", "Simulated power supply"],
-  ["camera", "Camera (webcam, Raspberry Pi camera)"],
+  ["rigol_mho", "Rigol MHO900 oscilloscope, through a PC (benchlink agent)"],
+  ["rigol_mho_app", "Rigol MHO900 oscilloscope, benchlink app on the scope itself"],
+  ["scpi_raw", "Other SCPI instrument, through a PC"],
   ["camera_app", "Camera: Android phone with the benchlink app"],
+  ["camera", "Camera on a PC (webcam, Raspberry Pi camera)"],
+  ["rigol_sim", "Simulated Rigol scope (for testing, no instrument)"],
+  ["sim_psu", "Simulated power supply (for testing)"],
 ] as const;
-type DeviceType = (typeof TYPES)[number][0];
+const TESTING = new Set(["rigol_sim", "sim_psu"]);
+export type DeviceType = (typeof TYPES)[number][0];
 
 const q = (s: string) => '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t") + '"';
 
@@ -51,8 +52,21 @@ export function agentConfig(k: NewKeyInfo, t: DeviceType, today = new Date().toI
   return L.join("\n") + "\n";
 }
 
+/** Which kind of device: decides the lines of its configuration file and how it connects. */
+export function DeviceTypeSelect({ value, onChange }: { value: DeviceType; onChange: (t: DeviceType) => void }) {
+  const opt = ([v, l]: readonly [DeviceType, string]) => <option value={v}>{l}</option>;
+  return (
+    <select value={value} onChange={(e) => onChange((e.target as HTMLSelectElement).value as DeviceType)} data-type>
+      {TYPES.filter(([v]) => !TESTING.has(v)).map(opt)}
+      <optgroup label="For testing">{TYPES.filter(([v]) => TESTING.has(v)).map(opt)}</optgroup>
+    </select>
+  );
+}
+
+const RELEASES = "https://github.com/angeeinstein/benchlink/releases";
+
 export function NewKey({ info, onClose }: { info: NewKeyInfo; onClose: () => void }) {
-  const [type, setType] = useState<DeviceType>(guessType(info.device_id));
+  const [type, setType] = useState<DeviceType>(info.type ?? guessType(info.device_id));
   const [copied, setCopied] = useState(false);
   const href = useMemo(() => URL.createObjectURL(new Blob([agentConfig(info, type)], { type: "application/toml" })), [info, type]);
   useEffect(() => () => URL.revokeObjectURL(href), [href]);
@@ -60,19 +74,30 @@ export function NewKey({ info, onClose }: { info: NewKeyInfo; onClose: () => voi
     try { await navigator.clipboard.writeText(info.key); setCopied(true); setTimeout(() => setCopied(false), 2000); }
     catch { /* no clipboard (e.g. plain http): the key can still be selected */ }
   }
+  const app = type === "rigol_mho_app" || type === "camera_app";
   return (
     <section class="card newkey" role="alert">
-      <h2>New key for <span class="mono">{info.device_id}</span></h2>
-      <p>Copy it now: it is shown only once and cannot be recovered.</p>
-      <div class="keybox"><code class="key" data-key>{info.key}</code><button type="button" onClick={copy}>{copied ? "Copied" : "Copy"}</button></div>
-      <div class="agentcfg">
-        <label>Device type <select value={type} onChange={(e) => setType((e.target as HTMLSelectElement).value as DeviceType)}>{TYPES.map(([v, l]) => <option value={v}>{l}</option>)}</select></label>
-        <a class="btn primary" download={`benchlink-${info.device_id}.toml`} href={href}>Download agent config</a>
-      </div>
-      <p class="mut small">{type === "rigol_mho_app" || type === "camera_app"
-        ? <>Then {type === "camera_app" ? <>download it on the phone and open it with <b>Import configuration…</b> in the benchlink app, or hand it over</> : "hand it to the app on the scope"} with the setup script (<a href="https://github.com/angeeinstein/benchlink/blob/main/android/README.md" target="_blank" rel="noopener">how</a>).</>
-        : <>Then use <b>Import device file…</b> in the benchlink agent window.</>} The file contains the key: delete it after importing. Or put the key into <code>agent.toml</code> yourself (<code>key = "…"</code>, <code>key_env</code> or <code>key_file</code>). Revoke an older key once the agent uses this one.</p>
-      <div class="row"><button type="button" onClick={onClose}>Done, I have stored the key</button></div>
+      <h2>{info.existing ? "New key for " : "Connect "}<span class="mono">{info.device_id}</span></h2>
+      <ol class="steps">
+        <li><label>What is it? <DeviceTypeSelect value={type} onChange={setType} /></label></li>
+        <li>
+          <a class="btn primary" download={`benchlink-${info.device_id}.toml`} href={href}>Download configuration file</a>
+          <span class="mut small hint">It holds the device's key and is offered only now: keep it private, delete it once imported.</span>
+        </li>
+        <li>{type === "camera_app"
+          ? <>On the phone: install the <a href={RELEASES + "/tag/android-latest"} target="_blank" rel="noopener">benchlink app</a>, download this file there and open it with <b>Import configuration…</b>; then tap <b>Allow camera</b>.</>
+          : type === "rigol_mho_app"
+            ? <>Hand the file to the app on the scope with the setup script from a PC, or open it there with <b>Import configuration…</b> (<a href="https://github.com/angeeinstein/benchlink/blob/main/android/README.md" target="_blank" rel="noopener">how</a>).</>
+            : <>On the PC: start the <a href={RELEASES + "/tag/agent-latest"} target="_blank" rel="noopener">benchlink agent</a>, click <b>Import device file…</b>{type === "rigol_mho" || type === "scpi_raw" ? ", enter the instrument's IP address" : ""} and <b>Start agent</b>.</>}
+          {" "}The device then shows as online here.</li>
+      </ol>
+      <details class="adv">
+        <summary class="mut small">Advanced: the key itself</summary>
+        <p class="mut small">Shown only now. Use it instead of the file in your own <code>agent.toml</code> ({app ? "the app takes the whole file" : <><code>key = "…"</code>, <code>key_env</code> or <code>key_file</code></>}).</p>
+        <div class="keybox"><code class="key" data-key>{info.key}</code><button type="button" onClick={copy}>{copied ? "Copied" : "Copy"}</button></div>
+      </details>
+      {info.existing && <p class="mut small">The older key keeps working until you revoke it below: revoke it once the device uses this one.</p>}
+      <div class="row"><button type="button" onClick={onClose}>Done</button></div>
     </section>
   );
 }

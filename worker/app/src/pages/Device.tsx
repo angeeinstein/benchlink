@@ -4,22 +4,23 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { foldRuns, whenText, whoText } from "../activityText";
 import { Manage } from "./DeviceManage";
 import BLP, { type PanelDev } from "virtual:panels";
-import { api, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
+import { api, HttpError, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
 import { ContentItems, Result, Zoomable } from "../components/Content";
 import { AlertBanner } from "../components/AlertBanner";
 import { PanelMount } from "../components/PanelMount";
 import { TeleChart, type Pt } from "../components/TeleChart";
-import { ago, every, fmtChannel, isOnOff } from "../util";
+import { ago, errText, every, fmtChannel, isOnOff } from "../util";
+import { ACCESS_HELP, ACCESS_LABEL, argsText, callerText, eventText, human, levelText } from "../labels";
 
-const human = (n: string) => n.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 const accessOf = (a: ActionSpec): Access => a.access ?? "normal";
 
 /** Runs an action as a person in the dashboard: asks first for confirm/explicit actions. */
 async function run(device: string, a: ActionSpec, args: Record<string, unknown>, opts: { history?: boolean } = {}): Promise<CallResult> {
   const access = accessOf(a);
   if (access === "explicit" || a.confirm) {
-    const what = a.name + (Object.keys(args).length ? " " + JSON.stringify(args) : "");
-    if (!confirm((access === "explicit" ? `'${a.name}' is protected (explicit confirmation).\n\n` : "") + `Run ${what}?`)) return { ok: false, cancelled: true, error: "cancelled" };
+    const what = argsText(args);
+    if (!confirm(`Run “${a.ui?.label ?? human(a.name)}” on ${device}?` + (what ? `\n\n${what.split(", ").join("\n")}` : "") +
+      (access === "explicit" ? `\n\nThis action is set to “${ACCESS_LABEL.explicit}”, so it asks first.` : ""))) return { ok: false, cancelled: true, error: "cancelled" };
   }
   return api.call(device, a.name, args, { history: opts.history, confirmed: access === "explicit" });
 }
@@ -33,10 +34,11 @@ export function DevicePage({ id }: { id: string }) {
   // answers for another device (the page moved on) are dropped
   const current = useRef(id);
   current.current = id;
-  const load = () => { const want = id; return api.device(want).then((x) => { if (current.current === want) { setD(x); setErr(""); } }, (e) => { if (current.current === want) setErr(String(e)); }); };
+  const load = () => { const want = id; return api.device(want).then((x) => { if (current.current === want) { setD(x); setErr(""); } }, (e) => { if (current.current === want) setErr(e instanceof HttpError && e.status === 404 ? `There is no device '${want}' (any more): it may have been deleted.` : errText(e)); }); };
   useEffect(() => { setD(null); load(); }, [id]);
   // state, newest values and alert every 3 s while the tab is visible
-  const poll = () => fetch("/dashboard/api/devices?id=" + encodeURIComponent(id)).then((r) => r.json()).then((x: DeviceSummary[]) => x[0] && setLive(x[0])).catch(() => {});
+  const poll = () => api.deviceSummary(id).then((x) => { if (x) setLive(x); }, () => {});
+  const [stopState, setStopState] = useState<{ text: string; cls: string } | null>(null);
   useEffect(() => every(3000, poll), [id]);
   // the manifest can change when the device (re)connects, e.g. the first time: load the details again
   const wasOnline = useRef<boolean | undefined>(undefined);
@@ -57,13 +59,19 @@ export function DevicePage({ id }: { id: string }) {
   const view = actions.find((a) => a.name === "screenshot") ?? (m?.traits?.includes("camera/1") ? actions.find((a) => a.name === "capture") : undefined);
   const panels = m ? BLP.panelsFor(dev, "device") : [];
   const covered = new Set(panels.flatMap((p) => BLP.covers(p)));
-  const addLog = (action: string, args: unknown, res: CallResult) => setLog((l) => [{ action, args, res, at: new Date().toLocaleTimeString() }, ...l].slice(0, 15));
+  // every request also shows in "Recent requests and events": load it again after one
+  const addLog = (action: string, args: unknown, res: CallResult) => { setLog((l) => [{ action, args, res, at: new Date().toLocaleTimeString() }, ...l].slice(0, 15)); load(); };
   const afterRun = (a: ActionSpec, res: CallResult) => { if (res.ok && !a.mutating) setHistKey((k) => k + 1); };
 
   async function stop() {
+    if (stopState?.cls === "mut") return;
+    setStopState({ text: "Stopping…", cls: "mut" });
     const r = await api.estop(id);
-    const res = "results" in r && r.results ? r.results[id] : (r as CallResult);
-    addLog("emergency_stop", {}, res ?? { ok: false, error: "no answer" });
+    const res = ("results" in r && r.results ? r.results[id] : (r as CallResult)) ?? { ok: false, error: "no answer" };
+    setStopState(res.ok ? { text: "Stopped ✓ " + new Date().toLocaleTimeString(), cls: "ok" }
+      : /offline/i.test(res.error ?? "") ? { text: "Offline: benchlink cannot reach it, check it on the bench.", cls: "bad" }
+      : { text: "Stop FAILED: " + (res.error ?? "unknown error"), cls: "bad" });
+    addLog("emergency_stop", {}, res);
   }
 
   return (
@@ -71,20 +79,20 @@ export function DevicePage({ id }: { id: string }) {
       <section class="card devhead">
         <div class="row" style="justify-content:space-between;align-items:flex-start">
           <div style="min-width:0;flex:1">
-            <h1 class="devtitle"><span class={"dot" + (online ? " on" : "")} />{id} {d.device.label && <span class="mut lbl">{d.device.label}</span>}</h1>
+            <h1 class="devtitle"><span class={"dot" + (online ? " on" : "")} />{d.device.label || id} {d.device.label && <span class="mut lbl mono">{id}</span>}</h1>
             <div class="mut meta">
               {online ? <span class="ok">online{d.device.connected_since ? " since " + ago(d.device.connected_since) : ""}</span> : <span class="bad">offline · seen {ago(d.device.last_seen)}</span>}
-              {m ? ` · ${m.vendor} ${m.model}` : " · never connected"}{m?.kind ? ` · ${m.kind}` : ""}
+              {m ? ` · ${m.vendor} ${m.model}` : " · waiting for its first connection"}{m?.kind ? ` · ${human(m.kind)}` : ""}
             </div>
             <div class="badges">
-              <span class={"badge" + (readOnly ? " warn" : "")}>{readOnly ? "read-only" : "read/write"}</span>
-              {(m?.traits ?? []).map((t) => <span class="badge" title="a shared convention this device follows">{t}</span>)}
+              <span class={"badge" + (readOnly ? " warn" : "")} title={readOnly ? "Claude and this page can only read (Manage → Allow writes)" : "Claude and this page may change the instrument"}>{readOnly ? "read-only" : "read/write"}</span>
             </div>
             {m?.description && <p class="mut desc">{m.description}</p>}
             <AlertBanner id={id} alert={alert} onDismissed={() => { poll(); load(); }} />
           </div>
           <div class="headbtns">
-            <button class="stop big" onClick={stop}>STOP</button>
+            <button class="stop big" onClick={stop} disabled={stopState?.cls === "mut"}>STOP</button>
+            {stopState && <span class={"small stopstate " + stopState.cls} role="status">{stopState.text}</span>}
             {m?.remote_screen && online && <a class="btn" href={"/app/devices/" + encodeURIComponent(id) + "/screen"} data-remote-screen>Remote screen</a>}
           </div>
         </div>
@@ -110,7 +118,7 @@ export function DevicePage({ id }: { id: string }) {
               <h2>Output</h2>
               {log.map((e) => (
                 <div class="logentry">
-                  <div><b>{human(e.action)}</b> <span class="mono mut">{JSON.stringify(e.args)}</span> <span class={e.res.ok ? "ok" : "bad"}>{e.res.ok ? "ok" : "error"}</span> <span class="mut">· {e.res.duration_ms ?? 0} ms · {e.at}</span></div>
+                  <div><b>{human(e.action)}</b> <span class="mut">{argsText(e.args)}</span> <span class={e.res.ok ? "ok" : "bad"}>{e.res.ok ? "ok" : "error"}</span> <span class="mut" title={(e.res.duration_ms ?? 0) + " ms"}>· {e.at}</span></div>
                   <Result res={e.res} />
                 </div>
               ))}
@@ -126,23 +134,26 @@ export function DevicePage({ id }: { id: string }) {
 
       <History id={id} key={histKey} />
       <section class="card" id="recent">
-        <h2>Recent requests and events</h2>
+        <h2>Activity</h2>
+        <p class="mut small" style="margin-top:-6px">Recent requests (from Claude and this dashboard) and events of this device.</p>
         <div class="log">
           {foldRuns(d.audit).map(({ row: a, count, oldest }) => (
             <div class={"entry" + (a.ok ? "" : " err")} data-count={count}>
-              <div class="l1"><span class="act">{a.action}</span>{count > 1 && <span class="badge" title={`${count} identical requests in a row`}>×{count}</span>}<span class={a.ok ? "ok" : "bad"}>{a.ok ? "ok" : "error"}</span><span class="mut" style="margin-left:auto">{whenText(a.ts, oldest, count, a.duration_ms)}</span></div>
+              <div class="l1"><span class="act" title={a.action}>{human(a.action)}</span>{count > 1 && <span class="badge" title={`${count} identical requests in a row`}>×{count}</span>}<span class={a.ok ? "ok" : "bad"}>{a.ok ? "ok" : "error"}</span><span class="mut" style="margin-left:auto" title={new Date(a.ts).toLocaleString() + " · " + a.duration_ms + " ms"}>{whenText(a.ts, oldest, count)}</span></div>
               <div class="mut">{whoText(a)}</div>
+              {a.args && a.args !== "{}" && <div class="args">{argsText(a.args).slice(0, 160)}</div>}
               {!a.ok && a.error && <div class="bad">{a.error.slice(0, 200)}</div>}
             </div>
           ))}
           {d.events.map((ev) => (
-            <div class="entry"><div class="l1"><span class={"act lv-" + (ev.level ?? "info")}>{ev.name}</span><span class={"lv-" + (ev.level ?? "info")}>{ev.level ?? "info"}</span><span class="mut" style="margin-left:auto">{ago(ev.ts)}</span></div><div class="args">{JSON.stringify(ev.data).slice(0, 200)}</div></div>
+            <div class="entry"><div class="l1"><span class={"act lv-" + (ev.level ?? "info")} title={ev.name}>{human(ev.name)}</span><span class={"lv-" + (ev.level ?? "info")}>{levelText(ev.level)}</span><span class="mut" style="margin-left:auto" title={new Date(ev.ts).toLocaleString()}>{ago(ev.ts)}</span></div><div class="args">{eventText(ev.data).slice(0, 300)}</div></div>
           ))}
           {!d.audit.length && !d.events.length && <p class="mut">Nothing yet.</p>}
         </div>
         <p><a href={"/app/activity?device=" + encodeURIComponent(id)}>All activity of {id} →</a></p>
       </section>
       <Manage d={d} readOnly={readOnly} onChange={() => { load(); poll(); }} />
+      {m?.traits?.length ? <p class="mut small">Capabilities: {m.traits.join(", ")} (shared conventions this device follows)</p> : null}
     </div>
   );
 }
@@ -271,11 +282,6 @@ function Telemetry({ id, channels, latest }: { id: string; channels: { name: str
 }
 
 // -- actions: grouped forms ---------------------------------------------------------------------------
-const ACCESS_BADGE: Record<string, [string, string]> = {
-  explicit: ["asks first", "runs only after an explicit confirmation; Claude needs confirm: true, which it may only use when you asked for exactly this"],
-  dashboard: ["dashboard only", "only a person in the dashboard may run this, never Claude"],
-  none: ["on the device only", "cannot be run through benchlink"],
-};
 function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string; actions: ActionSpec[]; covered: Set<string>; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult, inline?: boolean) => void }) {
   const groups = useMemo(() => {
     const g = new Map<string, ActionSpec[]>();
@@ -284,10 +290,16 @@ function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string
     for (const list of g.values()) list.sort((x, y) => (x.ui?.order ?? 0) - (y.ui?.order ?? 0));
     return [...g.entries()];
   }, [actions]);
-  if (!actions.length) return <section class="card" id="actions"><h2>Actions</h2><p class="mut">No manifest yet: the device has never connected.</p></section>;
+  if (!actions.length) return (
+    <section class="card" id="actions"><h2>Actions</h2>
+      <p class="mut">No actions yet: they appear once the device has connected. Start the benchlink agent (PC) or the benchlink app (instrument or phone) with this device's configuration file. Lost it? Manage → New key gives a new one.</p>
+    </section>
+  );
   return (
     <section class="card" id="actions">
       <h2>Actions</h2>
+      {!online ? <p class="notice small" data-actions-note>The device is offline: actions can run again once its agent connects.</p>
+        : readOnly ? <p class="notice small" data-actions-note>Read-only: actions that change the instrument are off (Manage → Allow writes).</p> : null}
       {groups.map(([g, list]) => {
         const inPanel = list.every((a) => covered.has(a.name));
         return (
@@ -327,12 +339,14 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
   const [busy, setBusy] = useState(false);
   const [inline, setInline] = useState<CallResult | null>(null);
   const access = accessOf(a);
-  const why = access === "none" ? "only on the device itself" : a.mutating && readOnly ? "the device is read-only" : !online ? "the device is offline" : "";
+  const why = access === "none" ? "Off: cannot be run through benchlink (Manage → Who may run what)" : a.mutating && readOnly ? "The device is read-only" : !online ? "The device is offline" : "";
   async function submit(ev: Event) {
     ev.preventDefault();
     let args: Record<string, unknown> = {};
-    try { for (const f of fields) { const v = fieldValue(f, vals[f.name]); if (v !== undefined) args[f.name] = v; } }
-    catch { onRun(a, {}, { ok: false, error: "invalid JSON in a field" }); return; }
+    for (const f of fields) {
+      try { const v = fieldValue(f, vals[f.name]); if (v !== undefined) args[f.name] = v; }
+      catch { setInline({ ok: false, error: `“${human(f.name)}”: not valid JSON` }); return; }
+    }
     setBusy(true);
     try {
       const res = await run(id, a, args);
@@ -347,10 +361,10 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
   return (
     <form class={"act" + (access === "none" ? " off" : "")} data-action={a.name} onSubmit={submit}>
       <div class="ahead">
-        <h3>{a.ui?.label ?? human(a.name)} <span class="mono mut small">{a.name}</span></h3>
+        <h3 title={a.name}>{a.ui?.label ?? human(a.name)}</h3>
         <span class="badges">
-          {a.mutating && <span class="badge">changes</span>}
-          {ACCESS_BADGE[access] && <span class={"badge" + (access === "explicit" || access === "dashboard" ? " warn" : "")} title={ACCESS_BADGE[access][1]}>{ACCESS_BADGE[access][0]}</span>}
+          {a.mutating && <span class="badge" title="Changes the instrument's settings or state">changes</span>}
+          {access !== "normal" && <span class={"badge" + (access === "explicit" || access === "dashboard" ? " warn" : "")} title={ACCESS_HELP[access]}>{ACCESS_LABEL[access]}</span>}
         </span>
       </div>
       {a.description && <p class="mut desc">{a.description}</p>}
@@ -378,6 +392,7 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
         </div>
       )}
       <button type="submit" class={a.mutating ? "" : "primary"} disabled={busy || !!why} title={why}>{busy ? "Running…" : "Run"}</button>
+      {why && access === "none" && <span class="mut small"> {why}</span>}
       {inline && <Result res={inline} />}
     </form>
   );
@@ -387,13 +402,15 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
 function Scpi({ id, readOnly, online }: { id: string; readOnly: boolean; online: boolean }) {
   const [lines, setLines] = useState<{ cmd: string; res?: CallResult; refused?: string }[]>([]);
   const [cmd, setCmd] = useState("");
+  const [sending, setSending] = useState(false);
   const hist = useRef<string[]>([]), hi = useRef(0), box = useRef<HTMLDivElement>(null);
   const isQuery = (c: string) => c.split(";").every((p) => p.trim() && p.trim().split(/\s+/)[0].endsWith("?"));
   async function send(c: string) {
     if (!c) return;
     if (readOnly && !isQuery(c)) { setLines((l) => [...l, { cmd: c, refused: "refused: device is read-only (queries only)" }]); return; }
     hist.current.push(c); hi.current = hist.current.length;
-    const res = await api.call(id, "scpi", { command: c });
+    setSending(true);
+    const res = await api.call(id, "scpi", { command: c }).finally(() => setSending(false));
     setLines((l) => [...l, { cmd: c, res }]);
     setTimeout(() => box.current && (box.current.scrollTop = box.current.scrollHeight), 0);
   }
@@ -410,11 +427,11 @@ function Scpi({ id, readOnly, online }: { id: string; readOnly: boolean; online:
               if (e.key === "ArrowUp" && hi.current > 0) { setCmd(hist.current[--hi.current]); e.preventDefault(); }
               if (e.key === "ArrowDown") { hi.current = Math.min(hist.current.length, hi.current + 1); setCmd(hist.current[hi.current] ?? ""); e.preventDefault(); }
             }} />
-          <button type="submit">Send</button>
-          <button type="button" onClick={() => send("*IDN?")}>*IDN?</button>
-          <button type="button" onClick={() => send(":SYSTem:ERRor?")}>:SYST:ERR?</button>
+          <button type="submit" disabled={!online || sending}>{sending ? "Sending…" : "Send"}</button>
+          <button type="button" disabled={!online || sending} onClick={() => send("*IDN?")}>*IDN?</button>
+          <button type="button" disabled={!online || sending} onClick={() => send(":SYSTem:ERRor?")}>:SYST:ERR?</button>
         </form>
-        <p class="mut small">Raw commands go straight to the instrument{readOnly ? "; read-only: queries (ending in ?) only" : ""}.</p>
+        <p class="mut small">{!online ? "The device is offline. " : ""}Raw commands go straight to the instrument{readOnly ? "; read-only: queries (ending in ?) only" : ""}.</p>
       </details>
     </section>
   );
@@ -424,23 +441,32 @@ function Scpi({ id, readOnly, online }: { id: string; readOnly: boolean; online:
 function History({ id }: { id: string }) {
   const [list, setList] = useState<HistoryEntry[] | null>(null);
   const [open, setOpen] = useState<(HistoryEntry & { content: ContentItem[] }) | null>(null);
-  useEffect(() => { api.history(id).then(setList, () => setList([])); }, [id]);
+  const [state, setState] = useState("");
+  const view = useRef<HTMLDivElement>(null);
+  useEffect(() => { api.history(id).then(setList, (e) => { setList([]); setState("Could not load the history: " + errText(e)); }); }, [id]);
+  // the opened entry shows above the list: bring it into view (on a phone it may be screens above)
+  useEffect(() => { if (open) view.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }, [open]);
+  function show(h: HistoryEntry) {
+    setState("Loading…");
+    api.historyItem(id, h.id).then((x) => { setOpen(x); setState(""); }, (e) => setState("Could not open it: " + errText(e)));
+  }
   return (
     <section class="card" id="history">
       <h2>Measurement history</h2>
       <p class="mut small" style="margin-top:-6px">The last 100 results of reading actions, from the dashboard and from Claude.</p>
+      {state && <p class={state.startsWith("Could") ? "bad" : "mut"}>{state}</p>}
       {open && (
-        <div class="histview">
-          <div class="row"><b>{human(open.action)}</b><span class="mut small">{new Date(open.ts).toLocaleString()} · {open.caller}</span><button style="margin-left:auto" onClick={() => setOpen(null)}>Close</button></div>
+        <div class="histview" ref={view}>
+          <div class="row"><b>{human(open.action)}</b><span class="mut small">{ago(open.ts)} · {callerText(open.caller)}{argsText(open.args) ? " · " + argsText(open.args) : ""}</span><button style="margin-left:auto" onClick={() => setOpen(null)}>Close</button></div>
           <ContentItems items={open.content} />
         </div>
       )}
-      {!list ? <p class="mut">Loading…</p> : !list.length ? <p class="mut">Nothing yet.</p> : (
+      {!list ? <p class="mut">Loading…</p> : !list.length ? (!state && <p class="mut">Nothing yet: results of reading actions (measurements, pictures, screenshots) appear here.</p>) : (
         <div class="hist">
           {list.map((h) => (
-            <button class="histitem" onClick={() => api.historyItem(id, h.id).then(setOpen, () => {})}>
+            <button class="histitem" onClick={() => show(h)} title={new Date(h.ts).toLocaleString()}>
               {h.kind === "image" ? <img src={imageUrl(id, h.id)} alt="" loading="lazy" /> : <span class="pv mono">{h.preview}</span>}
-              <span class="hmeta"><b>{human(h.action)}</b><span class="mut">{ago(h.ts)} · {h.caller}</span></span>
+              <span class="hmeta"><b>{human(h.action)}</b><span class="mut">{ago(h.ts)} · {callerText(h.caller)}</span></span>
             </button>
           ))}
         </div>
@@ -455,13 +481,13 @@ interface AppVersions { installed: { version_code: number; version_name: string 
  *  while read-only), app_update installs a newer one; Android's installer asks on the instrument's screen. */
 function AppUpdate({ id, online, readOnly, remote, version }: { id: string; online: boolean; readOnly: boolean; remote: boolean; version: string | null }) {
   const [info, setInfo] = useState<AppVersions | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"" | "checking" | "installing">("");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const versions = (res: CallResult) => (res.content?.find((c) => c.type === "json")?.data ?? null) as AppVersions | null;
   async function check() {
-    setBusy(true); setMsg(null);
+    setBusy("checking"); setMsg(null);
     const res = await api.call(id, "app_update_check", {}, { history: false });
-    setBusy(false);
+    setBusy("");
     if (res.ok) setInfo(versions(res)); else setMsg({ ok: false, text: res.error ?? "error" });
   }
   async function install() {
@@ -470,9 +496,9 @@ function AppUpdate({ id, online, readOnly, remote, version }: { id: string; onli
     if (!confirm(`Update the benchlink app from ${info.installed.version_name} to ${info.latest.version_name}?\n\n` +
       `The instrument downloads it, then Android's installer opens ${where}: tap Install there. ` +
       `The connection (and the remote screen) drops while Android replaces the app and comes back a few seconds later.`)) return;
-    setBusy(true); setMsg(null);
+    setBusy("installing"); setMsg(null);
     const res = await api.call(id, "app_update", {}, { history: false, timeoutMs: 180_000 });
-    setBusy(false);
+    setBusy("");
     const v = versions(res);
     setMsg(res.ok ? { ok: true, text: (v?.status ? v.status + ". " : "") + (v?.note ?? "") } : { ok: false, text: res.error ?? "error" });
   }
@@ -482,8 +508,8 @@ function AppUpdate({ id, online, readOnly, remote, version }: { id: string; onli
       <p class="mut">Installed: {version ?? "unknown"}{info && <> · newest: {info.latest.version_name}{info.newer ? "" : " (up to date)"}</>}</p>
       {info?.last_attempt && <p class="mut">Last update: {info.last_attempt}</p>}
       <div class="row">
-        <button disabled={!online || busy} onClick={check}>{busy && !info ? "Checking…" : "Check for update"}</button>
-        {info?.newer && <button disabled={!online || readOnly || busy} onClick={install}>{busy ? "Downloading…" : `Install ${info.latest.version_name}`}</button>}
+        <button disabled={!online || !!busy} onClick={check}>{busy === "checking" ? "Checking…" : "Check for update"}</button>
+        {info?.newer && <button disabled={!online || readOnly || !!busy} onClick={install}>{busy === "installing" ? "Downloading…" : `Install ${info.latest.version_name}`}</button>}
         {msg?.ok && remote && <a class="btn" href={"/app/devices/" + encodeURIComponent(id) + "/screen"}>Open remote screen</a>}
       </div>
       {info?.newer && readOnly && <p class="mut">The device is read-only: switch that off (Manage) to install.</p>}

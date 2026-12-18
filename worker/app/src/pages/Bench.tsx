@@ -4,11 +4,11 @@
 // together. Phones: one column in reading order, frames as headings.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import BLP, { injectPanelCss, type Panel, type PanelDev } from "virtual:panels";
-import { api, type BenchDetail, type CallResult } from "../api";
+import { api, HttpError, type BenchDetail, type CallResult } from "../api";
 import { bottom, clampBox, inside, readingOrder, settle, sizeOf, type Frame, type Limits, type Tile } from "../benchLayout";
 import { PanelMount } from "../components/PanelMount";
 import { navigate } from "../router";
-import { every } from "../util";
+import { errText, every } from "../util";
 
 const ROW = 24, GAP = 12;
 const newId = () => Math.random().toString(36).slice(2, 10);
@@ -62,7 +62,7 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
   useEffect(() => {
     // a save of this bench from a page left a moment ago goes first, so the layout loaded is the newest
     (writes.get(id) ?? Promise.resolve()).catch(() => {}).then(() => api.bench(id))
-      .then((d) => { setData(d); setTiles(d.layout.tiles); setFrames(d.layout.frames ?? []); setName(d.bench.name); }, (e) => setErr(String(e)));
+      .then((d) => { setData(d); setTiles(d.layout.tiles); setFrames(d.layout.frames ?? []); setName(d.bench.name); }, (e) => setErr(e instanceof HttpError && e.status === 404 ? "This bench does not exist (any more)." : errText(e)));
   }, [id]);
   const devs = useMemo(() => new Map((data?.devices ?? []).map((d) => [d.id, { ...d, csrf: api.csrf() } as PanelDev])), [data]);
   const lim: Limits = data ? { columns: data.limits.columns, maxTileRows: data.limits.max_tile_rows, maxRows: data.limits.max_rows } : { columns: 12, maxTileRows: 80, maxRows: 5121 };
@@ -175,7 +175,7 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
         {editing ? <input class="bname" value={name} maxLength={80} aria-label="Bench name" onInput={(e) => { const v = (e.target as HTMLInputElement).value; setName(v); save({ name: v }); }} /> : <h1>{name}</h1>}
         <span class={"small " + (saveState.bad ? "bad" : "mut")} role="status">{saveState.text}</span>
         <span class="grow" />
-        {editing && <button onClick={() => setLibOpen(!libOpen || !narrow ? !libOpen : false)} aria-expanded={libOpen}>+ Add</button>}
+        {editing && narrow && <button onClick={() => setLibOpen(!libOpen)} aria-expanded={libOpen}>+ Add</button>}
         {editing && <button onClick={addFrame} title="A labelled rectangle around elements that belong together">+ Frame</button>}
         <button class={editing ? "primary" : ""} onClick={() => { setEditing(!editing); setLibOpen(false); }}>{editing ? "Done" : "Edit"}</button>
         <button class="stop" onClick={stopBench} title="Emergency stop for every device on this bench">STOP bench</button>
@@ -265,9 +265,15 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
       </div>
       <details class="card manage">
         <summary>Manage bench</summary>
-        <p class="mut small">Created {data.bench.created_at.slice(0, 16).replace("T", " ")} by {data.bench.created_by}; last change {data.bench.updated_at.slice(0, 16).replace("T", " ")} by {data.bench.updated_by} (UTC).</p>
+        <p class="mut small">Created {localTime(data.bench.created_at)} by {data.bench.created_by}; last change {localTime(data.bench.updated_at)} by {data.bench.updated_by}.</p>
         <button onClick={deleteBench}>Delete bench</button> <span class="mut small">Only the arrangement is deleted; devices, history and the audit log stay.</span>
       </details>
     </div>
   );
+}
+
+/** A stored time (UTC, from D1 or ISO) in the browser's local time. */
+function localTime(t: string): string {
+  const ms = Date.parse(/[zZ]|[+-]\d\d:\d\d$/.test(t) ? t : t.replace(" ", "T") + "Z");
+  return isFinite(ms) ? new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : t;
 }
