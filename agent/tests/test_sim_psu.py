@@ -72,9 +72,25 @@ class SimPsuDriverTest(unittest.IsolatedAsyncioTestCase):
         await d.handle("set_load", {"ohms": 10})
         with self.assertRaisesRegex(ActionError, "reset_protection"):
             await d.handle("set_output", {"enabled": True})
-        await d.handle("reset_protection", {})
+        d.take_events()
+        out = (await d.handle("reset_protection", {}))[0]["data"]
+        self.assertEqual((out["reset"], out["protection"], out["load_still_short"]), (True, None, False))
+        ev = d.take_events()
+        self.assertEqual([(e["name"], e["level"], e["clears"]) for e in ev], [("protection_reset", "info", ["protection_tripped"])])
         await d.handle("set_output", {"enabled": True})
         self.assertTrue(d.enabled)
+
+    async def test_reset_always_reports_and_says_when_the_short_is_still_there(self):
+        # e.g. after an agent restart, which forgets a trip: the reset still clears the dashboard's alarm
+        d = psu()
+        out = (await d.handle("reset_protection", {}))[0]["data"]
+        self.assertFalse(out["reset"])
+        self.assertIn("nothing to reset", out["message"])
+        self.assertEqual([e["name"] for e in d.take_events()], ["protection_reset"])
+        await d.handle("set_load", {"ohms": 0.1})
+        out = (await d.handle("reset_protection", {}))[0]["data"]
+        self.assertTrue(out["load_still_short"])
+        self.assertIn("still a short circuit", out["message"])
 
     async def test_emergency_stop(self):
         d = psu()

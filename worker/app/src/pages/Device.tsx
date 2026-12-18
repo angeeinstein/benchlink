@@ -6,6 +6,7 @@ import { Manage } from "./DeviceManage";
 import BLP, { type PanelDev } from "virtual:panels";
 import { api, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
 import { ContentItems, Result, Zoomable } from "../components/Content";
+import { AlertBanner } from "../components/AlertBanner";
 import { PanelMount } from "../components/PanelMount";
 import { TeleChart, type Pt } from "../components/TeleChart";
 import { ago, every, fmtChannel, isOnOff } from "../util";
@@ -51,6 +52,8 @@ export function DevicePage({ id }: { id: string }) {
   const m = d.manifest, actions = m?.actions ?? [];
   const online = live?.online ?? d.device.online, readOnly = live?.read_only ?? d.device.read_only, alert = live ? live.last_alert : d.last_alert;
   const dev: PanelDev = { id, csrf: api.csrf(), online, read_only: readOnly, actions, traits: m?.traits ?? [], telemetry: m?.telemetry ?? [], telemetry_latest: d.telemetry_latest, last_alert: d.last_alert, last_image_id: d.last_image_id, label: d.device.label };
+  const updater = actions.find((a) => a.name === "app_update" && a.access === "dashboard");
+  const updateCheck = actions.find((a) => a.name === "app_update_check" && a.access === "dashboard");
   const view = actions.find((a) => a.name === "screenshot") ?? (m?.traits?.includes("camera/1") ? actions.find((a) => a.name === "capture") : undefined);
   const panels = m ? BLP.panelsFor(dev, "device") : [];
   const covered = new Set(panels.flatMap((p) => BLP.covers(p)));
@@ -78,7 +81,7 @@ export function DevicePage({ id }: { id: string }) {
               {(m?.traits ?? []).map((t) => <span class="badge" title="a shared convention this device follows">{t}</span>)}
             </div>
             {m?.description && <p class="mut desc">{m.description}</p>}
-            {alert && <div class={"alert" + (alert.level === "alarm" ? " alarm" : "")}>{alert.level}: {alert.name} · {ago(alert.ts)}</div>}
+            <AlertBanner id={id} alert={alert} onDismissed={() => { poll(); load(); }} />
           </div>
           <div class="headbtns">
             <button class="stop big" onClick={stop}>STOP</button>
@@ -115,7 +118,8 @@ export function DevicePage({ id }: { id: string }) {
           )}
         </div>
         <div class="col">
-          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name)} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res, inline) => { if (!inline) addLog(a.name, args, res); afterRun(a, res); }} />
+          {updater && <AppUpdate id={id} online={online} readOnly={readOnly} remote={!!m?.remote_screen} version={d.device.agent_version} />}
+          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name && a !== updater && a !== updateCheck)} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res, inline) => { if (!inline) addLog(a.name, args, res); afterRun(a, res); }} />
           {m?.supports_scpi && <Scpi id={id} readOnly={readOnly} online={online} />}
         </div>
       </div>
@@ -333,8 +337,10 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
     try {
       const res = await run(id, a, args);
       if (res.cancelled) return;
-      // a readout shows its answer in place; the history still learns of a new reading
-      if (a.ui?.widget === "readout") { setInline(res); onRun(a, args, res, true); } else onRun(a, args, res);
+      // the answer shows next to the button (e.g. whether a reset worked); a readout only there, the
+      // others also in Output; the history still learns of a new reading
+      setInline(res);
+      onRun(a, args, res, a.ui?.widget === "readout");
     } finally { setBusy(false); }
   }
   const set = (n: string, v: string | boolean | undefined) => setVals((x) => ({ ...x, [n]: v }));
@@ -439,6 +445,50 @@ function History({ id }: { id: string }) {
           ))}
         </div>
       )}
+    </section>
+  );
+}
+
+interface AppVersions { installed: { version_code: number; version_name: string }; latest: { version_code: number; version_name: string }; newer: boolean; last_attempt?: string; status?: string; note?: string }
+
+/** The app on the instrument updates itself (dashboard only): app_update_check compares versions (also
+ *  while read-only), app_update installs a newer one; Android's installer asks on the instrument's screen. */
+function AppUpdate({ id, online, readOnly, remote, version }: { id: string; online: boolean; readOnly: boolean; remote: boolean; version: string | null }) {
+  const [info, setInfo] = useState<AppVersions | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const versions = (res: CallResult) => (res.content?.find((c) => c.type === "json")?.data ?? null) as AppVersions | null;
+  async function check() {
+    setBusy(true); setMsg(null);
+    const res = await api.call(id, "app_update_check", {}, { history: false });
+    setBusy(false);
+    if (res.ok) setInfo(versions(res)); else setMsg({ ok: false, text: res.error ?? "error" });
+  }
+  async function install() {
+    if (!info) return;
+    const where = remote ? "on the instrument's screen or in the Remote screen" : "on the instrument's screen";
+    if (!confirm(`Update the benchlink app from ${info.installed.version_name} to ${info.latest.version_name}?\n\n` +
+      `The instrument downloads it, then Android's installer opens ${where}: tap Install there. ` +
+      `The connection (and the remote screen) drops while Android replaces the app and comes back a few seconds later.`)) return;
+    setBusy(true); setMsg(null);
+    const res = await api.call(id, "app_update", {}, { history: false, timeoutMs: 180_000 });
+    setBusy(false);
+    const v = versions(res);
+    setMsg(res.ok ? { ok: true, text: (v?.status ? v.status + ". " : "") + (v?.note ?? "") } : { ok: false, text: res.error ?? "error" });
+  }
+  return (
+    <section class="card" id="update" data-app-update>
+      <h2>App update</h2>
+      <p class="mut">Installed: {version ?? "unknown"}{info && <> · newest: {info.latest.version_name}{info.newer ? "" : " (up to date)"}</>}</p>
+      {info?.last_attempt && <p class="mut">Last update: {info.last_attempt}</p>}
+      <div class="row">
+        <button disabled={!online || busy} onClick={check}>{busy && !info ? "Checking…" : "Check for update"}</button>
+        {info?.newer && <button disabled={!online || readOnly || busy} onClick={install}>{busy ? "Downloading…" : `Install ${info.latest.version_name}`}</button>}
+        {msg?.ok && remote && <a class="btn" href={"/app/devices/" + encodeURIComponent(id) + "/screen"}>Open remote screen</a>}
+      </div>
+      {info?.newer && readOnly && <p class="mut">The device is read-only: switch that off (Manage) to install.</p>}
+      {msg && <p class={msg.ok ? "ok" : "bad"}>{msg.text}</p>}
+      {msg?.ok && <p class="mut">If the remote screen does not show Android's installer, tap Install on the instrument itself. After the update the device page shows the new version.</p>}
     </section>
   );
 }

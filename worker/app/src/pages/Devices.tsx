@@ -1,4 +1,5 @@
 // All devices as cards: state, newest picture, live values, newest warning, and a stop button.
+import { AlertBanner } from "../components/AlertBanner";
 import { useEffect, useState } from "preact/hooks";
 import { api, imageUrl, type DeviceSummary } from "../api";
 import { NewKey, type NewKeyInfo } from "../components/NewKey";
@@ -48,7 +49,7 @@ export function DevicesPage() {
                   ))}
                 </div>
               )}
-              {d.last_alert && <div class={"alert" + (d.last_alert.level === "alarm" ? " alarm" : "")} data-alert>{d.last_alert.level}: {d.last_alert.name} · {ago(d.last_alert.ts)}</div>}
+              <AlertBanner id={d.id} alert={d.last_alert} onDismissed={() => api.devices().then(setDevices, () => {})} />
               {msg[d.id] && <div class={msg[d.id].includes("FAILED") ? "bad" : "mut"} role="status">{msg[d.id]}</div>}
               <div class="actions">
                 <a class="btn" href={"/app/devices/" + encodeURIComponent(d.id)}>Open</a>

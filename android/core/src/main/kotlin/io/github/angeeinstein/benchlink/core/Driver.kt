@@ -141,6 +141,13 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
         actions[spec.name] = Action(spec, run)
     }
 
+    /** An action of the program running the driver rather than of the instrument (the app's
+     *  app_update): added by the agent before the manifest is sent; never replaces one of the driver's. */
+    fun addAgentAction(spec: ActionSpec, run: suspend (JsonObject) -> Any?) {
+        require(spec.name !in actions) { "action ${spec.name} exists already in driver ${javaClass.simpleName}" }
+        actions[spec.name] = Action(spec, run)
+    }
+
     fun actionSpecs(): Map<String, ActionSpec> = actions.mapValues { it.value.spec }
 
     fun manifest(): JsonObject {
@@ -178,9 +185,9 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
     val eventSignal = Channel<Unit>(Channel.CONFLATED)
 
     /** Queue an event for the hub; the oldest are dropped beyond [MAX_PENDING_EVENTS]. */
-    fun emitEvent(name: String, data: JsonElement = JsonNull, level: String = "info") {
+    fun emitEvent(name: String, data: JsonElement = JsonNull, level: String = "info", clears: List<String> = emptyList()) {
         synchronized(eventLock) {
-            events.addLast(Protocol.event(name, data, level))
+            events.addLast(Protocol.event(name, data, level, clears))
             while (events.size > MAX_PENDING_EVENTS) events.removeFirst()
         }
         eventSignal.trySend(Unit)

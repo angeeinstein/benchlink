@@ -83,6 +83,8 @@ Behaviour found while driving the scope through benchlink, including its generat
   `adb root`, then `adb shell rm /data/UserData/benchlink_<name>.txt`.
 - XY figure from two files: upload X and Y, load SOURce1, wait 1.5 s (the `scpi` tool does), load
   SOURce2, `:SOURce1:PHASe:SYNChronize`, then the XY display (below).
+  Verified on the MHO934 with app 0.1.15x (2026-12-18): text drawn in the XY window from two files
+  uploaded with `upload_arb` and loaded this way.
 - XY: `:TIMebase:XY:ENABle ON` opens the XY window next to the YT view; `:TIMebase:XY:X` and `:Y`
   select the channels. Lissajous figures and ARB drawings worked.
 - Edge trigger at 0 V on a slow, slightly noisy sine fires on the wrong slope about 25 % of the

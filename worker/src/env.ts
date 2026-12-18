@@ -29,6 +29,9 @@ export interface Env {
   /** Optional extra allowlist; empty = everyone the Access policy lets through */
   ALLOWED_EMAILS?: string;
 
+  /** App updates for devices: the release with benchlink-agent.apk and benchlink-agent.json. */
+  ANDROID_RELEASE_URL?: string;
+
   /** Telemetry: seconds between stored rows per device (default 5) and hours kept (default 24). */
   TELEMETRY_INTERVAL_S?: string;
   TELEMETRY_RETENTION_H?: string;

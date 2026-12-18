@@ -17,6 +17,7 @@ import {
   sign,
   verify,
 } from "./auth";
+import { appUpdateFile } from "./appupdate";
 import * as benches from "./benches";
 import { consentPage, loginPage, messagePage } from "./dashboard";
 import * as db from "./db";
@@ -290,6 +291,17 @@ app.post("/dashboard/api/device/:id/readonly", async (c) => {
   await db.setReadOnly(c.env.DB, id, body.read_only);
   await hub(c.env, id).setReadOnly(body.read_only); // a remote screen open now follows it at once
   return noStoreJson({ ok: true, read_only: body.read_only });
+});
+
+/** Dismisses the device's current alert (and older ones); the events stay in Activity. */
+app.post("/dashboard/api/device/:id/alerts/ack", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const id = c.req.param("id");
+  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return noStoreJson({ ok: false, error: `unknown device '${id}'` }, 404);
+  await hub(c.env, id).acknowledgeAlerts();
+  await db.writeAudit(c.env.DB, { caller: `dashboard:${s.login}`, tool: "dashboard", device_id: id, action: "acknowledge_alerts", args: "{}", ok: true, error: null, duration_ms: 0 });
+  return noStoreJson({ ok: true });
 });
 
 /** Deletes a device, its keys and its measurement history (the audit log is kept). */
@@ -587,6 +599,14 @@ app.get("/device/connect", async (c) => {
     headers: { Upgrade: "websocket", "X-Benchlink-Device": deviceId, "X-Benchlink-Key-Id": keyId },
   });
   return hub(c.env, deviceId).fetch(inner);
+});
+
+// App updates for devices (src/appupdate.ts): under /device/connect, which Access lets devices
+// reach (docs/SETUP.md), and only with a device's active key.
+app.get("/device/connect/app-update/:file", async (c) => {
+  const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("Authorization") ?? "");
+  if (!m || !(await db.lookupKey(c.env.DB, m[1]))) return new Response("unauthorized", { status: 401 });
+  return appUpdateFile(c.req.param("file"), c.env.ANDROID_RELEASE_URL);
 });
 
 app.get("/healthz", (c) => c.text("ok"));

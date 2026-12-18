@@ -251,7 +251,13 @@ jobs:
           python-version: "3.13"
       - run: pip install -r ../agent/requirements.txt
       - name: Core tests, lint, debug and release APK
-        run: ./gradlew --no-daemon :core:test :core:installDist :app:lintDebug :app:assembleDebug :app:assembleRelease
+        run: |
+          ./gradlew --no-daemon :core:test :core:installDist :app:lintDebug :app:assembleDebug :app:assembleRelease
+          mkdir -p apks && cp app/build/outputs/apk/debug/app-debug.apk apks/
+      - name: A newer debug APK (same key) for the emulator's update test
+        run: |
+          BENCHLINK_VERSION_CODE=2 BENCHLINK_VERSION_NAME=0.1.0-update ./gradlew --no-daemon :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk apks/app-debug-update.apk
       - name: The core (the app's code, on the JVM) against the device test tool and the simulated scope
         run: |
           export PYTHONPATH=$PWD/../agent
@@ -273,7 +279,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: benchlink-agent-debug.apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/apks/
 
   android-emulator:
     name: Android app on an emulator (Android 7.1, as the MHO900; local Worker, simulated scope)
@@ -310,7 +316,7 @@ jobs:
       - name: Start wrangler dev
         run: |
           cd worker
-          npx wrangler dev --ip 127.0.0.1 --port 8787 --var GITHUB_OAUTH_BASE:http://127.0.0.1:8790 --var GITHUB_API_BASE:http://127.0.0.1:8790/api > ../wrangler-android.log 2>&1 &
+          npx wrangler dev --ip 127.0.0.1 --port 8787 --var GITHUB_OAUTH_BASE:http://127.0.0.1:8790 --var GITHUB_API_BASE:http://127.0.0.1:8790/api --var ANDROID_RELEASE_URL:http://127.0.0.1:8791 > ../wrangler-android.log 2>&1 &
           for i in $(seq 60); do curl -sf http://127.0.0.1:8787/healthz && break; sleep 1; done
       - uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -319,7 +325,7 @@ jobs:
           target: default
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: agent/.venv/bin/python e2e/android_check.py app-debug.apk
+          script: agent/.venv/bin/python e2e/android_check.py app-debug.apk app-debug-update.apk
       - name: wrangler logs
         if: failure()
         run: tail -n 80 wrangler-android.log
@@ -365,6 +371,10 @@ jobs:
           rm -f "$BENCHLINK_KEYSTORE"
           cp app/build/outputs/apk/release/app-release.apk benchlink-agent.apk
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs benchlink-agent.apk | head -3
+          # what the app's self-update checks (docs/ANDROID_AGENT.md, "Updates")
+          printf '{"version_code": %d, "version_name": "0.1.%d", "sha256": "%s", "size": %d}\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_NUMBER" \
+            "$(sha256sum benchlink-agent.apk | cut -d' ' -f1)" "$(stat -c %s benchlink-agent.apk)" > benchlink-agent.json
+          cat benchlink-agent.json
       - name: Update the android-latest release
         if: steps.key.outputs.ok
         env:
@@ -378,6 +388,8 @@ jobs:
             gh release create android-latest --title "benchlink Android app (latest)" --notes "$notes" --target "$GITHUB_SHA"
           fi
           gh release upload android-latest android/benchlink-agent.apk android/scripts/benchlink-android-setup.sh android/scripts/benchlink-android-setup.ps1 android/scripts/benchlink-android-setup.cmd --clobber
+          # the release information last, so it never names an APK that is not there yet
+          gh release upload android-latest android/benchlink-agent.json --clobber
 
   publish-agent:
     # One fixed download link for the newest single-file agent:

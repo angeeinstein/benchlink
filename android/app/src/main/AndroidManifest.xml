@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- app_update (dashboard only): hands a newer release of this app to Android's installer,
+         which asks on the screen. Needed from Android 8 on; Android 7 asks "unknown sources" instead. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".app.BenchlinkApp"
@@ -55,6 +58,11 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Status of an app update from Android's installer (confirmation needed, done, failed). -->
+        <receiver
+            android:name=".app.UpdateStatusReceiver"
+            android:exported="false" />
 
         <!-- Settings over ADB (docs/ANDROID_AGENT.md, "Setup without a touchscreen"). Only a sender
              holding DUMP may call it: the ADB shell has it, ordinary apps cannot get it. -->

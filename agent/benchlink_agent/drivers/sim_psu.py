@@ -223,9 +223,14 @@ class SimPsuDriver(Driver):
     )
     async def reset_protection(self):
         was, self.tripped = self.tripped, None
-        if was:
-            self.emit_event("protection_reset", {"protection": was}, level="info")
-        return {"reset": was, "enabled": self.enabled}
+        short = self.load_ohm < SHORT_OHM
+        msg = (f"{was} protection reset" if was else "no protection was tripped (nothing to reset)") + "; the output stays off"
+        if short:
+            msg += f"; the load is still a short circuit ({self.load_ohm:g} ohm): it trips again when the output is switched on"
+        # always an event, also when nothing was tripped (e.g. after an agent restart, which forgets a
+        # trip): it clears the alarm the dashboard still shows
+        self.emit_event("protection_reset", {"protection": was, "message": msg}, level="info", clears=["protection_tripped"])
+        return {"reset": was is not None, "protection": None, "load_still_short": short, "enabled": self.enabled, "message": msg}
 
     @action(
         "calibrate",

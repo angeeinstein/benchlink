@@ -18,7 +18,10 @@
     "ALLOWED_GITHUB_LOGINS": "angeeinstein",
     // access mode: your Zero Trust team domain and the Access application's AUD tag
     "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": ""
+    "ACCESS_AUD": "",
+    // App updates for devices (docs/ANDROID_AGENT.md, "Updates"): the release the CI publishes
+    // with benchlink-agent.apk and benchlink-agent.json. Empty: no updates through this hub.
+    "ANDROID_RELEASE_URL": "https://github.com/angeeinstein/benchlink/releases/download/android-latest"
   },
   "durable_objects": {
     "bindings": [{ "name": "DEVICE_HUB", "class_name": "DeviceHub" }]

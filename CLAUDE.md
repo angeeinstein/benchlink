@@ -20,6 +20,8 @@
   the owner. benchlink relays SCPI, and a device's screen only through the remote screen
   (docs/PROTOCOL.md section 3.11): opt-in per device in its agent's configuration, dashboard only
   (never MCP), and only the web control's screen stream and taps (`/ws/display`, `/ws/control`).
+  The app updates itself only from the dashboard (`app_update`, access `dashboard`; read-only blocks it), only to a newer
+  version of its own `android-latest` release, and only after a tap on Install in Android's installer.
   One file exception, agreed with the owner: `upload_arb` (opt-in per device, `arb_upload = true`)
   writes a list of numbers, formatted by the agent itself, as a new file `benchlink_<name>.csv` into
   the instrument's `/data/UserData`, readable for the scope's own app (mode 0644; never overwriting,

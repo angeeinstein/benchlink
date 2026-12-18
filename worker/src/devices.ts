@@ -18,6 +18,7 @@ export interface HubApi {
   disconnect(keyId: string | null, code?: number, reason?: string): Promise<number>;
   reset(): Promise<void>;
   setReadOnly(readOnly: boolean): Promise<void>;
+  acknowledgeAlerts(): Promise<void>;
   setAccess(deviceId: string, action: string, access: Access | null, caller: string): Promise<{ ok: boolean; error?: string; access?: Access }>;
   history(limit?: number): Promise<HistoryEntry[]>;
   historyItem(id: number): Promise<(HistoryEntry & { content: ContentItem[] }) | null>;
