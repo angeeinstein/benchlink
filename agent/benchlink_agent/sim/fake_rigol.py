@@ -172,6 +172,22 @@ class FakeRigol:
         return INVALID
 
     # -- command handling ---------------------------------------------------------------------
+    @staticmethod
+    def resolve(cmd: str) -> list[str]:
+        """The ';' parts of a line, as an instrument reads them: a header without a leading ':'
+        continues the path of the one before (':SOUR1:FUNC SIN;VOLT 1.5' sets :SOUR1:VOLT)."""
+        out, path = [], ":"
+        for part in (p.strip() for p in cmd.split(";")):
+            if not part:
+                continue
+            header = part.split(None, 1)[0]
+            if not header.startswith("*"):
+                if not header.startswith(":"):
+                    part, header = path + part, path + header
+                path = header[: header.rfind(":") + 1]
+            out.append(part)
+        return out
+
     def handle(self, line: str) -> bytes | None:
         self.commands.append(line)
         header, _, arg = line.strip().partition(" ")
@@ -324,8 +340,8 @@ class FakeRigol:
                 cmd = line.decode(errors="replace").strip()
                 if not cmd:
                     continue
-                for part in [p for p in cmd.split(";") if p.strip()]:
-                    out = self.handle(part.strip())
+                for part in self.resolve(cmd):
+                    out = self.handle(part)
                     if out is None:
                         continue
                     if self.latency_s:

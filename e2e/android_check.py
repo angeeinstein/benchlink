@@ -177,6 +177,9 @@ try:
     res = call("upload_arb", {"name": "e2e-tri", "values": [1, 2]})
     check("...and never overwrites it", res.get("ok") is False and "never overwritten" in json.dumps(res), json.dumps(res)[:300])
     load = out.get("load_with", "").replace("<n>", "1")
+    for _ in range(20):  # start from an empty error queue, so only the load is judged
+        if any(t.startswith("0,") for t in strings(call("scpi", {"command": ":SYSTem:ERRor?"}))):
+            break
     res = call("scpi", {"command": load})
     err = call("scpi", {"command": ":SYSTem:ERRor?"})
     check("the load command from the result is accepted (no instrument error)", res.get("ok") is True and any('0,"No error"' in t for t in strings(err)), f"{load} {json.dumps(err)[:200]}")
