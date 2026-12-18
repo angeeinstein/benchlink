@@ -324,7 +324,7 @@ jobs:
           arch: x86_64
           target: default
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front emulated
           script: agent/.venv/bin/python e2e/android_check.py app-debug.apk app-debug-update.apk
       - name: wrangler logs
         if: failure()

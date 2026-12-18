@@ -1,0 +1,151 @@
+package io.github.angeeinstein.benchlink.core
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import java.io.File
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** The camera driver (camera/1) with a stand-in for the phone's cameras, and against the PC agent's. */
+class CameraDriverTest {
+    /** A phone with a back, a front and a second back camera; remembers what was asked for. */
+    private class FakePhone(var chosen: String? = null, var rot: Int? = null, val fail: Exception? = null) : CameraSource {
+        override val backend = "android"
+        override val model = "Test phone"
+        val calls = mutableListOf<String>()
+        override val chosenCamera get() = chosen
+        override val chosenRotation get() = rot
+        override fun cameras() = listOf(
+            CameraInfo("0", "back", buildJsonObject { put("facing", "back") }),
+            CameraInfo("1", "front", buildJsonObject { put("facing", "front") }),
+            CameraInfo("2", "back2", buildJsonObject { put("facing", "back") }),
+        )
+        override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray {
+            calls += "${camera.id} ${maxW}x$maxH q$quality r$rotation"
+            fail?.let { throw it }
+            return jpeg(minOf(maxW, 640), minOf(maxH, 480))
+        }
+    }
+
+    @AfterTest fun tearDown() { Drivers.cameraSource = null }
+
+    private fun cfg(options: JsonObject = JsonObject(emptyMap())) =
+        DeviceConfig("cam", "k", "camera", buildJsonObject { put("options", options) })
+
+    private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
+
+    @Test fun manifestFollowsCamera1AndListsThePhonesCameras() {
+        val d = CameraDriver("cam", cfg(), FakePhone())
+        val m = d.manifest()
+        assertEquals(listOf("camera/1"), m["traits"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("Test phone", m["model"]!!.jsonPrimitive.content)
+        val cap = m["actions"]!!.jsonArray.map { it.jsonObject }.single { it["name"]!!.jsonPrimitive.content == "capture" }
+        assertEquals(listOf("explicit", "normal"), listOf(cap["access"]!!.jsonPrimitive.content, cap["access_min"]!!.jsonPrimitive.content))
+        val cams = cap["input_schema"]!!.jsonObject["properties"]!!.jsonObject["camera"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("back", "front", "back2"), cams)
+    }
+
+    @Test fun takesThePictureWithTheRightCameraAndSize() = runBlocking<Unit> {
+        val phone = FakePhone()
+        val d = CameraDriver("cam", cfg(buildJsonObject { put("width", 800); put("height", 600); put("quality", 70); put("warmup_s", 0) }), phone)
+        val out = d.handle("capture", args("{}"))
+        assertEquals("image/jpeg", out[0]["mime_type"]!!.jsonPrimitive.content)
+        val meta = out[1]["data"]!!.jsonObject
+        assertEquals(listOf(640, 480), listOf(meta["width"]!!.jsonPrimitive.int, meta["height"]!!.jsonPrimitive.int))
+        assertEquals("back", meta["camera"]!!.jsonPrimitive.content)
+        d.handle("capture", args("""{"camera":"front","width":320,"height":240,"quality":50}"""))
+        assertEquals(listOf("0 800x600 q70 r0", "1 320x240 q50 r0"), phone.calls)
+        assertFailsWith<ActionException> { d.handle("capture", args("""{"camera":"side"}""")) }
+    }
+
+    @Test fun theCameraChosenInTheAppWinsOverTheConfiguration() = runBlocking<Unit> {
+        val phone = FakePhone(chosen = "back2", rot = 270)
+        val d = CameraDriver("cam", cfg(buildJsonObject { put("device", "front"); put("warmup_s", 0) }), phone)
+        assertEquals("back2", d.defaultCamera())
+        d.handle("capture", args("{}"))
+        assertEquals("2 1280x720 q80 r270", phone.calls.single())
+        phone.chosen = null
+        assertEquals("front", d.defaultCamera()) // the configuration's device, by name
+        assertEquals("front", CameraDriver("cam", cfg(buildJsonObject { put("device", "1") }), FakePhone()).defaultCamera()) // or Android's id
+        val info = d.handle("get_info", null)[0]["data"]!!.jsonObject
+        assertEquals("android", info["backend"]!!.jsonPrimitive.content)
+        assertEquals(3, info["cameras"]!!.jsonArray.size)
+    }
+
+    @Test fun cameraErrorsAreReportedNotThrown() = runBlocking<Unit> {
+        val d = CameraDriver("cam", cfg(), FakePhone(fail = SecurityException("no permission to use the camera")))
+        val e = assertFailsWith<ActionException> { d.handle("capture", args("{}")) }
+        assertTrue("no permission" in e.message!!, e.message)
+        assertFailsWith<ConfigException> { CameraDriver("cam", cfg(buildJsonObject { put("rotation", 45) }), FakePhone()) }
+        assertFailsWith<ConfigException> { Drivers.create(cfg()) } // no camera in a plain JVM
+        Drivers.cameraSource = { FakePhone() }
+        assertEquals("Test phone", Drivers.create(cfg()).manifest()["model"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun theSimulatedCameraGivesATestPicture() = runBlocking<Unit> {
+        val d = Drivers.create(cfg(buildJsonObject { put("backend", "sim") }))
+        val out = d.handle("capture", args("""{"width":100,"height":60}"""))
+        assertEquals("image/png", out[0]["mime_type"]!!.jsonPrimitive.content)
+        val meta = out[1]["data"]!!.jsonObject
+        assertEquals(listOf(100, 60), listOf(meta["width"]!!.jsonPrimitive.int, meta["height"]!!.jsonPrimitive.int))
+    }
+
+    @Test fun readsTheSizeOfPngAndJpeg() {
+        assertEquals(33 to 17, CameraDriver.imageSize(SimCameraSource.testPicture(33, 17, 1)))
+        assertEquals(1280 to 720, CameraDriver.imageSize(jpeg(1280, 720)))
+        assertEquals(null, CameraDriver.imageSize(byteArrayOf(1, 2, 3)))
+    }
+
+    /** Manifest and get_info of the simulated camera, against the PC agent's camera driver (needs Python; CI has it). */
+    @Test fun sameAsThePcAgent() = runBlocking<Unit> {
+        val repo = generateSequence(File("").absoluteFile) { it.parentFile }.first { File(it, "agent/benchlink_agent").isDirectory }
+        for (opts in listOf(
+            buildJsonObject { put("backend", "sim") },
+            buildJsonObject { put("backend", "sim"); putJsonObject("cameras") { put("desk", "x"); put("door", "y") }; put("quality", 60) },
+        )) {
+            val script = "import asyncio,json,sys; from benchlink_agent.drivers import create_driver\n" +
+                "d=create_driver('camera','cam',{'options':json.loads(sys.argv[1])})\n" +
+                "print(json.dumps({'manifest':d.manifest(),'info':asyncio.run(d.handle('get_info',{}))[0]['data']}))"
+            val p = try {
+                ProcessBuilder("python3", "-c", script, opts.toString()).also { it.environment()["PYTHONPATH"] = File(repo, "agent").path }.start()
+            } catch (_: Exception) {
+                null
+            }
+            val out = p?.inputStream?.bufferedReader()?.readText()
+            assumeTrue(p != null && p.waitFor() == 0 && !out.isNullOrBlank(), "Python with the benchlink agent is not available")
+            val py = Json.parseToJsonElement(out!!).jsonObject
+            val d = Drivers.create(DeviceConfig("cam", "k", "camera", buildJsonObject { put("options", opts) }))
+            assertEquals(norm(py["manifest"]!!), norm(d.manifest()), "manifest for $opts")
+            assertEquals(norm(py["info"]!!), norm(d.handle("get_info", null)[0]["data"]!!), "get_info for $opts")
+        }
+    }
+
+    private fun norm(e: JsonElement): JsonElement = when (e) {
+        is JsonObject -> JsonObject(e.mapValues { norm(it.value) })
+        is JsonArray -> JsonArray(e.map { norm(it) })
+        is JsonPrimitive -> if (!e.isString && e.content.toDoubleOrNull() != null) JsonPrimitive(e.content.toDouble()) else e
+    }
+
+    companion object {
+        /** The smallest JPEG header that names a size (SOI, SOF0). */
+        fun jpeg(w: Int, h: Int) = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xC0.toByte(), 0, 17, 8,
+            (h shr 8).toByte(), h.toByte(), (w shr 8).toByte(), w.toByte(), 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        )
+    }
+}

@@ -1,8 +1,9 @@
-# benchlink for Android instruments
+# benchlink for Android instruments and phones
 
 The benchlink agent as an Android app, for instruments that run Android themselves (for example the
-Rigol MHO900 oscilloscopes). Installed once over ADB, it connects the instrument to your benchlink
-hub without a PC. Design and limits: [`docs/ANDROID_AGENT.md`](../docs/ANDROID_AGENT.md).
+Rigol MHO900 oscilloscopes), and for phones used as a bench camera. Installed once over ADB, it
+connects the instrument or phone to your benchlink hub without a PC. One app for all of them: the
+configuration decides what it runs. Design and limits: [`docs/ANDROID_AGENT.md`](../docs/ANDROID_AGENT.md).
 
 It is an ordinary app: no root, nothing changed on the instrument's system, and `adb uninstall`
 removes it with all its settings. It relays SCPI to the instrument (and nothing else).
@@ -10,7 +11,7 @@ removes it with all its settings. It relays SCPI to the instrument (and nothing 
 **Drivers:** `rigol_mho` (the MHO900 actions of the Python driver: `screenshot`, `get_waveform`,
 `measure`, `get_settings`, `run`/`stop`/`single`, `emergency_stop`, raw `scpi`; tested against the
 Python driver for identical results) and `scpi_raw` (any SCPI instrument: raw `scpi`, `identify`,
-configured emergency-stop commands).
+configured emergency-stop commands), and `camera` (the phone's cameras, see below).
 
 **Remote screen** (the scope's own screen in the dashboard, operated by tapping; docs/SETUP.md
 section 10): add `remote_screen = true` to the device in the config. The app then relays the
@@ -25,6 +26,35 @@ load it with the `scpi` tool (`load_with` in the result) and check the result wi
 scope gives no success signal over SCPI (docs/RIGOL_MHO900.md). The app writes only for the scope it
 runs on: with `arb_upload` the device's `host` must be `127.0.0.1`; for a scope elsewhere the PC
 agent pushes the file with adb.
+
+**Camera** (an old phone as a bench camera, trait `camera/1`): a device with `driver = "camera"`
+(dashboard: device type *Camera: Android phone with the benchlink app*). `capture` takes one JPEG
+with Android's camera API and `get_info` lists the phone's cameras, named by where they face:
+`back`, `front`, `back2`, ... (with Android's id, the largest size and the focal length). Options:
+
+```toml
+[device.options]
+device = "back"      # the camera to use by default (a name above or Android's id)
+width = 1280         # largest size; the camera's nearest smaller size is used
+height = 720
+quality = 80         # JPEG, 1-100
+warmup_s = 1.0       # preview frames first, so exposure and white balance settle
+rotation = 0         # added to the camera's own orientation: 0, 90, 180, 270
+```
+
+The dashboard's camera view lists all cameras to choose from, and Claude may name one (`camera`).
+The camera is opened only for a picture and closed right after.
+
+- **The app's Camera section** (only when the configuration has a camera device, so never on an
+  instrument such as the scope): allow the camera, choose the default camera and the rotation
+  (both win over the configuration), and take a test picture.
+- **Permission:** Android asks once. Tap *Allow camera* in the app, or over ADB:
+  `adb shell pm grant io.github.angeeinstein.benchlink android.permission.CAMERA`. Without it,
+  `capture` answers with exactly this hint.
+- **Android 11 and later** let an app use the camera from the background only if it was started
+  while on the screen: after a reboot, open the app once. Android 7 to 10 have no such limit.
+- Pictures follow the dashboard's camera rules: only on explicit request for Claude unless you
+  switch the camera to free mode (device page).
 
 Files written by app versions up to 0.1.154 (`benchlink_<name>.txt`, mode 0600, owned by the app)
 cannot be loaded, and `adb shell` cannot remove them; remove them as root:

@@ -1,5 +1,7 @@
 package io.github.angeeinstein.benchlink.app
 
+import android.content.pm.PackageManager
+import android.Manifest
 import io.github.angeeinstein.benchlink.BuildConfig
 import io.github.angeeinstein.benchlink.R
 import android.app.Notification
@@ -145,8 +147,13 @@ class AgentService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        else startForeground(NOTIFICATION, n)
+        if (Build.VERSION.SDK_INT >= 34) {
+            // with a camera device: also a camera service, so pictures work while the app is in the background
+            val camera = Settings.cameraDevices(this).isNotEmpty() && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or (if (camera) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0))
+        } else {
+            startForeground(NOTIFICATION, n)
+        }
     }
 
     companion object {

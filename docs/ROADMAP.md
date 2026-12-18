@@ -234,9 +234,10 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   dashboard; generally: the owner sets the access level of any action within the device's
   `access_min`), the camera view on the device page, and the `camera` driver of the Python agent
   (webcams on Windows, Linux and macOS via ffmpeg, Raspberry Pi cameras, any command, simulated).
-- Next: a camera module in the Android app, so an old phone becomes a camera (as many Android
-  versions as reasonable; newer ones need a foreground service for the camera), and a camera module
-  in the ESP32 library (ESP32-CAM, ESP32-S3 camera boards; the library already sends large
+- Done: the camera driver in the Android app, so an old phone becomes a camera (Android 7 and
+  later; the same app as on the scope, with a Camera section that appears only for camera devices:
+  permission, which camera, rotation, a test picture).
+- Next: a camera module in the ESP32 library (ESP32-CAM, ESP32-S3 camera boards; the library already sends large
   pictures in chunks without copying).
 - Maybe: a light (phone flash, LED), zoom and focus where a camera has them (`set_light` is in
   the convention already).

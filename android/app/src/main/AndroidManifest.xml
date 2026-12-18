@@ -12,6 +12,11 @@
     <!-- app_update (dashboard only): hands a newer release of this app to Android's installer,
          which asks on the screen. Needed from Android 8 on; Android 7 asks "unknown sources" instead. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Camera devices (driver "camera", e.g. an old phone as a bench camera): asked for only when the
+         configuration has one; never on an instrument such as the scope. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:name=".app.BenchlinkApp"
@@ -37,7 +42,7 @@
         <service
             android:name=".app.AgentService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|camera">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the connection between this instrument and the user's benchlink hub open, so the instrument can be operated remotely." />
