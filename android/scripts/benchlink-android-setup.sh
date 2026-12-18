@@ -69,7 +69,16 @@ if [ -z "$APK" ]; then
   if command -v curl >/dev/null 2>&1; then curl -fL -o "$APK" "$APK_URL"; else wget -O "$APK" "$APK_URL"; fi
 fi
 echo "Installing $APK"
-$ADB install -r "$APK"
+# "adb install" can hang (seen on emulators): bounded where "timeout" exists, and tried once more
+if command -v timeout >/dev/null 2>&1; then
+  if ! timeout 120 $ADB install -r "$APK"; then
+    echo "The install did not finish (or failed); trying once more..." >&2
+    sleep 3
+    timeout 120 $ADB install -r "$APK"
+  fi
+else
+  $ADB install -r "$APK"
+fi
 
 if [ -n "$CONFIG" ]; then
   [ -f "$CONFIG" ] || { echo "no such file: $CONFIG" >&2; exit 2; }

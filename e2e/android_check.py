@@ -45,7 +45,18 @@ def adb(*args: str, timeout: float = 120) -> str:
 
 
 def script(*args: str, timeout: float = 300) -> subprocess.CompletedProcess:
-    return subprocess.run(["sh", SCRIPT, *args], capture_output=True, text=True, timeout=timeout)
+    """The setup script; one that hangs fails the check that called it (exit code 124) and shows where it
+    stopped and what Android logged, instead of ending the whole run."""
+    try:
+        return subprocess.run(["sh", SCRIPT, *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        print(f"setup script {' '.join(args)} timed out after {timeout:.0f} s; its output so far:\n{out[-1500:]}\n{err[-1500:]}", flush=True)
+        print("logcat (package manager and benchlink):\n" + "\n".join(
+            ln for ln in adb("logcat", "-d", "-t", "2000").splitlines() if "PackageManager" in ln or "benchlink" in ln or "Installer" in ln
+        )[-4000:], flush=True)
+        return subprocess.CompletedProcess(e.cmd, 124, out, err)
 
 
 # the app's release for the self-update test (wrangler dev runs with ANDROID_RELEASE_URL=http://127.0.0.1:8791)
