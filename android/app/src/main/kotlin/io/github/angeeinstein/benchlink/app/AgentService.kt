@@ -5,6 +5,7 @@ import android.Manifest
 import io.github.angeeinstein.benchlink.BuildConfig
 import io.github.angeeinstein.benchlink.R
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -60,7 +61,7 @@ class AgentService : Service() {
                 val text = AgentState.summary()
                 if (text != lastText) {
                     lastText = text
-                    goForeground(text)
+                    showStatus(text)
                 }
                 delay(2000)
             }
@@ -77,6 +78,11 @@ class AgentService : Service() {
             ACTION_RESTART -> {
                 stopAgent()
                 startAgent()
+            }
+            ACTION_SCREEN -> {
+                // the app's screen is visible: now Android allows the camera type (Android 14+)
+                if (!AgentState.cameraService) goForeground(lastText.ifEmpty { "running" })
+                if (agentJob?.isActive != true) startAgent()
             }
             else -> if (agentJob?.isActive != true) startAgent()
         }
@@ -137,23 +143,44 @@ class AgentService : Service() {
         super.onDestroy()
     }
 
+    /** The notification shows the status: updated in place, the service's types stay as they are. */
+    private fun showStatus(text: String) {
+        getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION, notification(text))
+    }
+
+    /**
+     * Android 14+: with a camera device and the permission, the service is also a camera service, so
+     * pictures work while the app is in the background. Android allows that type only while the app
+     * is on the screen (a start after boot is in the background), so it is asked for when the app's
+     * screen is visible, and a refusal falls back to the plain type instead of stopping the service.
+     */
     private fun goForeground(text: String) {
+        val n = notification(text)
+        if (Build.VERSION.SDK_INT < 34) {
+            startForeground(NOTIFICATION, n)
+            return
+        }
+        val camera = AgentState.screenVisible && Settings.cameraDevices(this).isNotEmpty() &&
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        try {
+            startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or (if (camera) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0))
+            if (camera) AgentState.cameraService = true
+        } catch (e: SecurityException) {
+            Log.w("benchlink", "Android refused the camera service type (${e.message}): pictures only after the app is opened")
+            startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        }
+    }
+
+    private fun notification(text: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, BenchlinkApp.CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
-        val n = b.setSmallIcon(R.drawable.ic_stat)
+        return b.setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text.lineSequence().first())
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setOngoing(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            // with a camera device: also a camera service, so pictures work while the app is in the background
-            val camera = Settings.cameraDevices(this).isNotEmpty() && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-            startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or (if (camera) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0))
-        } else {
-            startForeground(NOTIFICATION, n)
-        }
     }
 
     companion object {
@@ -162,6 +189,7 @@ class AgentService : Service() {
         /** What the hub and the log show, e.g. benchlink-android/0.1.150 (the release's version). */
         val VERSION = "benchlink-android/${BuildConfig.VERSION_NAME}"
         const val ACTION_RESTART = "io.github.angeeinstein.benchlink.RESTART"
+        const val ACTION_SCREEN = "io.github.angeeinstein.benchlink.SCREEN"
 
         /** Starts (or restarts) the service; false if Android refused (background start limits). */
         fun send(ctx: Context, action: String? = null): Boolean = try {

@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -22,6 +23,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import io.github.angeeinstein.benchlink.BuildConfig
 import io.github.angeeinstein.benchlink.core.ConfigException
+import io.github.angeeinstein.benchlink.core.Drivers
+import io.github.angeeinstein.benchlink.core.b64decode
+import io.github.angeeinstein.benchlink.core.strOrNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -88,7 +93,12 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        AgentState.screenVisible = true
         buildCameraSection()
+        // with a camera device: the service may become a camera service now (Android 14+)
+        if (Build.VERSION.SDK_INT >= 34 && cameraFor.orEmpty().isNotEmpty() && Settings.enabled(this) && Settings.hasConfig(this)) {
+            AgentService.send(this, AgentService.ACTION_SCREEN)
+        }
         ui.post(tick)
     }
 
@@ -101,8 +111,10 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         cameraFor = null
         buildCameraSection()
-        // the service becomes a camera service too (Android 14+): start it again
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && Settings.enabled(this)) AgentService.send(this, AgentService.ACTION_RESTART)
+        // the service becomes a camera service too (Android 14+)
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && Settings.enabled(this) && Settings.hasConfig(this)) {
+            AgentService.send(this, AgentService.ACTION_SCREEN)
+        }
     }
 
     /**
@@ -159,12 +171,20 @@ class MainActivity : Activity() {
                     result.text = "taking a picture..."
                     scope.launch {
                         try {
-                            val cam = PhoneCamera(this@MainActivity, dev)
-                            val info = cams.firstOrNull { it.name == Settings.camera(this@MainActivity, dev) } ?: cams.first()
-                            val jpeg = withContext(Dispatchers.IO) { cam.take(info, 1280, 720, 80, 1.0, Settings.rotation(this@MainActivity, dev) ?: 0) }
-                            val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = 2 })
+                            // the same driver and settings as a picture from the dashboard: configured
+                            // camera, rotation and size, unless chosen here
+                            val (bytes, label) = withContext(Dispatchers.IO) {
+                                val devCfg = Settings.load(this@MainActivity).devices.first { it.id == dev }
+                                val drv = Drivers.create(devCfg)
+                                val out = drv.handle("capture", JsonObject(emptyMap()))
+                                val img = out.first { it.strOrNull("type") == "image" }
+                                val meta = out.firstOrNull { it.strOrNull("type") == "json" }?.get("data") as? JsonObject
+                                b64decode(img.strOrNull("data") ?: "") to
+                                    "${meta?.strOrNull("camera")}: ${meta?.get("width")}x${meta?.get("height")}"
+                            }
+                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = 2 })
                             picture.setImageBitmap(bmp)
-                            result.text = "${info.name}: ${jpeg.size / 1024} KB (the dashboard shows it the same way)"
+                            result.text = "$label, ${bytes.size / 1024} KB: as the dashboard gets it"
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (e: Throwable) {
@@ -186,6 +206,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        AgentState.screenVisible = false
         ui.removeCallbacks(tick)
         super.onPause()
     }
