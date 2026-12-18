@@ -93,6 +93,20 @@ class ScreenRelayTest {
         assertEquals(setOf("/ws/display", "/ws/control"), paths.toSet()) // nothing else of the instrument
     }
 
+    @Test fun findsTheWebControlAmongSeveralAddresses() = runBlocking(Dispatchers.Default) {
+        // nothing listens on the first address; the second is the web control: it is found and kept
+        pictures = listOf(nal(7, "sps") + nal(5, "KEY"), nal(1, "D1"))
+        val hub = Hub()
+        val good = "ws://${server.hostName}:${server.port}"
+        val relay = ScreenRelay(listOf("ws://127.0.0.1:9", good), this, { hub.texts += it }, { hub.frames += it }, 262144)
+        relay.open(7)
+        until { String(hub.data()).contains("D1") }
+        assertEquals(good, relay.base)
+        relay.input(7, "down", 1.0, 1.0)
+        until { taps.size == 1 }
+        relay.close(null)
+    }
+
     @Test fun afterADroppedPictureWaitsForAKeyPicture() = runBlocking(Dispatchers.Default) {
         pictures = listOf(nal(1, "A"), nal(1, "B".repeat(6000)), nal(1, "C"), nal(7, "sps") + nal(5, "KEY"), nal(1, "D"))
         val hub = Hub()

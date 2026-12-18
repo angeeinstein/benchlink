@@ -110,10 +110,25 @@ def call(action: str, args: dict | None = None) -> dict:
 try:
     cfg = os.path.join(tempfile.mkdtemp(prefix="benchlink-android-"), "agent.toml")
     hub_ws = e2e.HUB.replace("http://", "ws://").replace("localhost", HOST_FROM_EMULATOR).replace("127.0.0.1", HOST_FROM_EMULATOR)
+    # The app talks to "its" scope at 127.0.0.1 as on the MHO900: adb reverse forwards that port to the
+    # simulated scope on this computer. upload_arb needs it (the app writes only for its own scope).
+    def config(extra: str = "") -> str:
+        return (f'[hub]\nurl = "{hub_ws}"\n\n[[device]]\nid = "{DEVICE}"\ndriver = "rigol_mho"\nkey = "{key}"\n'
+                f'host = "127.0.0.1"\nport = {SIM_PORT}\narb_upload = true\n'
+                f'remote_screen = true\nremote_screen_url = "ws://{HOST_FROM_EMULATOR}:{WEB_PORT}"\n' + extra)
+
+    def reverse() -> None:
+        adb("reverse", f"tcp:{SIM_PORT}", f"tcp:{SIM_PORT}")
+
+    # a writable /data/UserData as on the MHO900 (whose firmware lets apps write there): root, and
+    # SELinux permissive on this test emulator only
+    print("root:", adb("root").strip())
+    adb("wait-for-device", timeout=120)
+    time.sleep(2)
+    print(adb("shell", "mkdir -p /data/UserData && chmod 777 /data/UserData && (setenforce 0 || true) && ls -ld /data/UserData").strip())
+    reverse()
     with open(cfg, "w") as f:
-        f.write(f'[hub]\nurl = "{hub_ws}"\n\n[[device]]\nid = "{DEVICE}"\ndriver = "rigol_mho"\nkey = "{key}"\n'
-                f'host = "{HOST_FROM_EMULATOR}"\nport = {SIM_PORT}\n'
-                f'remote_screen = true\nremote_screen_url = "ws://{HOST_FROM_EMULATOR}:{WEB_PORT}"\n')
+        f.write(config())
 
     print("Android", adb("shell", "getprop", "ro.build.version.release").strip(), "API", adb("shell", "getprop", "ro.build.version.sdk").strip())
     r = script("-a", APK, cfg)
@@ -135,6 +150,44 @@ try:
     n, before, after = asyncio.run(watch_screen())
     check("remote screen: the app relays the web control's screen", n > 2000, f"{n} bytes")
     check("remote screen: a tap reaches the web control through the app", before != "" and after != before, f"{before} -> {after}")
+
+    # raw SCPI with generator setpoints: the path that crashed the app on Android 7.1 (named regex groups)
+    for cmd in (":SOURce1:VOLTage:AMPLitude 1", ":SOUR1:FREQ 2000", ":SOUR1:VOLT:OFFS 0.5", ":SOUR1:VOLT:HIGH 2", ":SOUR1:VOLT:LOW -1",
+                ":SOUR1:FUNC SIN;VOLT 1.5"):
+        res = call("scpi", {"command": cmd})
+        check(f"scpi {cmd}: answered, with the generator read-back", res.get("ok") is True and "generator_readback" in json.dumps(res), json.dumps(res)[:300])
+    check("the app is still running after the generator setpoints (no crash)", adb("shell", "pidof io.github.angeeinstein.benchlink").strip() != "")
+
+    # upload_arb on the emulator's /data/UserData, then load it like on the scope
+    res = call("upload_arb", {"name": "e2e-tri", "values": [0, 0.5, 1, 0.5, 0, -0.5, -1, -0.5]})
+    out = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
+    check("upload_arb writes the file through the app", res.get("ok") is True and out.get("file") == "/data/UserData/benchlink_e2e-tri.txt", json.dumps(res)[:300])
+    check("...with exactly the numbers", adb("shell", "cat /data/UserData/benchlink_e2e-tri.txt").replace("\r", "") == "0\n0.5\n1\n0.5\n0\n-0.5\n-1\n-0.5\n")
+    res = call("upload_arb", {"name": "e2e-tri", "values": [1, 2]})
+    check("...and never overwrites it", res.get("ok") is False and "never overwritten" in json.dumps(res), json.dumps(res)[:300])
+    load = out.get("load_with", "").replace("<n>", "1")
+    res = call("scpi", {"command": load})
+    err = call("scpi", {"command": ":SYSTem:ERRor?"})
+    check("the load command from the result is accepted (no instrument error)", res.get("ok") is True and '0,"No error"' in json.dumps(err), f"{load} {json.dumps(err)[:200]}")
+
+    # generator limits from the config: refused before anything is sent
+    limited = cfg + ".limits"
+    with open(limited, "w") as f:
+        f.write(config("[device.options]\ngenerator_max_vpp = 5\ngenerator_max_frequency_hz = 1000000\n"))
+    r = script("-a", APK, limited)
+    check("a config with generator limits is accepted", r.returncode == 0, r.stdout[-300:])
+    wait_for(lambda: call("identify").get("ok") is True, 60)
+    for cmd in (":SOURce1:VOLTage:AMPLitude 6", ":SOUR1:FREQ 2MHz", ":SOUR1:VOLT:HIGH 2", ":SOUR1:FUNC SIN;VOLT 10"):
+        res = call("scpi", {"command": cmd})
+        check(f"limits: {cmd} refused", res.get("ok") is False and "refused" in json.dumps(res), json.dumps(res)[:300])
+    res = call("scpi", {"command": ":SOUR1:VOLT:AMPL 2"})
+    check("limits: a value within them goes through", res.get("ok") is True, json.dumps(res)[:300])
+    crashes = adb("logcat", "-d", "-b", "crash")
+    check("no crash of the app in the whole run so far", "io.github.angeeinstein.benchlink" not in crashes, crashes[-800:])
+
+    st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/device/{DEVICE}")
+    version = (json.loads(body).get("device") or {}).get("agent_version") if st == 200 else None
+    check("the app reports its version (benchlink-android/<versionName>)", bool(version) and version.startswith("benchlink-android/") and version != "benchlink-android/0.1.0", str(version))
 
     status = script("status").stdout
     check("status over ADB shows the connection", "running" in status and "connected" in status, status[:500])
@@ -161,6 +214,7 @@ try:
     time.sleep(5)
     adb("wait-for-device", timeout=300)
     wait_for(lambda: adb("shell", "getprop", "sys.boot_completed").strip() == "1", 300)
+    reverse()  # adb's port forwarding does not survive the reboot
     # the hub may still show the old connection for a moment: wait for an answer from the new one
     check("after a reboot the agent comes back by itself and works", wait_for(lambda: call("identify").get("ok") is True, 180),
           json.dumps(call("identify"))[:300])

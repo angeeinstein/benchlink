@@ -14,7 +14,7 @@ configured emergency-stop commands).
 
 **Remote screen** (the scope's own screen in the dashboard, operated by tapping; docs/SETUP.md
 section 10): add `remote_screen = true` to the device in the config. The app then relays the
-screen stream and taps of the scope's web control (`ws://127.0.0.1/ws/display` and `/ws/control`
+screen stream and taps of the scope's web control (`ws://127.0.0.1:8080/ws/display`, port 80 as a fallback, and `/ws/control`
 on the scope itself) when someone opens it in the dashboard, and nothing else of the web
 interface. Off unless switched on.
 

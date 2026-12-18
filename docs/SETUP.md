@@ -270,15 +270,16 @@ the live screen, and a tap or click on it is a touch on the scope. It is for you
 only; Claude cannot open it.
 
 1. In the agent window, tick **Remote screen in the dashboard** for the scope (or add
-   `remote_screen = true` to its `[[device]]` in `agent.toml`). The agent then connects to the
-   scope's web control at `ws://<host>` (option `remote_screen_url` for another address), and only
+   `remote_screen = true` to its `[[device]]` in `agent.toml`). The agent then looks for the
+   scope's web control on its usual ports (MHO900: `ws://<host>`, then `ws://<host>:8080`), keeps
+   the first that answers (option `remote_screen_url` sets one address and turns the search off), and only
    to its screen stream (`/ws/display`) and taps (`/ws/control`): nothing else of the scope's web
    interface, such as its network settings, is reachable through benchlink.
 2. Restart the agent. The device page shows **Remote screen** while the scope is online.
 
 With the benchlink app on the scope itself (`android/README.md`), add `remote_screen = true` to the
 device in its config and hand the config over again with the setup script; the app relays the
-same two addresses on the scope (`ws://127.0.0.1`).
+same two addresses on the scope (`ws://127.0.0.1:8080` on the MHO900, then `ws://127.0.0.1`).
 
 What to expect:
 

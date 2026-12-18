@@ -243,7 +243,7 @@ class DeviceLink:
             async def send_text(m: dict) -> None:
                 await ws.send(protocol.dumps(m))
 
-            relay = ScreenRelay(self.driver.remote_screen_url, send_text, ws.send, self.max_frame_bytes, self.log)
+            relay = ScreenRelay(self.driver.remote_screen_urls, send_text, ws.send, self.max_frame_bytes, self.log)
 
         worker_task = asyncio.ensure_future(worker())
         pinger_task = asyncio.ensure_future(pinger())

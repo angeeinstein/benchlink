@@ -211,6 +211,29 @@ class RemoteScreenTest(unittest.IsolatedAsyncioTestCase):
             rs.RETRIES = old
             await relay.close(None)
 
+    async def test_finds_the_web_control_among_several_addresses(self):
+        # the first candidate refuses (nothing there), the second is the web control: the relay
+        # streams from it and keeps it for the taps and later sessions
+        port = self.web.server.sockets[0].getsockname()[1]
+        frames = []
+
+        async def send_bytes(b):
+            frames.append(b)
+
+        async def send_text(m):
+            self.texts.append(m)
+
+        relay = ScreenRelay(["ws://127.0.0.1:9", f"ws://127.0.0.1:{port}"], send_text, send_bytes, 256 * 1024, logging.getLogger("test"))
+        try:
+            await relay.open(6)
+            self.assertTrue(await until(lambda: len(frames) >= 2))
+            self.assertEqual(relay.base, f"ws://127.0.0.1:{port}")
+            relay.input(6, "down", 1, 1)
+            relay.input(6, "up", 1, 1)
+            self.assertTrue(await until(lambda: len(self.web.taps) == 2))
+        finally:
+            await relay.close(None)
+
     def test_access_units_group_parameter_sets_with_the_picture(self):
         units = self.web.clips["red"]
         self.assertEqual(len(units), 10)
@@ -225,6 +248,14 @@ class DriverOptInTest(unittest.TestCase):
         on = create_driver("rigol_mho", "s", {"host": "10.0.0.5", "remote_screen": True})
         self.assertEqual(on.manifest()["remote_screen"], {"codec": "h264", "width": 1024, "height": 600})
         self.assertEqual(on.remote_screen_url, "ws://10.0.0.5")
+        # on the scope itself the MHO900's web control listens on 8080 (80 only from the LAN)
+        here = create_driver("rigol_mho", "s", {"host": "127.0.0.1", "remote_screen": True})
+        self.assertEqual(here.remote_screen_url, "ws://127.0.0.1:8080")
+        # both ports are candidates, in the order that fits where the agent runs
+        self.assertEqual(here.remote_screen_urls, ["ws://127.0.0.1:8080", "ws://127.0.0.1"])
+        self.assertEqual(on.remote_screen_urls, ["ws://10.0.0.5", "ws://10.0.0.5:8080"])
+        given = create_driver("rigol_mho", "s", {"host": "127.0.0.1", "remote_screen": True, "remote_screen_url": "ws://127.0.0.1:9"})
+        self.assertEqual(given.remote_screen_url, "ws://127.0.0.1:9")
         psu = create_driver("sim_psu", "p", {"remote_screen": True})
         self.assertNotIn("remote_screen", psu.manifest())  # this driver has none
         with self.assertRaises(ValueError):
