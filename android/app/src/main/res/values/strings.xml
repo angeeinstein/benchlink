@@ -4,4 +4,5 @@
     <string name="channel_name">Connection to the hub</string>
     <string name="start">Start</string>
     <string name="stop">Stop</string>
+    <string name="import_config">Import configuration…</string>
 </resources>

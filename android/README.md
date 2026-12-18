@@ -64,6 +64,14 @@ cannot be loaded, and `adb shell` cannot remove them; remove them as root:
 
 ## Install and configure
 
+**On a phone** no PC is needed: download `benchlink-agent.apk` from the
+[android-latest release](https://github.com/angeeinstein/benchlink/releases/tag/android-latest) in the
+phone's browser and install it (Android asks once to allow installs from the browser). Download the
+device's agent config from the dashboard on the phone too, open the benchlink app and tap
+**Import configuration…**: the app checks it like the setup script does, shows what it connects
+before it replaces a configuration, and starts. The steps below (ADB) are for instruments without a
+browser, such as the scope; the import works there too, on the scope's screen.
+
 You need ADB on your computer ([Android platform-tools](https://developer.android.com/tools/releases/platform-tools))
 and ADB access to the instrument (USB, or over the network: on the MHO900 with ADB switched on in
 its settings).

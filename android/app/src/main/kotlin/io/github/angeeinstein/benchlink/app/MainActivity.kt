@@ -81,6 +81,10 @@ class MainActivity : Activity() {
                 setOnClickListener { Settings.setEnabled(this@MainActivity, true); AgentService.send(this@MainActivity, AgentService.ACTION_RESTART) }
             })
             addView(Button(this@MainActivity).apply {
+                text = getString(R.string.import_config)
+                setOnClickListener { pickConfig() }
+            })
+            addView(Button(this@MainActivity).apply {
                 text = getString(R.string.stop)
                 setOnClickListener {
                     Settings.setEnabled(this@MainActivity, false)
@@ -237,6 +241,75 @@ class MainActivity : Activity() {
         return if (deg == 0f) bmp else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(deg) }, true)
     }
 
+    /** Import configuration: the agent config downloaded from the dashboard, picked with Android's file picker. */
+    @Suppress("DEPRECATION") // startActivityForResult: the plain-Activity way, from Android 7 on
+    private fun pickConfig() {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/toml", "text/*", "application/octet-stream"))
+        try {
+            startActivityForResult(pick, PICK_CONFIG)
+        } catch (e: android.content.ActivityNotFoundException) {
+            importResult("This device has no file picker: hand the configuration over with the setup script (ADB).", ok = false)
+        }
+    }
+
+    @Deprecated("the plain-Activity callback")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != PICK_CONFIG || resultCode != RESULT_OK || uri == null) return
+        val text = try {
+            contentResolver.openInputStream(uri)?.use { inp ->
+                // at most one byte more than allowed is read: a wrong, large file is refused without loading it
+                val buf = ByteArray(MAX_CONFIG_BYTES + 1)
+                var n = 0
+                while (n < buf.size) {
+                    val k = inp.read(buf, n, buf.size - n)
+                    if (k < 0) break
+                    n += k
+                }
+                if (n > MAX_CONFIG_BYTES) throw java.io.IOException("the file is larger than ${MAX_CONFIG_BYTES / 1024} KB: not an agent config")
+                String(buf, 0, n, Charsets.UTF_8)
+            } ?: throw java.io.IOException("cannot open the file")
+        } catch (e: Exception) {
+            importResult("Not imported: ${e.message}", ok = false)
+            return
+        }
+        // checked before anything is replaced; the same checks as the setup script's
+        val cfg = try {
+            io.github.angeeinstein.benchlink.core.Config.parse(text, filesDir, env = { null }, defaultHost = Settings.THIS_INSTRUMENT)
+        } catch (e: ConfigException) {
+            importResult("Not imported: ${e.message}", ok = false)
+            return
+        }
+        val apply = {
+            try {
+                importResult("Imported: ${Settings.describe(Settings.install(this, text))}", ok = true)
+                cameraFor = null
+                buildCameraSection()
+                // a configuration that now has a camera device: the service may need camera access (Android 11+)
+                ensureCameraAccess()
+            } catch (e: ConfigException) {
+                importResult("Not imported: ${e.message}", ok = false)
+            } catch (e: java.io.IOException) {
+                importResult("Not imported: ${e.message}", ok = false)
+            }
+        }
+        if (!Settings.hasConfig(this)) apply()
+        else android.app.AlertDialog.Builder(this)
+            .setTitle("Replace the configuration?")
+            .setMessage("New: ${Settings.describe(cfg)}\n\nThe current configuration is replaced and the agent restarts with the new one.")
+            .setPositiveButton("Replace") { _, _ -> apply() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun importResult(text: String, ok: Boolean) {
+        Log.log(if (ok) io.github.angeeinstein.benchlink.core.Log.Level.INFO else io.github.angeeinstein.benchlink.core.Log.Level.WARNING, "benchlink.import", text)
+        android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
+    }
+
     private fun selected(f: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
         override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) = f(position)
         override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -250,8 +323,8 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         config.text = if (!Settings.hasConfig(this)) {
-            "No configuration yet. Download the device's agent config in the benchlink dashboard and " +
-                "hand it over with the setup script (android/scripts) over ADB."
+            "No configuration yet. Download the device's agent config in the benchlink dashboard, then " +
+                "Import configuration (on a phone: download it there and pick it), or hand it over with the setup script over ADB."
         } else try {
             val c = Settings.load(this)
             "Hub: ${c.hubUrl.substringAfter("://").substringBefore('/')}\nDevices: ${c.devices.joinToString(", ") { "${it.id} (${it.driver})" }}"
@@ -262,5 +335,10 @@ class MainActivity : Activity() {
         val atBottom = !logScroll.canScrollVertically(1)
         log.text = AgentState.log(200).joinToString("\n")
         if (atBottom) logScroll.post { logScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    companion object {
+        private const val PICK_CONFIG = 7
+        private const val MAX_CONFIG_BYTES = 64 * 1024
     }
 }
