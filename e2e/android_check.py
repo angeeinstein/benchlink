@@ -195,12 +195,18 @@ try:
     adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", "android.permission.CAMERA")
     res = call("capture", device=CAM, confirmed=True, timeout_ms=60_000)
     meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
-    check("camera: capture gives a JPEG within the asked size", res.get("ok") is True
-          and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", []))
-          and 0 < (meta.get("width") or 0) <= 640 and 0 < (meta.get("height") or 0) <= 480, json.dumps(res)[:300])
+    def cam_log() -> str:
+        """Android's camera log lines, for a failed camera check (the error codes behind the message)."""
+        lines = [ln for ln in adb("logcat", "-d", "-t", "1500").splitlines() if "amera" in ln or "benchlink" in ln and "picture" in ln]
+        return "\n    " + "\n    ".join(lines[-40:])
+
+    shot_ok = res.get("ok") is True and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", [])) \
+        and 0 < (meta.get("width") or 0) <= 640 and 0 < (meta.get("height") or 0) <= 480
+    check("camera: capture gives a JPEG within the asked size", shot_ok, json.dumps(res)[:300] + ("" if shot_ok else cam_log()))
     for other in [n for n in names if n != "back"][:1]:
         res = call("capture", {"camera": other, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
-        check(f"camera: the {other} camera too", res.get("ok") is True and any(c.get("type") == "image" for c in res.get("content", [])), json.dumps(res)[:300])
+        other_ok = res.get("ok") is True and any(c.get("type") == "image" for c in res.get("content", []))
+        check(f"camera: the {other} camera too", other_ok, json.dumps(res)[:300] + ("" if other_ok else cam_log()))
 
     # the app's own Test picture button, tapped as on a phone (it crashed the app on every tap: the
     # app had no main-thread dispatcher for its coroutines)

@@ -21,10 +21,12 @@ import io.github.angeeinstein.benchlink.core.CameraInfo
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Log
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -75,7 +77,13 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     private class CameraFailed(message: String, cause: Throwable? = null) : IOException(message, cause)
 
     /** What the camera reported after it was opened (its callbacks run on the camera thread). */
-    private class DeviceState { @Volatile var error: String? = null }
+    private class DeviceState {
+        @Volatile var error: String? = null
+        /** Android closes a camera asynchronously: the next opening (a retry, another camera) waits for it. */
+        val closed = CompletableDeferred<Unit>()
+        /** Android answered the opening (opened, error or disconnected): it closes that camera later. */
+        @Volatile var started = false
+    }
 
     @SuppressLint("MissingPermission") // checked in take()
     private suspend fun takeOnce(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray {
@@ -153,6 +161,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             // e.g. "CameraDevice was already closed": the camera failed after opening, say why
             throw CameraFailed(state.error ?: "the camera stopped while taking the picture (${e.message})", e)
         } finally {
+            // the camera's own callbacks (on this thread) say when it is really closed
+            if (state.started) withContext(NonCancellable) { withTimeoutOrNull(3000) { state.closed.await() } }
             jpegReader.close()
             previewReader.close()
             thread.quitSafely()
@@ -162,18 +172,25 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     @SuppressLint("MissingPermission")
     private suspend fun open(id: String, handler: Handler, state: DeviceState): CameraDevice = suspendCancellableCoroutine { cont ->
         mgr.openCamera(id, object : CameraDevice.StateCallback() {
+            override fun onClosed(d: CameraDevice) {
+                state.closed.complete(Unit)
+            }
+
             override fun onOpened(d: CameraDevice) {
+                state.started = true
                 // closed again if the caller was cancelled before it got the camera
                 if (cont.isActive) cont.resume(d) { d.close() } else d.close()
             }
 
             override fun onDisconnected(d: CameraDevice) {
+                state.started = true
                 state.error = "the camera is in use by another app, or was disconnected"
                 d.close()
                 if (cont.isActive) cont.resumeWithException(IOException(state.error))
             }
 
             override fun onError(d: CameraDevice, error: Int) {
+                state.started = true
                 state.error = openErrorText(error)
                 Log.w("benchlink.$deviceId", "camera $id reported error $error: ${state.error}")
                 d.close()
