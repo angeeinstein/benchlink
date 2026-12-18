@@ -125,6 +125,17 @@ class CameraDriverTest {
         assertTrue(e is ActionException && "emergency stop" in e.message!!, e.toString())
     }
 
+    @Test fun emergencyStopEndsAPictureWithLightStillInItsDelay() = runBlocking<Unit> {
+        val phone = LitPhone()
+        val d = CameraDriver("cam", cfg(buildJsonObject { put("warmup_s", 0) }), phone)
+        val shot = async { runCatching { d.handle("capture", args("""{"light": true, "delay_s": 2}""")) } }
+        delay(200)
+        assertEquals("the picture with light was stopped; the light is off", d.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
+        val e = shot.await().exceptionOrNull()
+        assertTrue(e is ActionException && "emergency stop" in e.message!!, e.toString())
+        assertTrue(phone.calls.none { it.startsWith("take") }, "no picture with light after the stop: ${phone.calls}")
+    }
+
     @Test fun aCameraWithoutALightHasNoLightAction() {
         val names = CameraDriver("cam", cfg(), FakePhone()).manifest()["actions"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
         assertTrue("set_light" !in names, names.toString())

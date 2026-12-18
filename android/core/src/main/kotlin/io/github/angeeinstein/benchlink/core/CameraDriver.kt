@@ -187,9 +187,9 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             val on = lightsOn()
             // a picture with the light on would hold the camera (up to 30 s) and switch the light on again
             // afterwards: it is stopped first, so the light goes off within the hub's emergency-stop time
-            val r = running
-            val stopped = r != null && r.lit && r.job.isActive
-            if (stopped) r!!.job.cancel(kotlinx.coroutines.CancellationException("emergency stop"))
+            val litPictures = running.filter { it.lit && it.job.isActive }
+            val stopped = litPictures.isNotEmpty()
+            for (r in litPictures) r.job.cancel(kotlinx.coroutines.CancellationException("emergency stop"))
             if (on.isEmpty()) return@action if (stopped) "the picture with light was stopped; the light is off" else if (lit.isEmpty()) "nothing to switch off: the camera only takes pictures" else "the light is off"
             val failed = mutableListOf<String>()
             for (n in on) {
@@ -210,7 +210,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
 
     /** The picture being taken, and whether a light is on for it (emergency_stop stops such a one). */
     private class Running(val job: kotlinx.coroutines.Job, val lit: Boolean)
-    @Volatile private var running: Running? = null
+    private val running: MutableSet<Running> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** Cameras whose light is on: switched on here, or (the source knows) by an earlier driver of this app. */
     private fun lightsOn(): List<String> = lit.filter { lights[it] == true || source.isLightOn(cameras.getValue(it)) }
@@ -261,29 +261,34 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val q = a.num("quality")?.toInt() ?: quality
         val light = (a["light"] as? JsonPrimitive)?.booleanOrNull == true
         if (light && name !in lit) throw ActionException("camera '$name' has no light" + if (lit.isEmpty()) "" else " (cameras with one: ${lit.joinToString(", ")})")
-        a.num("delay_s")?.takeIf { it > 0 }?.let { delay((it * 1000).toLong()) }
-        val data = lock.withLock {
-            val rot = source.chosenRotation ?: rotation
-            try {
-                kotlinx.coroutines.coroutineScope {
-                    val job = async { withTimeoutOrNull((CAPTURE_TIMEOUT_S * 1000).toLong()) { if (light) source.take(cam, w, h, q, warmupS, rot, true) else source.take(cam, w, h, q, warmupS, rot) } }
-                    running = Running(job, light || name in lightsOn())
-                    try {
-                        job.await()
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        if (job.isCancelled && isActive) throw ActionException("the picture was not taken: an emergency stop switched the light off")
-                        throw e
-                    } finally {
-                        running = null
+        val delayMs = a.num("delay_s")?.takeIf { it > 0 }?.let { (it * 1000).toLong() } ?: 0L
+        // the whole picture, its delay included, runs as one job emergency_stop can end (see Running)
+        val data = try {
+            kotlinx.coroutines.coroutineScope {
+                val job = async {
+                    if (delayMs > 0) delay(delayMs)
+                    lock.withLock {
+                        val rot = source.chosenRotation ?: rotation
+                        withTimeoutOrNull((CAPTURE_TIMEOUT_S * 1000).toLong()) { if (light) source.take(cam, w, h, q, warmupS, rot, true) else source.take(cam, w, h, q, warmupS, rot) }
                     }
-                } ?: throw ActionException("the camera gave no picture within ${CAPTURE_TIMEOUT_S.toInt()} s")
-            } catch (e: ActionException) {
-                throw e
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) { // IOException, SecurityException, the camera API's errors
-                throw ActionException("camera '$name': ${e.message ?: e.javaClass.simpleName}")
-            }
+                }
+                val r = Running(job, light || name in lightsOn())
+                running += r
+                try {
+                    job.await()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    if (job.isCancelled && isActive) throw ActionException("the picture was not taken: an emergency stop switched the light off")
+                    throw e
+                } finally {
+                    running -= r
+                }
+            } ?: throw ActionException("the camera gave no picture within ${CAPTURE_TIMEOUT_S.toInt()} s")
+        } catch (e: ActionException) {
+            throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) { // IOException, SecurityException, the camera API's errors
+            throw ActionException("camera '$name': ${e.message ?: e.javaClass.simpleName}")
         }
         val mime = Protocol.sniffImageMime(data)?.takeIf { it != "image/bmp" }
             ?: throw ActionException("the ${source.backend} camera did not return a JPEG or PNG picture (${data.size} bytes)")
