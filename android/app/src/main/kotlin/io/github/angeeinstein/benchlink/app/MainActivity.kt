@@ -288,6 +288,8 @@ class MainActivity : Activity() {
                 importResult("Imported: ${Settings.describe(Settings.install(this, text))}", ok = true)
                 cameraFor = null
                 buildCameraSection()
+                // a configuration that now has a camera device: the service may need camera access (Android 11+)
+                ensureCameraAccess()
             } catch (e: ConfigException) {
                 importResult("Not imported: ${e.message}", ok = false)
             } catch (e: java.io.IOException) {
