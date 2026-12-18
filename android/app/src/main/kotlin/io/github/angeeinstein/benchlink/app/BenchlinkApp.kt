@@ -84,6 +84,18 @@ object Settings {
         return cfg
     }
 
+    /** A new configuration, over ADB (ConfigReceiver) or picked in the app: checked, saved, the agent restarted with it. */
+    fun install(ctx: Context, text: String): Config {
+        val cfg = save(ctx, text)
+        setEnabled(ctx, true)
+        AgentService.send(ctx, AgentService.ACTION_RESTART)
+        return cfg
+    }
+
+    /** What a configuration connects, in one line (shown before it replaces the current one). */
+    fun describe(cfg: Config) = "hub ${cfg.hubUrl.substringAfter("://").substringBefore('/')}, " +
+        "${cfg.devices.size} device(s): ${cfg.devices.joinToString(", ") { "${it.id} (${it.driver})" }}"
+
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("benchlink", Context.MODE_PRIVATE)
 
     /** Off after a stop in the app or over ADB: then neither boot nor the watchdog start it. */

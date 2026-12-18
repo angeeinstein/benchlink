@@ -62,12 +62,10 @@ class ConfigReceiver : BroadcastReceiver() {
                 return false to "error: config is not base64"
             }
             val cfg = try {
-                Settings.save(ctx, text)
+                Settings.install(ctx, text)
             } catch (e: ConfigException) {
                 return false to "error: ${e.message}"
             }
-            Settings.setEnabled(ctx, true)
-            AgentService.send(ctx, AgentService.ACTION_RESTART)
             return true to "ok: saved, ${cfg.devices.size} device(s): ${cfg.devices.joinToString(", ") { it.id }}; hub ${cfg.hubUrl}"
         }
         return when (val cmd = intent.getStringExtra("command") ?: "status") {

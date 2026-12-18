@@ -27,7 +27,9 @@ export function agentConfig(k: NewKeyInfo, t: DeviceType, today = new Date().toI
   const L = [
     "# benchlink agent config for device " + q(k.device_id) + ", downloaded " + today,
     app
-      ? "# For the benchlink app" + (t === "camera_app" ? " on the phone" : " on the scope") + ": hand it over with the setup script (android/README.md)."
+      ? (t === "camera_app"
+        ? "# For the benchlink app on the phone: open it there with Import configuration, or use the setup script (android/README.md)."
+        : "# For the benchlink app on the scope: hand it over with the setup script (android/README.md).")
       : "# Import it in the benchlink agent window (Import device file...), or use it as agent.toml.",
     "# It contains the device key: keep it private and delete it after importing.",
     "",
@@ -68,7 +70,7 @@ export function NewKey({ info, onClose }: { info: NewKeyInfo; onClose: () => voi
         <a class="btn primary" download={`benchlink-${info.device_id}.toml`} href={href}>Download agent config</a>
       </div>
       <p class="mut small">{type === "rigol_mho_app" || type === "camera_app"
-        ? <>Then hand it to the app on the {type === "camera_app" ? "phone" : "scope"} with the setup script (<a href="https://github.com/angeeinstein/benchlink/blob/main/android/README.md" target="_blank" rel="noopener">how</a>).</>
+        ? <>Then {type === "camera_app" ? <>download it on the phone and open it with <b>Import configuration…</b> in the benchlink app, or hand it over</> : "hand it to the app on the scope"} with the setup script (<a href="https://github.com/angeeinstein/benchlink/blob/main/android/README.md" target="_blank" rel="noopener">how</a>).</>
         : <>Then use <b>Import device file…</b> in the benchlink agent window.</>} The file contains the key: delete it after importing. Or put the key into <code>agent.toml</code> yourself (<code>key = "…"</code>, <code>key_env</code> or <code>key_file</code>). Revoke an older key once the agent uses this one.</p>
       <div class="row"><button type="button" onClick={onClose}>Done, I have stored the key</button></div>
     </section>
