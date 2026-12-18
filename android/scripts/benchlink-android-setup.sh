@@ -71,10 +71,12 @@ fi
 echo "Installing $APK"
 # "adb install" can hang (seen on emulators): bounded where "timeout" exists, and tried once more
 if command -v timeout >/dev/null 2>&1; then
-  if ! timeout 120 $ADB install -r "$APK"; then
+  # adb with the instrument's serial, as separate quoted arguments for timeout
+  if [ -n "$SERIAL" ]; then set -- -s "$SERIAL"; else set --; fi
+  if ! timeout 120 adb "$@" install -r "$APK"; then
     echo "The install did not finish (or failed); trying once more..." >&2
     sleep 3
-    timeout 120 $ADB install -r "$APK"
+    timeout 120 adb "$@" install -r "$APK"
   fi
 else
   $ADB install -r "$APK"
