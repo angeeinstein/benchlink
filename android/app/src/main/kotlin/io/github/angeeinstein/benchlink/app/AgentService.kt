@@ -61,6 +61,7 @@ class AgentService : Service() {
             .apply { setReferenceCounted(false); acquire() }
         scope.launch {
             while (isActive) {
+                CrashReport.report(AgentState.links) // an earlier crash, once a device is connected
                 val text = AgentState.summary()
                 if (text != lastText) {
                     lastText = text
@@ -110,7 +111,7 @@ class AgentService : Service() {
             waitForNetwork()
             while (isActive) {
                 try {
-                    Agent(cfg, agentVersion = VERSION, onLinks = { AgentState.links = it; CrashReport.report(it) }, agentActions = { d -> AppUpdate.actionsFor(this@AgentService, cfg, d) }).run()
+                    Agent(cfg, agentVersion = VERSION, onLinks = { AgentState.links = it }, agentActions = { d -> AppUpdate.actionsFor(this@AgentService, cfg, d) }).run()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {

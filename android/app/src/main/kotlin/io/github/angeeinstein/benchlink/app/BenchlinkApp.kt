@@ -17,6 +17,7 @@ import io.github.angeeinstein.benchlink.core.DeviceLink
 import io.github.angeeinstein.benchlink.core.Log
 import io.github.angeeinstein.benchlink.core.RigolDriver
 import java.io.File
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -143,33 +144,37 @@ object Settings {
 object CrashReport {
     private const val MAX_TRACE = 4000 // the hub keeps events up to 8 KB
 
-    /** The crash before this start, until it was sent to the hub. */
-    @Volatile var pending: JsonObject? = null
-
-    private fun file(ctx: Context) = File(ctx.filesDir, "last_crash.txt")
+    /** The report not sent to the hub yet; kept on disk until then (an offline start, a reboot). */
+    @Volatile private var unsent: File? = null
+    @Volatile private var pending: JsonObject? = null
 
     fun install(ctx: Context) {
-        val f = file(ctx)
-        val before = try {
-            f.takeIf { it.isFile }?.readText()?.also { f.delete() }
-        } catch (e: Exception) {
-            null
-        }
-        if (before != null) {
-            Log.e("benchlink", "the app crashed before this start:\n$before")
-            pending = buildJsonObject {
-                put("message", "the benchlink app crashed and was restarted")
-                put("app", BuildConfig.VERSION_NAME)
-                put("android", Build.VERSION.RELEASE)
-                put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
-                put("crash", before.take(MAX_TRACE))
+        val crash = File(ctx.filesDir, "last_crash.txt")
+        val waiting = File(ctx.filesDir, "crash_unsent.json")
+        unsent = waiting
+        try {
+            if (crash.isFile) {
+                val text = crash.readText()
+                Log.e("benchlink", "the app crashed before this start:\n$text")
+                val report = buildJsonObject {
+                    put("message", "the benchlink app crashed and was restarted")
+                    put("app", BuildConfig.VERSION_NAME)
+                    put("android", Build.VERSION.RELEASE)
+                    put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+                    put("crash", text.take(MAX_TRACE))
+                }
+                waiting.writeText(report.toString()) // the newest crash, until it reached the hub
+                crash.delete()
             }
+            if (waiting.isFile) pending = Json.parseToJsonElement(waiting.readText()) as? JsonObject
+        } catch (e: Exception) {
+            Log.w("benchlink", "could not read the last crash: $e")
         }
         val next = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
             try {
                 val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date())
-                f.writeText("$stamp, thread ${thread.name}, app ${BuildConfig.VERSION_NAME}:\n${e.stackTraceToString().take(MAX_TRACE * 2)}")
+                crash.writeText("$stamp, thread ${thread.name}, app ${BuildConfig.VERSION_NAME}:\n${e.stackTraceToString().take(MAX_TRACE * 2)}")
             } catch (_: Throwable) {
                 // going down anyway: Android's own crash handling follows
             }
@@ -177,12 +182,19 @@ object CrashReport {
         }
     }
 
-    /** Sends the earlier crash with the first links (queued until they are connected). */
+    /**
+     * Sends the earlier crash as soon as a device of the app is connected to the hub (called
+     * regularly by the service); only then is the copy on disk removed.
+     */
     fun report(links: List<DeviceLink>) {
         val data = pending ?: return
-        if (links.isEmpty()) return
+        if (links.none { it.connected }) return
         pending = null
         links.forEach { it.driver.emitEvent("app_crashed", data, level = "warning") }
+        try {
+            unsent?.delete()
+        } catch (_: Exception) {
+        }
     }
 }
 
