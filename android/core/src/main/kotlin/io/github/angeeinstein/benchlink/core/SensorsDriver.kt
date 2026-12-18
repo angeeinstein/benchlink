@@ -91,6 +91,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     // watches: channel -> (min, max, currently out?)
     private class Watch(val min: Double?, val max: Double?) { var out = false }
     private val watches = java.util.concurrent.ConcurrentHashMap<String, Watch>()
+    private val watchLock = Any()
     private var lastWatchCheck = 0L
 
     override val telemetryChannels: List<JsonObject> = buildList {
@@ -212,7 +213,21 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
             if (ch !in names) throw ActionException("unknown channel '$ch' (channels: ${names.joinToString(", ")})")
             val min = a.num("min"); val max = a.num("max")
             if (min != null && max != null && min > max) throw ActionException("min must not be above max")
-            if (min == null && max == null) watches.remove(ch) else watches[ch] = Watch(min, max)
+            synchronized(watchLock) {
+                val prev = if (min == null && max == null) watches.remove(ch) else watches.put(ch, Watch(min, max))
+                if (prev?.out == true) {
+                    if (min == null && max == null) {
+                        // the warning of a watch that is gone would otherwise stay on the dashboard
+                        emitEvent("in_range:$ch", buildJsonObject {
+                            put("channel", ch); put("message", "the watch on $ch was removed")
+                        }, clears = listOf("out_of_range:$ch"))
+                    } else {
+                        // new bounds: the next check reports the recovery if the value is inside them now
+                        watches[ch]?.out = true
+                    }
+                }
+            }
+            if (min != null || max != null) checkWatches()
             buildJsonObject {
                 putJsonObject("watches") { for ((k, w) in watches) putJsonObject(k) { put("min", w.min); put("max", w.max) } }
             }
@@ -344,8 +359,6 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
         val vals = synchronized(lock) { values() } ?: return null
         return buildJsonObject { for ((k, v) in vals) put(k, v) }
     }
-
-    private val watchLock = Any()
 
     // from the sensor thread and the telemetry loop: one at a time, so a change is reported once
     private fun checkWatches() = synchronized(watchLock) {

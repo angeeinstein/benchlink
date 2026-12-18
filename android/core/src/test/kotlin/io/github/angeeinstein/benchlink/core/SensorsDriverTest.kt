@@ -124,6 +124,26 @@ class SensorsDriverTest {
         assertEquals(listOf("out_of_range:light"), back[0]["clears"]!!.jsonArray.map { it.jsonPrimitive.content })
     }
 
+    @Test fun removingOrWideningAWatchClearsItsWarning() = runBlocking<Unit> {
+        val drv = SensorsDriver("light", cfg(), Manual(setOf(SensorKind.LIGHT)))
+        var t = 0L
+        fun read(v: Float) { t += 150_000_000L; drv.onReading(SensorKind.LIGHT, t, floatArrayOf(v)) }
+        drv.handle("set_watch", args("""{"channel": "light", "max": 100}"""))
+        read(500f)
+        assertEquals(listOf("out_of_range:light"), drv.takeEvents().map { it.str("name") })
+        // wider bounds that contain the value: the recovery is reported at once
+        drv.handle("set_watch", args("""{"channel": "light", "max": 1000}"""))
+        val wider = drv.takeEvents()
+        assertEquals(listOf("in_range:light"), wider.map { it.str("name") })
+        // narrower again: checked at once, out again; then the watch removed: its warning is cleared
+        drv.handle("set_watch", args("""{"channel": "light", "max": 100}"""))
+        assertEquals(listOf("out_of_range:light"), drv.takeEvents().map { it.str("name") })
+        drv.handle("set_watch", args("""{"channel": "light"}"""))
+        val removed = drv.takeEvents()
+        assertEquals(listOf("in_range:light"), removed.map { it.str("name") })
+        assertEquals(listOf("out_of_range:light"), removed[0]["clears"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
     @Test fun anImpossibleHeadingIsNoValueNotAnInvalidNumber() = runBlocking<Unit> {
         val drv = SensorsDriver("level", cfg(), Manual())
         drv.onReading(SensorKind.ACCEL, 1L, g(0.0, 0.0))
