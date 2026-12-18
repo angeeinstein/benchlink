@@ -99,22 +99,69 @@ def generator_setpoint(header: str, arg: str) -> tuple[int, str, str] | None:
 
 # ARB upload (opt-in per device, arb_upload = true): a plain list of numbers, written by the agent
 # itself as a new file into the instrument's user folder, which :SOURce<n>:LOAD:ARBitrary reads as C:/.
+# Field test on the MHO934 (docs/RIGOL_MHO900.md): only .csv files load (a .txt is silently ignored),
+# only with exactly 16384 points ("Operation Failed!" otherwise), only with an unquoted path, and a
+# load sent within ~1.5 s of the one before is dropped. None of this shows over SCPI.
 ARB_DIR = "/data/UserData"
 ARB_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
-ARB_MAX_POINTS = 16384  # verified on the MHO934
+ARB_POINTS = 16384
 ARB_MIN_POINTS = 2
+ARB_MAX_ABS = 1e15
+ARB_LOAD_RE = re.compile(r"^:?SOUR(?:CE)?[12]?:LOAD:ARB(?:ITRARY)?$", re.IGNORECASE)
+ARB_LOAD_GAP_S = 1.5
+
+
+def arb_points(values: list) -> list[float]:
+    """values (2..16384 finite numbers, one period) resampled to exactly ARB_POINTS points of one
+    period (linear interpolation, wrapping to the first value, so no duplicated end point) and
+    scaled to -1..1. The scope scales the file's min..max to the amplitude anyway."""
+    if not isinstance(values, list) or not ARB_MIN_POINTS <= len(values) <= ARB_POINTS:
+        raise ActionError(f"values: a list of {ARB_MIN_POINTS} to {ARB_POINTS} numbers")
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or abs(v) > ARB_MAX_ABS:
+            raise ActionError("values: only finite numbers, up to 1e15 in size")
+    vals = [float(v) for v in values]
+    if min(vals) == max(vals):
+        raise ActionError("values: all the same; a waveform needs at least two different values")
+    n, out = len(vals), []
+    for j in range(ARB_POINTS):
+        i, r = divmod(j * n, ARB_POINTS)
+        a = vals[i]
+        out.append(a if r == 0 else a + (vals[(i + 1) % n] - a) * (r / ARB_POINTS))
+    lo, hi = min(out), max(out)
+    return [(y - lo) / (hi - lo) * 2 - 1 for y in out]
+
+
+def arb_number(z: float) -> str:
+    """-1..1 with 6 decimals, rounded half up the same way in the app's driver (no locale, no
+    float formatting differences)."""
+    k = math.floor(z * 1e6 + 0.5)
+    return f"{'-' if k < 0 else ''}{abs(k) // 1000000}.{abs(k) % 1000000:06d}"
 
 
 def arb_text(values: list) -> str:
-    """The file: one number per line. Only finite numbers; nothing else ever goes into it."""
-    if not isinstance(values, list) or not ARB_MIN_POINTS <= len(values) <= ARB_MAX_POINTS:
-        raise ActionError(f"values: a list of {ARB_MIN_POINTS} to {ARB_MAX_POINTS} numbers")
-    out = []
-    for v in values:
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-            raise ActionError("values: only finite numbers")
-        out.append(repr(float(v)) if isinstance(v, float) else str(v))
-    return "\n".join(out) + "\n"
+    """The file: one number per line (LF). Only numbers the agent formatted itself go into it."""
+    return "".join(arb_number(z) + "\n" for z in arb_points(values))
+
+
+def arb_load_check(parts: list[tuple[str, str]]) -> bool:
+    """Refuses ARB loads the scope would ignore without any error; True if the command loads one."""
+    loads = [(h, a) for h, a in parts if ARB_LOAD_RE.match(h)]
+    if len(loads) > 1:
+        raise ActionError("refused: one :LOAD:ARBitrary per scpi call; the scope drops a load sent within 1.5 s of another")
+    for h, a in loads:
+        if a.startswith(("\"", "'")):
+            raise ActionError(f"refused: the scope ignores a quoted path; send {h} C:/<file>.csv without quotes")
+        if not a.lower().endswith(".csv"):
+            raise ActionError("refused: the scope loads only .csv files for :LOAD:ARBitrary (other files are ignored without an error)")
+    return bool(loads)
+
+
+ARB_NOTE = ("Set amplitude and offset before loading. The scope gives no success signal over SCPI (the load "
+            "always answers OK, the error queue stays empty, :LOAD:ARBitrary? names the file even if it was not "
+            "loaded): check with a screenshot (delay_ms 800 shows the toast 'Operation Success!' or 'Operation "
+            "Failed!') or by reading the waveform. A load within 1.5 s of another is dropped; the scpi tool waits "
+            "for that. Changing :VOLTage:HIGH/LOW after loading de-synchronises two channels (docs/RIGOL_MHO900.md).")
 
 
 def measure_unit(item: str) -> str | None:
@@ -170,6 +217,8 @@ class RigolMhoDriver(ScpiRawDriver):
         self.generator_channels = int(self.options.get("generator_channels", 2))  # built-in AFG outputs
         # ARB upload: off unless switched on; the PC agent pushes the file with adb to adb_serial
         self.arb_upload = bool(config.get("arb_upload"))
+        self._arb_load_lock = asyncio.Lock()
+        self._arb_last_load = -ARB_LOAD_GAP_S
         self.adb_path = str(self.options.get("adb_path") or "adb")
         self.adb_serial = str(config.get("adb_serial") or "")
         if self.arb_upload and not self.adb_serial:
@@ -226,7 +275,17 @@ class RigolMhoDriver(ScpiRawDriver):
             if abs(v) > float(limit):
                 unit = {"ampl": "Vpp", "freq": "Hz"}.get(kind, "V")
                 raise ActionError(f"refused: generator {name} {arg} on SOURce{n} exceeds the limit {limit} {unit} set in the agent config; nothing was sent")
-        content = await super().scpi(command, timeout_ms)
+        if arb_load_check(parts):
+            async with self._arb_load_lock:
+                wait = self._arb_last_load + ARB_LOAD_GAP_S - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                try:
+                    content = await super().scpi(command, timeout_ms)
+                finally:
+                    self._arb_last_load = time.monotonic()
+        else:
+            content = await super().scpi(command, timeout_ms)
         if not sets:
             return content
         # the MHO900 clamps out-of-range values silently: say what it actually took
@@ -529,9 +588,12 @@ class RigolMhoDriver(ScpiRawDriver):
     @action(
         "upload_arb",
         "Write an arbitrary waveform for the built-in generator as a new file on the scope: values is "
-        "a list of numbers (one period; the scope scales min..max to the amplitude and offset set, so "
-        "set those before loading). Only a new file is written (benchlink_<name>.txt in "
-        "/data/UserData, never overwritten); load it with the scpi tool using load_with from the result.",
+        "a list of 2 to 16384 numbers, one period. The file always has 16384 points (resampled, scaled to "
+        "-1..1; the scope scales min..max to the amplitude and offset set, so set those before loading). "
+        "Only a new file is written (benchlink_<name>.csv in /data/UserData, never overwritten). Load it "
+        "with the scpi tool using load_with from the result; loads less than 1.5 s apart are dropped by "
+        "the scope (the scpi tool waits). The load always answers OK: check it with a screenshot "
+        "(delay_ms 800 shows the toast 'Operation Success!' or 'Operation Failed!') or the waveform.",
         {
             "type": "object",
             "properties": {
@@ -547,14 +609,15 @@ class RigolMhoDriver(ScpiRawDriver):
         if not ARB_NAME_RE.match(name):
             raise ActionError("name: 1 to 40 lowercase letters, digits, '-' or '_', starting with a letter or digit")
         text = arb_text(values)
-        file = f"benchlink_{name}.txt"
+        file = f"benchlink_{name}.csv"
         await self._arb_write(f"{ARB_DIR}/{file}", text)
         return protocol.json_content({
             "file": f"{ARB_DIR}/{file}",
-            "points": len(values),
-            "load_with": f':SOURce<n>:LOAD:ARBitrary "C:/{file}"',
-            "note": "set amplitude and offset before loading; changing :VOLTage:HIGH/LOW after loading "
-                    "de-synchronises two channels (docs/RIGOL_MHO900.md)",
+            "original_points": len(values),
+            "written_points": ARB_POINTS,
+            "mode": "0644",
+            "load_with": f":SOURce<n>:LOAD:ARBitrary C:/{file}",
+            "note": ARB_NOTE,
         })
 
     async def _arb_write(self, path: str, text: str) -> None:
@@ -585,10 +648,12 @@ class RigolMhoDriver(ScpiRawDriver):
             if out.endswith("exists"):
                 raise ActionError(f"{path} exists already; files are never overwritten: choose another name")
             raise ActionError(f"adb cannot reach the scope ({self.adb_serial}): {out[-300:]}")
-        fd, tmp = tempfile.mkstemp(suffix=".txt")
+        fd, tmp = tempfile.mkstemp(suffix=".csv")
         try:
             with os.fdopen(fd, "w", encoding="ascii", newline="\n") as f:
                 f.write(text)
+            # adb push keeps the mode: the scope's own app (another user) must be able to read it
+            os.chmod(tmp, 0o644)
             code, out = await adb("-s", self.adb_serial, "push", tmp, path, timeout=60)
         finally:
             os.unlink(tmp)

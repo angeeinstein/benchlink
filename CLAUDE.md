@@ -21,8 +21,9 @@
   (docs/PROTOCOL.md section 3.11): opt-in per device in its agent's configuration, dashboard only
   (never MCP), and only the web control's screen stream and taps (`/ws/display`, `/ws/control`).
   One file exception, agreed with the owner: `upload_arb` (opt-in per device, `arb_upload = true`)
-  writes a list of numbers, formatted by the agent itself, as a new file `benchlink_<name>.txt` into
-  the instrument's `/data/UserData` (never overwriting, nothing else of its file system); the PC
+  writes a list of numbers, formatted by the agent itself, as a new file `benchlink_<name>.csv` into
+  the instrument's `/data/UserData`, readable for the scope's own app (mode 0644; never overwriting,
+  nothing else of its file system); the PC
   agent uses ADB for that existence check and push only. It must never expose other services of a
   device (ADB, SSH, the rest of its web interface, ...).
 - Ask before anything that needs the owner's accounts (GitHub OAuth app, Cloudflare dashboard,

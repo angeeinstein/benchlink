@@ -122,6 +122,11 @@ class RigolParityTest {
         ["scpi",{"command":":SOUR1:VOLT:AMPL 20;:SOURce2:FREQuency 500e6"}],["get_settings",{}],["screenshot",{"delay_ms":100}],
         ["stop",{}],["get_waveform",{"mode":"RAW","start":2001,"points":3000,"output":"decimated"}]]""")
 
+    @Test fun arbLoads() = compare("arb loads", """[["scpi",{"command":":SOUR1:LOAD:ARB \"C:/benchlink_x.csv\""}],
+        ["scpi",{"command":":SOURce1:LOAD:ARBitrary C:/benchlink_x.txt"}],["scpi",{"command":":SOUR1:LOAD:ARB C:/a.csv;:SOUR2:LOAD:ARB C:/b.csv"}],
+        ["scpi",{"command":":SOURce1:LOAD:ARBitrary C:/benchlink_x.csv"}],["scpi",{"command":":SOUR2:LOAD:ARB C:/benchlink_y.csv"}],
+        ["scpi",{"command":":SOUR1:FUNC?;:SOUR2:FUNC?;:SOUR2:LOAD:ARB?"}]]""")
+
     @Test fun runStopSingle() = compare("trigger", """[["stop",{}],["run",{}],["single",{}],["stop",{}],["emergency_stop",{}]]""")
 
     @Test fun waveformsNorm() = compare("norm", """[["get_waveform",{}],["get_waveform",{"channel":"CHAN3","output":"decimated"}],

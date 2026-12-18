@@ -16,9 +16,9 @@ PC. This is the design (status at the end); `PROTOCOL.md` is the contract it imp
   sits in profiles and modules, not in the app core.
 - **SCPI, and the screen if switched on.** The app relays SCPI to the hosts it is configured for
   and, if the owner switches the remote screen on (docs/PROTOCOL.md section 3.11), the screen stream
-  and taps of the instrument's own web control (on the MHO900 `ws://127.0.0.1/ws/display` and
+  and taps of the instrument's own web control (on the MHO900 `ws://127.0.0.1:8080/ws/display` and
   `/ws/control`), for the dashboard only. One narrow file exception if the owner switches it on
-  (`arb_upload = true`): `upload_arb` writes a list of numbers as a new `benchlink_<name>.txt` into
+  (`arb_upload = true`): `upload_arb` writes a list of numbers as a new `benchlink_<name>.csv` into
   `/data/UserData`, for the generator's arbitrary waveforms. Nothing else: no ADB, shell, other file
   access, the rest of the web interface or other services of the instrument are ever reachable
   through benchlink.

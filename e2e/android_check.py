@@ -58,6 +58,7 @@ sim = subprocess.Popen([e2e.AGENT_PY, "-m", "benchlink_agent.sim.fake_rigol", "-
 
 # the stand-in for the scope's web control (remote screen), on this computer as well
 sys.path.insert(0, os.path.join(e2e.ROOT, "agent"))
+from benchlink_agent.drivers.rigol_mho import arb_text  # noqa: E402
 from benchlink_agent.sim.fake_webcontrol import FakeWebControl  # noqa: E402
 from websockets.asyncio.client import connect  # noqa: E402
 
@@ -169,20 +170,30 @@ try:
         check(f"scpi {cmd}: answered, with the generator read-back", res.get("ok") is True and "generator_readback" in json.dumps(res), json.dumps(res)[:300])
     check("the app is still running after the generator setpoints (no crash)", adb("shell", "pidof io.github.angeeinstein.benchlink").strip() != "")
 
-    # upload_arb on the emulator's /data/UserData, then load it like on the scope
-    res = call("upload_arb", {"name": "e2e-tri", "values": [0, 0.5, 1, 0.5, 0, -0.5, -1, -0.5]})
+    # upload_arb on the emulator's /data/UserData, then load it like on the scope (acceptance test of
+    # the MHO934 field test: a 100-value triangle, then an XY figure from two files)
+    tri = [1 - 2 * abs(i / 50 - 1) for i in range(100)]  # -1 .. 1 .. -0.96
+    res = call("upload_arb", {"name": "e2e-tri", "values": tri})
     out = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
-    check("upload_arb writes the file through the app", res.get("ok") is True and out.get("file") == "/data/UserData/benchlink_e2e-tri.txt", json.dumps(res)[:300])
-    check("...with exactly the numbers", adb("shell", "cat /data/UserData/benchlink_e2e-tri.txt").replace("\r", "") == "0\n0.5\n1\n0.5\n0\n-0.5\n-1\n-0.5\n")
+    path = "/data/UserData/benchlink_e2e-tri.csv"
+    check("upload_arb writes a .csv through the app", res.get("ok") is True and out.get("file") == path
+          and (out.get("original_points"), out.get("written_points"), out.get("mode")) == (100, 16384, "0644"), json.dumps(res)[:300])
+    check("...readable by the scope's own app (0644)", adb("shell", f"ls -l {path}").startswith("-rw-r--r--"), adb("shell", f"ls -l {path}").strip())
+    check("...with the same 16384 numbers as the PC agent writes", adb("shell", f"cat {path}").replace("\r", "") == arb_text(tri))
     res = call("upload_arb", {"name": "e2e-tri", "values": [1, 2]})
     check("...and never overwrites it", res.get("ok") is False and "never overwritten" in json.dumps(res), json.dumps(res)[:300])
-    load = out.get("load_with", "").replace("<n>", "1")
-    for _ in range(20):  # start from an empty error queue, so only the load is judged
-        if any(t.startswith("0,") for t in strings(call("scpi", {"command": ":SYSTem:ERRor?"}))):
-            break
-    res = call("scpi", {"command": load})
-    err = call("scpi", {"command": ":SYSTem:ERRor?"})
-    check("the load command from the result is accepted (no instrument error)", res.get("ok") is True and any('0,"No error"' in t for t in strings(err)), f"{load} {json.dumps(err)[:200]}")
+    res = call("upload_arb", {"name": "e2e-y", "values": [0, 1, 0, -1]})
+    check("a second file for an XY figure", res.get("ok") is True, json.dumps(res)[:300])
+    res = call("scpi", {"command": ':SOURce1:LOAD:ARBitrary "C:/benchlink_e2e-tri.csv"'})
+    check("a quoted load path (ignored by the scope) is refused", res.get("ok") is False and "quoted" in json.dumps(res), json.dumps(res)[:300])
+    t0 = time.monotonic()
+    r1 = call("scpi", {"command": out.get("load_with", "").replace("<n>", "1")})
+    r2 = call("scpi", {"command": ":SOURce2:LOAD:ARBitrary C:/benchlink_e2e-y.csv"})
+    took = time.monotonic() - t0
+    funcs = [strings(call("scpi", {"command": f":SOURce{n}:FUNCtion?"})) for n in (1, 2)]
+    check("both loads reach the scope, the second 1.5 s after the first (the scope drops closer ones)",
+          r1.get("ok") is True and r2.get("ok") is True and took >= 1.5 and all(any(t.strip() == "ARB" for t in f) for f in funcs),
+          f"{took:.2f} s {funcs}")
 
     # generator limits from the config: refused before anything is sent
     limited = cfg + ".limits"
