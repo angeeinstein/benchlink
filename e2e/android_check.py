@@ -289,21 +289,28 @@ try:
         res = call("app_update", timeout_ms=180_000)
         check("app_update: a damaged download (SHA-256) is refused", res.get("ok") is False and "SHA-256" in json.dumps(res), json.dumps(res)[:300])
         release(hashlib.sha256(apk).hexdigest())
-        adb("shell", "input", "keyevent", "224")  # wake the screen and drop the lock screen: the installer shows there
+        adb("shell", "svc", "power", "stayon", "true")  # keep the screen on: the installer shows there
+        adb("shell", "input", "keyevent", "224")
         adb("shell", "input", "keyevent", "82")
         res = call("app_update", timeout_ms=180_000)
         check("app_update: download checked, Android's installer opens", res.get("ok") is True and "Install" in json.dumps(res), json.dumps(res)[:400])
 
+        last_ui = [""]
+
         def tap_install() -> bool:
             """Taps Install (or Next) in Android's installer, as the owner would; True once it is gone."""
+            adb("shell", "input", "keyevent", "224")  # the screen may have gone dark and locked again
+            adb("shell", "input", "keyevent", "82")
             adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
             ui = adb("shell", "cat", "/sdcard/ui.xml")
+            last_ui[0] = ui
             for node in re.findall(r"<node [^>]*>", ui):
                 if 'resource-id="com.android.packageinstaller:id/ok_button"' in node and 'enabled="true"' in node:
                     x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
                     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+                    time.sleep(2)
                     return False
-            return "com.android.packageinstaller" not in ui
+            return "<hierarchy" in ui and "com.android.packageinstaller" not in ui
 
         t0 = time.time()
         shown = wait_for(lambda: "com.android.packageinstaller" in adb("shell", "dumpsys", "activity", "activities"), 30)
@@ -316,8 +323,9 @@ try:
             return dev.get("online") is True and dev.get("agent_version") == f"benchlink-android/{UPDATE_NAME}"
 
         back = wait_for(new_version, 120)
+        screen = " ".join(sorted(set(re.findall(r'(?:text|resource-id)="([^"]+)"', last_ui[0]))))[:600]
         check("after Install the app restarts by itself with the new version (MY_PACKAGE_REPLACED, not the 15-min watchdog)",
-              back, f"{time.time() - t0:.0f} s")
+              back, f"{time.time() - t0:.0f} s; last screen: {screen or last_ui[0][:300]}")
         jobs = adb("shell", "dumpsys", "jobscheduler")
         check("the watchdog job survives the update", "io.github.angeeinstein.benchlink/.app.WatchdogJob" in jobs, jobs[-600:])
         res = call("app_update_check")

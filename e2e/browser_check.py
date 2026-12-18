@@ -54,6 +54,7 @@ finally:
         if d["id"].startswith("browser-"):
             e2e.delete_device(b, csrf, d["id"])
     e2e.delete_device(b, csrf, "psu-browser")
+    e2e.delete_device(b, csrf, "app-update")
 # the downloaded agent config must be a valid agent.toml for the agent (tomllib + its checks)
 sys.path.insert(0, os.path.join(e2e.ROOT, "agent"))
 from benchlink_agent import config as agent_config  # noqa: E402
