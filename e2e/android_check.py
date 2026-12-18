@@ -210,22 +210,28 @@ try:
     adb("shell", "am", "start", "-n", "io.github.angeeinstein.benchlink/.app.MainActivity")
     app_ui = [""]
 
-    def ui_has(text: str, tap: bool = False) -> bool:
+    def ui_has(pattern: str, tap: bool = False, unless: str | None = None) -> bool:
+        """True once a node matching pattern is on the screen (tapped if asked); else scrolls the app down a
+        bit, unless a node matching `unless` is on the screen (waiting for it to change)."""
         adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
         app_ui[0] = adb("shell", "cat", "/sdcard/ui.xml")
         for node in re.findall(r"<node [^>]*>", app_ui[0]):
-            if text in node:
+            if re.search(pattern, node, re.IGNORECASE):
                 if tap:
                     x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
                     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
                 return True
+        if not (unless and re.search(unless, app_ui[0], re.IGNORECASE)):
+            adb("shell", "input", "swipe", "150", "400", "150", "250", "300")  # the page scrolls: a small phone screen
         return False
 
-    tapped = wait_for(lambda: ui_has('text="Test picture"', tap=True), 30)
-    check("app: the camera section has a Test picture button", tapped, app_ui[0][-600:])
-    shown = wait_for(lambda: ui_has("as the dashboard gets it"), 60)
+    tapped = wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 60)
+    check("app: the camera section has a Test picture button", tapped,
+          " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    shown = wait_for(lambda: ui_has(r"as the dashboard gets it", unless=r"taking a picture|no picture:"), 60)
     check("app: Test picture shows the picture the dashboard would get (and the app keeps running)",
-          shown and adb("shell", "pidof io.github.angeeinstein.benchlink").strip() != "", app_ui[0][-600:])
+          shown and adb("shell", "pidof io.github.angeeinstein.benchlink").strip() != "",
+          " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     adb("shell", "input", "keyevent", "3")  # home: the rest runs with the app in the background, as on the scope
 
     res = call("capture", device=CAM)
