@@ -201,6 +201,7 @@ object CrashReport {
 class BenchlinkApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        OldAndroidTrust.install(this) // before the first connection
         // upload_arb reports (and checks) the permission bits of the file it wrote: the scope's app must read it
         RigolDriver.fileMode = { f -> android.system.Os.stat(f.path).st_mode and 0b111_111_111 }
         // camera devices use the phone's cameras
@@ -219,7 +220,7 @@ class BenchlinkApp : Application() {
         check(previous !== Log.sink)
         CrashReport.install(this)
         if (Build.VERSION.SDK_INT >= 26) {
-            getSystemService(NotificationManager::class.java).createNotificationChannel(
+            service<NotificationManager>(NOTIFICATION_SERVICE)?.createNotificationChannel(
                 NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW),
             )
         }
@@ -231,7 +232,7 @@ class BenchlinkApp : Application() {
         private const val WATCHDOG_JOB = 1
 
         fun scheduleWatchdog(ctx: Context) {
-            val js = ctx.getSystemService(JobScheduler::class.java)
+            val js = ctx.service<JobScheduler>(Context.JOB_SCHEDULER_SERVICE) ?: return
             if (js.allPendingJobs.any { it.id == WATCHDOG_JOB }) return
             js.schedule(
                 JobInfo.Builder(WATCHDOG_JOB, ComponentName(ctx, WatchdogJob::class.java))

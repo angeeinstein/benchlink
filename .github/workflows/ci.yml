@@ -282,9 +282,18 @@ jobs:
           path: android/apks/
 
   android-emulator:
-    name: Android app on an emulator (Android 7.1, as the MHO900; local Worker, simulated scope)
+    # Android 7.1 as on the MHO900, Android 6 as on old phones used as cameras
+    name: Android app on an emulator (${{ matrix.name }}; local Worker, simulated scope)
     needs: android
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 25
+            name: Android 7.1, as the MHO900
+          - api: 23
+            name: Android 6, as old phones
     env:
       WRANGLER_SEND_METRICS: "false"
       CI: "1"
@@ -320,7 +329,7 @@ jobs:
           for i in $(seq 60); do curl -sf http://127.0.0.1:8787/healthz && break; sleep 1; done
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 25
+          api-level: ${{ matrix.api }}
           arch: x86_64
           target: default
           disable-animations: true

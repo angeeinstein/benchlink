@@ -227,9 +227,9 @@ Then run it:
   current user: `setx BENCHLINK_KEY_MHO934 "<key>"` (open a new terminal afterwards).
 - **Linux / LXC with systemd:** follow the comments in `deploy/benchlink-agent.service`. Put
   `BENCHLINK_KEY_MHO934=<key>` into `/etc/benchlink-agent.env` (mode 600).
-- **Termux on the scope (phase 2):** `pkg install python`, copy the `agent` folder,
-  `pip install websockets`, set `host = "127.0.0.1"` and use `deploy/termux-boot-benchlink.sh`
-  with the Termux:Boot app.
+- **On the scope itself:** use the benchlink Android app instead of a PC (`android/README.md`).
+  The older way, the Python agent in Termux (`deploy/termux-boot-benchlink.sh`), still works but is
+  no longer needed.
 
 The dashboard should now show `mho934` as online. The agent logs to the console and to
 `benchlink-agent.log`.

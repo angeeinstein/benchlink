@@ -16,7 +16,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.angeeinstein.benchlink"
-        minSdk = 24
+        minSdk = 21
         targetSdk = 35
         versionCode = (System.getenv("BENCHLINK_VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("BENCHLINK_VERSION_NAME") ?: "0.1.0-dev"
@@ -55,9 +55,10 @@ android {
     }
     lint {
         abortOnError = true
+        checkDependencies = true
         checkReleaseBuilds = true
         disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi", "SetTextI18n") // English only
-        // android.media.ExifInterface only reads the orientation of the app's own test picture (minSdk 24)
+        // android.media.ExifInterface only reads the orientation of the app's own test picture
         disable += "ExifInterface"
     }
 }

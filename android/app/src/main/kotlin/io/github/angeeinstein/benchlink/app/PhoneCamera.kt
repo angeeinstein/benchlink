@@ -3,7 +3,6 @@ package io.github.angeeinstein.benchlink.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
@@ -45,14 +44,14 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     override val model = "${Build.MANUFACTURER} ${Build.MODEL} camera"
     override val chosenCamera: String? get() = Settings.camera(ctx, deviceId)
     override val chosenRotation: Int? get() = Settings.rotation(ctx, deviceId)
-    private val mgr = ctx.getSystemService(CameraManager::class.java)
+    private val mgr = ctx.service<CameraManager>(Context.CAMERA_SERVICE)!!
 
     /** Named by where they face: back, front, back2, ..., external; details for get_info and the app. */
     override fun cameras(): List<CameraInfo> = list(ctx)
 
     @SuppressLint("MissingPermission") // checked right before, with a message saying how to allow it
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray = lock.withLock {
-        if (ctx.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+        if (!ctx.hasPermission(Manifest.permission.CAMERA)) {
             throw IOException(
                 "no permission to use the camera: open the benchlink app on the phone and allow it (Camera section), " +
                     "or over ADB: adb shell pm grant ${ctx.packageName} android.permission.CAMERA",
@@ -169,7 +168,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         private val lock = Mutex()
 
         fun list(ctx: Context): List<CameraInfo> {
-            val mgr = ctx.getSystemService(CameraManager::class.java) ?: return emptyList()
+            val mgr = ctx.service<CameraManager>(Context.CAMERA_SERVICE) ?: return emptyList()
             val ids = try {
                 mgr.cameraIdList.toList()
             } catch (e: Exception) {

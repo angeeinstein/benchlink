@@ -1,6 +1,5 @@
 package io.github.angeeinstein.benchlink.app
 
-import android.content.pm.PackageManager
 import android.Manifest
 import io.github.angeeinstein.benchlink.BuildConfig
 import io.github.angeeinstein.benchlink.R
@@ -56,7 +55,7 @@ class AgentService : Service() {
         // the app was on the screen; the app restarts the service once when it was not (MainActivity)
         AgentState.cameraReady = false
         goForeground("starting", camera = cameraAllowedNow()) // sets cameraReady only if Android allowed it
-        wakeLock = getSystemService(PowerManager::class.java)
+        wakeLock = service<PowerManager>(POWER_SERVICE)!!
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "benchlink:link")
             .apply { setReferenceCounted(false); acquire() }
         scope.launch {
@@ -128,7 +127,7 @@ class AgentService : Service() {
     /** After boot the network (WLAN) often comes up a few seconds later: wait for it (at most a minute). */
     @Suppress("DEPRECATION") // activeNetworkInfo: the simple check that works from Android 7 on
     private suspend fun waitForNetwork() {
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cm = service<ConnectivityManager>(CONNECTIVITY_SERVICE) ?: return
         for (i in 0 until 60) {
             if (cm.activeNetworkInfo?.isConnected == true) return
             if (i == 0) Log.i("benchlink", "waiting for the network")
@@ -153,12 +152,12 @@ class AgentService : Service() {
 
     /** The notification shows the status: updated in place, the service's types stay as they are. */
     private fun showStatus(text: String) {
-        getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION, notification(text))
+        service<NotificationManager>(NOTIFICATION_SERVICE)?.notify(NOTIFICATION, notification(text))
     }
 
     /** A camera device, the permission, and the app on the screen (where the start comes from). */
     private fun cameraAllowedNow() = AgentState.screenVisible && Settings.cameraDevices(this).isNotEmpty() &&
-        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        hasPermission(Manifest.permission.CAMERA)
 
     /**
      * [camera]: Android 14+ also makes it a camera service, so pictures work while the app is in the
