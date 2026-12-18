@@ -305,6 +305,7 @@ function Telemetry({ id, channels, latest }: { id: string; channels: { name: str
       <div class="row bar">
         <label class="mut small">Window <select value={win} onChange={(e) => setWin(Number((e.target as HTMLSelectElement).value))}>{[5, 15, 60, 360, 1440].map((w) => <option value={w}>{w < 60 ? w + " min" : w / 60 + " h"}</option>)}</select></label>
         {latest && <span class="mut small">newest sample {ago(latest.t)}</span>}
+        <a class="btn small" href={`/dashboard/api/telemetry/${encodeURIComponent(id)}/csv?minutes=${win}`} download data-tele-csv>Download CSV</a>
       </div>
       {/* charts: open on wide screens, folded on phones (they make the page long) */}
       <details class="chartbox" open={chartsOpen} onToggle={(e) => setChartsOpen((e.currentTarget as HTMLDetailsElement).open)}>

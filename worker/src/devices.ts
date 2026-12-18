@@ -14,6 +14,8 @@ export interface HubApi {
   status(deviceId: string): Promise<DeviceStatus>;
   events(limit?: number, level?: EventLevel): Promise<StoredEvent[]>;
   telemetry(opts: { fromMs: number; toMs: number; maxPoints?: number; channels?: string[] }): Promise<TelemetryResult>;
+  telemetryCsvInfo(opts: { fromMs: number; toMs: number }): Promise<{ channels: string[]; samples: number }>;
+  telemetryCsvPage(opts: { fromMs: number; toMs: number; channels: string[]; afterK: number; skip: number; rows?: number }): Promise<{ csv: string; nextK: number | null; skip: number }>;
   call(input: CallInput): Promise<DeviceResult>;
   disconnect(keyId: string | null, code?: number, reason?: string): Promise<number>;
   reset(): Promise<void>;

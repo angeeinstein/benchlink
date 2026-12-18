@@ -21,6 +21,7 @@ import { appUpdateFile } from "./appupdate";
 import * as benches from "./benches";
 import { consentPage, loginPage, messagePage } from "./dashboard";
 import { safeNext } from "./nextpath";
+import { telemetryCsvHeader } from "./csv";
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries, listPanelDevices } from "./devices";
 import type { Env } from "./env";
@@ -512,6 +513,59 @@ app.get("/dashboard/api/telemetry/:device", async (c) => {
   const fromMs = Number.isFinite(sinceMs) && sinceMs > 0 ? Math.max(sinceMs + 1, toMs - minutes * 60_000) : toMs - minutes * 60_000;
   const maxPoints = Math.min(Math.max(Number(c.req.query("max_points")) || 1000, 2), 5000);
   return noStoreJson(await hub(c.env, id).telemetry({ fromMs, toMs, maxPoints }));
+});
+
+// Every telemetry sample of the last ?minutes (default 60, at most 24 h) as a CSV file.
+const CSV_MAX_SAMPLES = 1_000_000;
+app.get("/dashboard/api/telemetry/:device/csv", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return c.text("not logged in", 401);
+  const id = c.req.param("device");
+  if (!(await knownDevice(c.env, id))) return c.text("unknown device", 404);
+  const toMs = Date.now();
+  const minutes = Math.min(Math.max(Number(c.req.query("minutes")) || 60, 1), 24 * 60);
+  const fromMs = toMs - minutes * 60_000;
+  const h = hub(c.env, id);
+  // Streamed in pages: the Durable Object never holds the whole file (a day of live values can be
+  // hundreds of thousands of samples). Longer than CSV_MAX_SAMPLES: the newest are kept, and the file
+  // says so in its last line.
+  // ?max_samples (at most CSV_MAX_SAMPLES) and ?page_rows (stored rows per page) set smaller limits
+  const max = Math.min(Math.max(Math.floor(Number(c.req.query("max_samples"))) || CSV_MAX_SAMPLES, 1), CSV_MAX_SAMPLES);
+  const rows = Math.min(Math.max(Math.floor(Number(c.req.query("page_rows"))) || 50, 1), 500);
+  const info = await h.telemetryCsvInfo({ fromMs, toMs });
+  const left = Math.max(0, info.samples - max);
+  const enc = new TextEncoder();
+  let afterK = 0, skip = left, started = false;
+  const body = new ReadableStream<Uint8Array>({
+    // every pull enqueues something or closes: a pull that returns with nothing is not called again
+    async pull(ctrl) {
+      if (!started) {
+        started = true;
+        ctrl.enqueue(enc.encode(telemetryCsvHeader(info.channels)));
+        return;
+      }
+      for (;;) {
+        const page = await h.telemetryCsvPage({ fromMs, toMs, channels: info.channels, afterK, skip, rows });
+        skip = page.skip;
+        if (page.csv) ctrl.enqueue(enc.encode(page.csv));
+        if (page.nextK === null) {
+          if (left > 0) ctrl.enqueue(enc.encode(`# truncated: the oldest ${left} of ${info.samples} samples are left out (at most ${max} per file; choose a shorter window)\r\n`));
+          ctrl.close();
+          return;
+        }
+        afterK = page.nextK;
+        if (page.csv) return; // pages without rows (all skipped, or none in the window): on to the next at once
+      }
+    },
+  });
+  const stamp = new Date(toMs).toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+  return new Response(body, {
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${id}-telemetry-${stamp}.csv"`,
+      "Cache-Control": "no-store",
+      ...(left > 0 ? { "X-Benchlink-Truncated": String(left) } : {}),
+    },
+  });
 });
 
 // Only raster formats: an SVG from a device could carry script.

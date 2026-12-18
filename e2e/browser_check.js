@@ -275,6 +275,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.unroute("**/dashboard/api/call");
     check("browser: a single-action panel runs its action and shows the result", await until(async () => (await page.locator('.btile[data-panel-type="action"] .actres').textContent()).includes("v_max")));
     check("browser: the live values panel shows the supply's channels", await until(async () => (await page.locator('.btile [data-panel="readouts"]').textContent()).includes("Voltage")));
+    // tablet mode: the bench alone (no header and tabs), opened directly with ?tablet=1, and back
+    await page.goto(`${HUB}/app/benches/${bid}?tablet=1`);
+    await page.locator("[data-tablet-exit]").waitFor({ timeout: 10000 }).catch(() => {});
+    check("browser: a bench opens in tablet mode: no header, no tabs, no Edit, the panels still work",
+      (await page.locator("header.top").isHidden()) && (await page.locator("nav.tabs").isHidden()) && (await page.locator(".benchhead button", { hasText: "Edit" }).count()) === 0
+      && await until(async () => (await page.locator('.btile [data-panel="readouts"]').textContent()).includes("Voltage")));
+    await page.locator("[data-tablet-exit]").click();
+    check("browser: Exit tablet mode brings the header back and drops ?tablet from the address",
+      await until(async () => (await page.locator("header.top").isVisible()) && !page.url().includes("tablet")) && (await page.locator("[data-tablet]").count()) === 1);
     check("browser: the bench keeps its name, five elements and the frame after a reload", (await page.textContent(".benchhead h1")) === "browser bench 2" && (await page.locator(".btile").count()) === 5 && (await page.locator(".bframe").count()) === 1);
     // the knob element sets the current limit (keyboard on the knob: arrow up = one step, after a short pause)
     const knob = page.locator('.btile[data-panel-type="power_setpoint"] .knob svg');

@@ -394,6 +394,31 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         st, _, body = admin.request("GET", HUB + f"/dashboard/api/telemetry/psu-sim?minutes=5&since_ms={int(last_ms)}")
         n_new = json.loads(body).get("channels", {}).get("out1.v", {}).get("n", 0) if st == 200 else 99
         check("psu: dashboard telemetry API, incremental with since_ms", n_all >= 3 and n_new < n_all, f"{n_all} then {n_new}")
+        st, hdrs, body = admin.request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv?minutes=5")
+        lines = body.decode().splitlines() if st == 200 else []
+        check("psu: telemetry as CSV: one row per sample, a column per channel, as a download",
+              st == 200 and lines and lines[0].startswith("time,unix_ms,out1.v,out1.i") and len(lines) - 1 >= n_all
+              and "attachment" in (hdrs.get("Content-Disposition") or ""), f"{st} {lines[:2]}")
+        st, _, _ = Browser().request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv")
+        check("psu: the CSV needs a login", st == 401, str(st))
+        # read in pages of one stored row; longer than max_samples: the newest kept, the last line says so
+        st, hdrs, body = admin.request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv?minutes=5&page_rows=1&max_samples=2")
+        small = body.decode().splitlines() if st == 200 else []
+        check("psu: a CSV over its limit keeps the newest samples and says what it left out",
+              len(small) == 4 and small[0] == lines[0] and small[-1].startswith("# truncated: the oldest ") and hdrs.get("X-Benchlink-Truncated"),
+              str(small)[:300])
+        # skipped samples over several pages, and a window with no samples: the download still ends
+        st, _, body = admin.request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv?minutes=5&page_rows=1&max_samples=1")
+        one = body.decode().splitlines() if st == 200 else []
+        check("psu: a CSV whose first pages are all left out still comes, with the newest sample", len(one) == 3 and one[-1].startswith("# truncated"), str(one)[:300])
+        st, _, body = admin.request("GET", HUB + "/dashboard/api/telemetry/nosuch-x/csv")
+        check("psu: an unknown device has no CSV", st == 404, str(st))
+        st, _, body = admin.request("GET", HUB + "/dashboard/api/telemetry/mho934/csv?minutes=5")
+        check("a device without telemetry gives a CSV with only its header (the download ends)", st == 200 and body.decode().splitlines() == ["time,unix_ms"], f"{st} {body[:200]!r}")
+        st, _, body = admin.request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv?minutes=5&page_rows=1")
+        paged = body.decode().splitlines() if st == 200 else []
+        check("psu: the CSV read in pages of one stored row has every sample, in time order",
+              len(paged) >= len(lines) and all(paged[i].split(",")[1] <= paged[i + 1].split(",")[1] for i in range(1, len(paged) - 1)), f"{len(paged)} vs {len(lines)}")
 
         # live values (PROTOCOL.md 3.12): while a page watches, the agent samples every 0.25 s and the
         # hub pushes each sample; without a session or with another Origin the socket is refused

@@ -1,7 +1,8 @@
 // What an action returned: text, images, JSON; waveforms and other series are also plotted.
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import type { CallResult, ContentItem } from "../api";
 import { human, valueText } from "../labels";
+import { seriesTable, tableCsv } from "../../../src/csv";
 
 /** A result object as label/value rows (one nested level, e.g. "Out1 · voltage"); null where a table
  *  would not help (not an object, too many entries, deeper nesting): then the JSON is shown. */
@@ -90,6 +91,22 @@ export function Zoomable({ src, alt }: { src: string; alt: string }) {
   );
 }
 
+/** Saves text as a file (a CSV of a result). */
+function download(text: string, name: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** Download CSV for a result with a series (built once per result, not on every render). */
+function CsvButton({ data }: { data: unknown }) {
+  const table = useMemo(() => seriesTable(data), [data]);
+  if (!table) return null;
+  return <button type="button" class="small" data-csv onClick={() => download(tableCsv(table), "benchlink-data.csv", "text/csv")}>Download CSV <span class="mut">({table.rows.length} rows)</span></button>;
+}
+
 export function ContentItems({ items }: { items: ContentItem[] }) {
   return (
     <>
@@ -103,6 +120,7 @@ export function ContentItems({ items }: { items: ContentItem[] }) {
         return (
           <>
             {series && <SeriesPlot s={series} />}
+            <CsvButton data={c.data} />
             {rows ? (
               <>
                 <table class="kv"><tbody>{rows.map(([k, v]) => <tr><th>{k}</th><td>{v}</td></tr>)}</tbody></table>
