@@ -45,14 +45,15 @@ def adb(*args: str, timeout: float = 120) -> str:
 
 
 def script(*args: str, timeout: float = 300) -> subprocess.CompletedProcess:
-    """The setup script; one that hangs fails the check that called it (exit code 124) and shows where it
+    """The setup script; one that hangs is a failed check (and exit code 124 for its caller), with where it
     stopped and what Android logged, instead of ending the whole run."""
     try:
         return subprocess.run(["sh", SCRIPT, *args], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
-        print(f"setup script {' '.join(args)} timed out after {timeout:.0f} s; its output so far:\n{out[-1500:]}\n{err[-1500:]}", flush=True)
+        # a failed check of its own: a negative check (expects a non-zero exit) must not pass on a hang
+        check(f"setup script {' '.join(args)} finishes within {timeout:.0f} s", False, f"its output so far:\n{out[-1500:]}\n{err[-1500:]}")
         print("logcat (package manager and benchlink):\n" + "\n".join(
             ln for ln in adb("logcat", "-d", "-t", "2000").splitlines() if "PackageManager" in ln or "benchlink" in ln or "Installer" in ln
         )[-4000:], flush=True)
