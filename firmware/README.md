@@ -32,6 +32,38 @@ about 0.9 MB. Arduino: about 1.1 MB, 85–88 % of the default app partition; for
 choose *Huge APP* (Arduino IDE: Tools → Partition Scheme; PlatformIO:
 `board_build.partitions = huge_app.csv`).
 
+## Use it from another repository
+
+Every version of the library is tagged `firmware-v<version>` (with a release) once it reaches
+`main`; [`benchlink/CHANGELOG.md`](benchlink/CHANGELOG.md) says what changed. Pin one with ESP-IDF's
+component manager in your project's `main/idf_component.yml` (or `src/` with PlatformIO):
+
+```yaml
+dependencies:
+  benchlink:
+    git: https://github.com/angeeinstein/benchlink.git
+    path: firmware/benchlink
+    version: firmware-v0.1.0   # a tag: a newer library never changes your build unnoticed
+```
+
+Then `PRIV_REQUIRES benchlink` in your component's `CMakeLists.txt`, as below. To move to a newer
+version, change the tag and read its CHANGELOG section. While the library is 0.x, a new minor
+version (0.2.0) may change the API; a patch version (0.1.1) never does.
+
+### Changes to the library from another project
+
+Changes the library needs (a new feature, a fix found in a device's firmware) are made here, in
+this repository, as a pull request, and not in a copy:
+
+- Raise the version in `idf_component.yml`, `library.json`, `library.properties` and the default in
+  `src/benchlink/Device.h`, and add a section to `CHANGELOG.md`. CI checks both
+  (`python firmware/tools/version_check.py --base origin/main`).
+- Add or extend a test in `host/` (it runs on a PC, in CI) and keep the examples building.
+- Keep device-specific code (a power supply's registers, its web interface) in the device's own
+  project; the library stays generic.
+
+After the merge CI tags the new version; the device's project then moves its `version:` to it.
+
 ## Use it with PlatformIO and ESP-IDF
 
 The library is an ESP-IDF component; PlatformIO builds it like any other component. In your
@@ -43,7 +75,8 @@ project (or start from [`examples/espidf`](examples/espidf)):
    list(APPEND EXTRA_COMPONENT_DIRS "path/to/benchlink/firmware/benchlink")
    ```
 
-   (or copy/link `firmware/benchlink` into the project's `components/` folder).
+   (or copy/link `firmware/benchlink` into the project's `components/` folder; from another
+   repository, the component manager is easier: see above).
 2. Your `src/CMakeLists.txt` (or `main/` with idf.py): `PRIV_REQUIRES benchlink`.
 3. Nothing in `lib_deps`: ArduinoJson comes from the ESP Component Registry through the
    component's `idf_component.yml` (fetched on the first build). Offline: build with
@@ -198,5 +231,6 @@ Done: connection, protocol, actions, deferred answers, chunks, telemetry, events
 safe state; Arduino and ESP-IDF (PlatformIO, idf.py, Arduino IDE); examples; PC build and tests;
 QEMU runs of the ESP-IDF build; CI builds for ESP32, ESP32-S3 and ESP32-C3. Not yet checked on a
 real board. Planned (`docs/DEVICE_SDK.md`): the Limits module (hard limits in NVS),
-the Scpi module, trait helpers (`PowerOutput`), provisioning over the serial console, and the
-RD60xx power supply example.
+the Scpi module, trait helpers (`PowerOutput`), provisioning over the serial console. The RD60xx
+power supply firmware is built in its own repository on top of this library (versions:
+`benchlink/CHANGELOG.md`).

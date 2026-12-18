@@ -193,8 +193,27 @@ try:
     res = call("capture", device=CAM, confirmed=True)
     check("camera: without the permission it says how to allow it", res.get("ok") is False and "pm grant" in json.dumps(res), json.dumps(res)[:300])
     adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", "android.permission.CAMERA")
+
+    def emulator_camera_crashed(label: str) -> bool:
+        """True (once the camera service is back) if the emulator's own camera driver crashed: the Android 6
+        image's media server dies now and then in goldfish_dma_write, also without the app. A check that
+        failed then is run once more; the crash stays in the log above."""
+        if "goldfish_dma_write" not in adb("logcat", "-d", "-t", "3000"):
+            return False
+        print(f"note: the emulator's camera driver crashed during '{label}' (goldfish_dma_write in its media server); once more")
+        adb("logcat", "-c")
+        time.sleep(10)
+        return True
+
+    def jpeg_ok(res: dict, max_w: int, max_h: int) -> bool:
+        meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
+        return res.get("ok") is True and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", [])) \
+            and 0 < (meta.get("width") or 0) <= max_w and 0 < (meta.get("height") or 0) <= max_h
+
     res = call("capture", device=CAM, confirmed=True, timeout_ms=60_000)
-    meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
+    if not jpeg_ok(res, 640, 480) and emulator_camera_crashed("capture"):
+        res = call("capture", device=CAM, confirmed=True, timeout_ms=60_000)
+
     def cam_log() -> str:
         """Android's camera log lines, for a failed camera check (the error codes behind the message)."""
         all_lines = adb("logcat", "-d", "-t", "3000").splitlines()
@@ -202,12 +221,15 @@ try:
         lines = [ln for ln in all_lines if "amera" in ln or "benchlink" in ln and "picture" in ln]
         return "\n    " + "\n    ".join(crash + lines[-30:])
 
-    shot_ok = res.get("ok") is True and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", [])) \
-        and 0 < (meta.get("width") or 0) <= 640 and 0 < (meta.get("height") or 0) <= 480
+    shot_ok = jpeg_ok(res, 640, 480)
     check("camera: capture gives a JPEG within the asked size", shot_ok, json.dumps(res)[:300] + ("" if shot_ok else cam_log()))
     for other in [n for n in names if n != "back"][:1]:
         res = call("capture", {"camera": other, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
-        other_ok = res.get("ok") is True and any(c.get("type") == "image" for c in res.get("content", []))
+        def other_ok_of(res: dict) -> bool:
+            return res.get("ok") is True and any(c.get("type") == "image" for c in res.get("content", []))
+        if not other_ok_of(res) and emulator_camera_crashed(f"capture {other}"):
+            res = call("capture", {"camera": other, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
+        other_ok = other_ok_of(res)
         check(f"camera: the {other} camera too", other_ok, json.dumps(res)[:300] + ("" if other_ok else cam_log()))
 
     # the app's own Test picture button, tapped as on a phone (it crashed the app on every tap: the
@@ -237,6 +259,8 @@ try:
     check("app: the camera section has a Test picture button", tapped,
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     shown = wait_for(lambda: ui_has(r"as the dashboard gets it", unless=r"taking a picture|no picture:"), 60)
+    if not shown and emulator_camera_crashed("Test picture") and wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 30):
+        shown = wait_for(lambda: ui_has(r"as the dashboard gets it", unless=r"taking a picture|no picture:"), 60)
     check("app: Test picture shows the picture the dashboard would get (and the app keeps running)",
           shown and adb("shell", "pidof io.github.angeeinstein.benchlink").strip() != "",
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
