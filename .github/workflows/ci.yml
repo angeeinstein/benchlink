@@ -369,7 +369,8 @@ jobs:
           echo "prev=$prev" >> "$GITHUB_OUTPUT"
           if git rev-parse -q --verify "refs/tags/android-v$VERSION" > /dev/null; then
             echo "::notice::android-v$VERSION exists already (a re-run): only android-latest is brought in line."
-          elif [ -n "$prev" ] && git diff --quiet "$prev" "$GITHUB_SHA" -- android/; then
+          # what ends up in the app or its setup scripts: not docs, not tests
+          elif [ -n "$prev" ] && git diff --quiet "$prev" "$GITHUB_SHA" -- android/ ':(exclude)*.md' ':(exclude,glob)android/*/src/test/**'; then
             echo "::notice::Nothing changed under android/ since $prev: no new app version."
           else
             echo "ok=1" >> "$GITHUB_OUTPUT"
@@ -458,7 +459,8 @@ jobs:
           echo "prev=$prev" >> "$GITHUB_OUTPUT"
           if git rev-parse -q --verify "refs/tags/agent-v$VERSION" > /dev/null; then
             echo "::notice::agent-v$VERSION exists already (a re-run): only agent-latest is brought in line."
-          elif [ -n "$prev" ] && git diff --quiet "$prev" "$GITHUB_SHA" -- agent/; then
+          # what ends up in the agent: not docs, not tests
+          elif [ -n "$prev" ] && git diff --quiet "$prev" "$GITHUB_SHA" -- agent/ ':(exclude)*.md' ':(exclude)agent/tests'; then
             echo "::notice::Nothing changed under agent/ since $prev: no new agent version."
           else
             echo "ok=1" >> "$GITHUB_OUTPUT"

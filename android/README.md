@@ -94,8 +94,9 @@ for local tests).
 From the dashboard, without ADB: the device page of an instrument running the app has a card
 **App update**. **Check for update** compares the installed version with the newest release;
 **Install** has the instrument download it through your benchlink hub and open Android's installer
-on its screen. Tap **Install** there, or in the **Remote screen** if it shows the installer (not yet
-known on the MHO900; otherwise tap on the scope itself). The connection, and with it the remote
+on its screen. Tap **Install** there, or in the **Remote screen** if it shows the installer (on the
+MHO934 the update from 0.1.163 to 0.1.166 was confirmed by a tap on the scope itself; whether the
+remote screen shows the installer is not checked, and not needed). The connection, and with it the remote
 screen, drops while Android replaces the app; the app starts again by itself a few seconds later and
 the device page shows the new version.
 
@@ -143,7 +144,8 @@ under `android/`, it publishes a new version `0.1.<run number>`:
 - the same files in `android-latest`, the moving pointer the docs link to and the app's self-update
   reads (its tag is moved to the new commit).
 
-A push without app changes publishes nothing, so the dashboard offers no empty updates. Old
+A push without app changes publishes nothing, so the dashboard offers no empty updates (changes to
+Markdown files and tests do not count). Old
 versions stay for reference; going back to one means uninstalling first (Android refuses a lower
 version over a higher one) and installing it with the setup script. Without the secrets nothing is
 published.
