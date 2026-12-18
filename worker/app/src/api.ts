@@ -108,7 +108,8 @@ async function post<T>(path: string, body: unknown): Promise<T | CallResult> {
     if (r.status === 401) { setSignedOut(); return { ok: false, auth: true, error: "Your sign-in has expired: sign in again." }; }
     return (await r.json()) as T;
   } catch (err) {
-    return { ok: false, error: "No connection to benchlink: nothing was sent. Try again once the connection is back." };
+    // the request may have arrived although its answer did not: never claim that nothing happened
+    return { ok: false, error: "No answer from benchlink (connection lost?): it may or may not have been carried out. Check the device's state or Activity before trying again." };
   }
 }
 
