@@ -270,10 +270,18 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   content for Claude with a summary (tones, levels, the loudest frequency over time) and a
   spectrogram, with the same access levels as a camera picture; the sound level as optional
   telemetry. A simulated one (`sim_microphone`) runs in the PC agent.
-- Next, in this order (owner's list, December 2026):
-  1. notifications for alarms (a phone push), a tablet mode for benches, CSV export of telemetry
-     and recordings;
-  2. USB serial over OTG: a phone with an adapter cable as the agent for serial instruments.
+- Done: a tablet mode for benches (full screen, the screen kept on, bigger values; `?tablet=1` opens
+  it), CSV export of telemetry (device page, *Values*) and of every series in a result (recordings,
+  waveforms, the microphone's summary).
+- Next: USB serial over OTG: a phone with an adapter cable as the agent for serial instruments.
+- Later, not needed now (owner, December 2026):
+  - **The dashboard inside the Android app**, much as the Home Assistant app wraps its web dashboard:
+    the same pages in the app, plus settings for what the phone itself offers as devices (camera,
+    sensors, microphone, USB serial). The web dashboard stays usable as it is, and as a PWA for
+    anyone who does not want the app, and on iPhones.
+  - **Notifications**, opt-in per kind of event and none by default: not for a device going
+    offline or a power supply's protection tripping on the bench, which happen in everyday use.
+    Native push in the app; Web Push for the browser could come too.
 
 ## 8. Dashboard
 
