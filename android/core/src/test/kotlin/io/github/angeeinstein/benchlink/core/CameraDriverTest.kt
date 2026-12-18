@@ -42,7 +42,50 @@ class CameraDriverTest {
         }
     }
 
+    /** A phone whose back camera has a light (flash LED). */
+    private class LitPhone : CameraSource {
+        override val backend = "android"
+        val calls = mutableListOf<String>()
+        override fun cameras() = listOf(CameraInfo("0", "back"), CameraInfo("1", "front"))
+        override fun hasLight(camera: CameraInfo) = camera.id == "0"
+        override suspend fun setLight(camera: CameraInfo, on: Boolean) { calls += "light ${camera.id} $on" }
+        override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray {
+            calls += "take ${camera.id}"
+            return jpeg(64, 48)
+        }
+        override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean): ByteArray {
+            calls += "take ${camera.id} light=$light"
+            return jpeg(64, 48)
+        }
+    }
+
     @AfterTest fun tearDown() { Drivers.cameraSource = null }
+
+    @Test fun aCameraWithALightOffersItAndSwitchesItOffOnEmergencyStop() = runBlocking<Unit> {
+        val phone = LitPhone()
+        val d = CameraDriver("cam", cfg(buildJsonObject { put("warmup_s", 0) }), phone)
+        val actions = d.manifest()["actions"]!!.jsonArray.map { it.jsonObject }
+        val light = actions.single { it["name"]!!.jsonPrimitive.content == "set_light" }
+        assertEquals(listOf("back"), light["input_schema"]!!.jsonObject["properties"]!!.jsonObject["camera"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertTrue(light["mutating"]!!.jsonPrimitive.content == "true")
+        val cap = actions.single { it["name"]!!.jsonPrimitive.content == "capture" }
+        assertTrue("light" in cap["input_schema"]!!.jsonObject["properties"]!!.jsonObject)
+        val info = d.handle("get_info", args("{}"))[0]["data"]!!.jsonObject
+        assertEquals("true", info["light"]!!.jsonPrimitive.content)
+
+        d.handle("capture", args("""{"light": true}"""))
+        assertFailsWith<ActionException> { d.handle("capture", args("""{"camera": "front", "light": true}""")) }
+        d.handle("capture", args("""{"camera": "front"}"""))
+        d.handle("set_light", args("""{"on": true}"""))
+        assertEquals("light switched off", d.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
+        assertEquals("the light is off", d.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
+        assertEquals(listOf("take 0 light=true", "take 1", "light 0 true", "light 0 false"), phone.calls)
+    }
+
+    @Test fun aCameraWithoutALightHasNoLightAction() {
+        val names = CameraDriver("cam", cfg(), FakePhone()).manifest()["actions"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertTrue("set_light" !in names, names.toString())
+    }
 
     private fun cfg(options: JsonObject = JsonObject(emptyMap())) =
         DeviceConfig("cam", "k", "camera", buildJsonObject { put("options", options) })

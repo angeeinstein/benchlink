@@ -7,6 +7,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -40,6 +43,16 @@ interface CameraSource {
 
     /** One JPEG or PNG picture, at most [maxW] × [maxH] where the camera offers such a size. */
     suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray
+
+    /** The same with the camera's light on while the picture is taken ([light]); only where [hasLight]. */
+    suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean): ByteArray =
+        take(camera, maxW, maxH, quality, warmupS, rotation)
+
+    /** Whether this camera has a light (a phone's flash LED) the source can switch. */
+    fun hasLight(camera: CameraInfo): Boolean = false
+
+    /** Switches the camera's light on or off and keeps it so (a phone's torch); only where [hasLight]. */
+    suspend fun setLight(camera: CameraInfo, on: Boolean): Unit = throw UnsupportedOperationException("this camera has no light")
 }
 
 /**
@@ -79,6 +92,9 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     val cameras: LinkedHashMap<String, CameraInfo>
     private val lock = Mutex()
     private var shots = 0
+    /** The cameras with a light, and the lights switched on with set_light (until switched off). */
+    private val lit: List<String>
+    private val lights = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     init {
         if (rotation !in ROTATIONS) throw ConfigException("device '$deviceId': rotation must be 0, 90, 180 or 270")
@@ -95,6 +111,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         }
         if (cameras.isEmpty()) throw ConfigException("device '$deviceId': no camera found on this device")
         val names = cameras.keys.toList()
+        lit = cameras.filter { (_, c) -> source.hasLight(c) }.keys.toList()
         action(ActionSpec(
             "capture",
             "Take one picture (JPEG; PNG for the simulated camera). Optional: largest width/height (the aspect " +
@@ -115,6 +132,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                             put("description", "which camera, on devices with several")
                         }
                     }
+                    if (lit.isNotEmpty()) putJsonObject("light") { put("type", "boolean"); put("description", "the camera's light (flash LED) on while the picture is taken") }
                 }
                 put("additionalProperties", false)
             },
@@ -133,14 +151,61 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 put("default_size", JsonArray(listOf(JsonPrimitive(width), JsonPrimitive(height))))
                 put("quality", quality)
                 put("backend", source.backend)
-                put("light", false)
+                put("light", lit.isNotEmpty())
+                if (lit.isNotEmpty()) put("light_cameras", JsonArray(lit.map { JsonPrimitive(it) }))
                 put("zoom", false)
                 if (!sim) { put("default_camera", defaultCamera()); put("rotation", source.chosenRotation ?: rotation) }
             }
         }
-        action(ActionSpec("emergency_stop", "Nothing to switch off on a camera; answers ok.", mutating = true)) {
-            "nothing to switch off: the camera only takes pictures"
+        if (lit.isNotEmpty()) {
+            action(ActionSpec(
+                "set_light",
+                "Switch the camera's light (a phone's flash LED, as a torch) on or off; it stays so until switched " +
+                    "again. capture(light: true) lights a single picture instead.",
+                buildJsonObject {
+                    put("type", "object")
+                    putJsonObject("properties") {
+                        putJsonObject("on") { put("type", "boolean"); put("description", "true: light on, false: off") }
+                        putJsonObject("camera") {
+                            put("type", "string"); put("enum", JsonArray(lit.map { JsonPrimitive(it) }))
+                            put("description", "which camera's light (default: the default camera's, else the first with a light)")
+                        }
+                    }
+                    putJsonArray("required") { add("on") }
+                    put("additionalProperties", false)
+                },
+                mutating = true,
+                ui = buildJsonObject { put("group", "Camera") },
+            )) { a -> setLight(a) }
         }
+        action(ActionSpec("emergency_stop", if (lit.isEmpty()) "Nothing to switch off on a camera; answers ok." else "Switches the camera's light off.", mutating = true)) {
+            val on = lights.filterValues { it }.keys
+            if (on.isEmpty()) return@action if (lit.isEmpty()) "nothing to switch off: the camera only takes pictures" else "the light is off"
+            val failed = mutableListOf<String>()
+            for (n in on) {
+                try { lock.withLock { source.setLight(cameras.getValue(n), false) }; lights[n] = false } catch (e: Exception) { failed += "$n: ${e.message}" }
+            }
+            if (failed.isNotEmpty()) throw ActionException("could not switch the light off (${failed.joinToString("; ")})")
+            "light switched off"
+        }
+    }
+
+    private suspend fun setLight(a: JsonObject): JsonObject {
+        val on = (a["on"] as? JsonPrimitive)?.booleanOrNull ?: throw ActionException("on must be true or false")
+        val def = defaultCamera()
+        val name = a.strOrNull("camera") ?: if (def in lit) def else lit.first()
+        if (name !in lit) throw ActionException("camera '$name' has no light (cameras with one: ${lit.joinToString(", ")})")
+        lock.withLock {
+            try {
+                source.setLight(cameras.getValue(name), on)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw ActionException("camera '$name': cannot switch the light ${if (on) "on" else "off"}: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        lights[name] = on
+        return buildJsonObject { put("light", on); put("camera", name) }
     }
 
     /** The app's choice, else the configuration's `device`, else the first camera. */
@@ -162,11 +227,13 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val w = a.num("width")?.toInt() ?: width
         val h = a.num("height")?.toInt() ?: height
         val q = a.num("quality")?.toInt() ?: quality
+        val light = (a["light"] as? JsonPrimitive)?.booleanOrNull == true
+        if (light && name !in lit) throw ActionException("camera '$name' has no light" + if (lit.isEmpty()) "" else " (cameras with one: ${lit.joinToString(", ")})")
         a.num("delay_s")?.takeIf { it > 0 }?.let { delay((it * 1000).toLong()) }
         val data = lock.withLock {
             val rot = source.chosenRotation ?: rotation
             try {
-                withTimeoutOrNull((CAPTURE_TIMEOUT_S * 1000).toLong()) { source.take(cam, w, h, q, warmupS, rot) }
+                withTimeoutOrNull((CAPTURE_TIMEOUT_S * 1000).toLong()) { if (light) source.take(cam, w, h, q, warmupS, rot, true) else source.take(cam, w, h, q, warmupS, rot) }
                     ?: throw ActionException("the camera gave no picture within ${CAPTURE_TIMEOUT_S.toInt()} s")
             } catch (e: ActionException) {
                 throw e

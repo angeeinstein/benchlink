@@ -59,6 +59,10 @@ The camera is opened only for a picture and closed right after.
   app once: it starts its service again (a few seconds offline), and from then on pictures work in
   the background. Android 5 to 10 have no such limit (before Android 6 the camera permission is
   granted when the app is installed). Other devices keep running either way.
+- **Light:** on a phone with a flash LED (Android 6 and later), `capture` takes `light: true` to
+  light one picture, and `set_light` switches the LED on or off as a torch; it stays on across
+  pictures until switched off, and `emergency_stop` switches it off. In the dashboard: *with light*
+  and *Light on* / *Light off* in the camera card.
 - Pictures follow the dashboard's camera rules: only on explicit request for Claude unless you
   switch the camera to free mode (device page).
 

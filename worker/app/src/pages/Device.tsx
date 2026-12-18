@@ -57,6 +57,8 @@ export function DevicePage({ id }: { id: string }) {
   const updater = actions.find((a) => a.name === "app_update" && a.access === "dashboard");
   const updateCheck = actions.find((a) => a.name === "app_update_check" && a.access === "dashboard");
   const view = actions.find((a) => a.name === "screenshot") ?? (m?.traits?.includes("camera/1") ? actions.find((a) => a.name === "capture") : undefined);
+  // a camera's light (camera/1 set_light): switched in the camera card, not in Actions
+  const lightAct = view?.name === "capture" ? actions.find((a) => a.name === "set_light") : undefined;
   const panels = m ? BLP.panelsFor(dev, "device") : [];
   const covered = new Set(panels.flatMap((p) => BLP.covers(p)));
   // every request also shows in "Recent requests and events": load it again after one
@@ -105,7 +107,7 @@ export function DevicePage({ id }: { id: string }) {
 
       <div class="devgrid">
         <div class="col">
-          {view && <Picture id={id} spec={view} online={online} lastImage={d.last_image_id} onAccess={load} onKept={() => setHistKey((k) => k + 1)} />}
+          {view && <Picture id={id} spec={view} light={lightAct} online={online} readOnly={readOnly} lastImage={d.last_image_id} onAccess={load} onKept={() => setHistKey((k) => k + 1)} />}
           {panels.length > 0 && (
             <section class="card" id="controls">
               <h2>Controls</h2>
@@ -127,7 +129,7 @@ export function DevicePage({ id }: { id: string }) {
         </div>
         <div class="col">
           {updater && <AppUpdate id={id} online={online} readOnly={readOnly} remote={!!m?.remote_screen} version={d.device.agent_version} />}
-          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name && a !== updater && a !== updateCheck)} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res, inline) => { if (!inline) addLog(a.name, args, res); afterRun(a, res); }} />
+          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name && a !== lightAct && a !== updater && a !== updateCheck)} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res, inline) => { if (!inline) addLog(a.name, args, res); afterRun(a, res); }} />
           {m?.supports_scpi && <Scpi id={id} readOnly={readOnly} online={online} />}
         </div>
       </div>
@@ -159,8 +161,12 @@ export function DevicePage({ id }: { id: string }) {
 }
 
 // -- picture: screenshot or camera ---------------------------------------------------------------------
-function Picture({ id, spec, online, lastImage, onAccess, onKept }: { id: string; spec: ActionSpec; online: boolean; lastImage: number | null; onAccess: () => void; onKept: () => void }) {
+function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKept }: { id: string; spec: ActionSpec; light?: ActionSpec; online: boolean; readOnly: boolean; lastImage: number | null; onAccess: () => void; onKept: () => void }) {
   const isCam = spec.name === "capture";
+  // light for each picture (capture's light argument), and the light switched on or off (set_light)
+  const canLight = !!spec.input_schema?.properties?.light;
+  const [withLight, setWithLight] = useState(false);
+  const [lightState, setLightState] = useState("");
   const cams = (spec.input_schema?.properties?.camera?.enum as string[] | undefined) ?? [];
   const [src, setSrc] = useState<string | null>(lastImage != null ? imageUrl(id, lastImage) : null);
   const [state, setState] = useState("");
@@ -170,16 +176,18 @@ function Picture({ id, spec, online, lastImage, onAccess, onKept }: { id: string
   const access = accessOf(spec);
   const off = access === "none";
   // the auto refresh loop reads the current camera and mode (they can change while it runs)
-  const now = useRef({ access, cam });
-  now.current = { access, cam };
+  const now = useRef({ access, cam, withLight });
+  now.current = { access, cam, withLight };
   async function shoot(keep: boolean) {
     if (busy.current) return null;
     busy.current = true;
     if (keep) setState("loading…");
     try {
       // a person pressed the button or started the refresh: that is the explicit request
-      const { access: a, cam: c } = now.current;
-      const res = await api.call(id, spec.name, c ? { camera: c } : {}, { history: keep, confirmed: a === "explicit" });
+      const { access: a, cam: c, withLight: l } = now.current;
+      const args: Record<string, unknown> = c ? { camera: c } : {};
+      if (l && canLight) args.light = true;
+      const res = await api.call(id, spec.name, args, { history: keep, confirmed: a === "explicit" });
       const img = (res.content ?? []).find((c) => c.type === "image");
       if (img) { setSrc(`data:${img.mime_type};base64,${img.data}`); setState(new Date().toLocaleTimeString() + " · " + (res.duration_ms ?? 0) + " ms"); if (keep) onKept(); }
       else setState("Error: " + (res.error ?? "no image"));
@@ -205,6 +213,11 @@ function Picture({ id, spec, online, lastImage, onAccess, onKept }: { id: string
     })();
     return () => { stop = true; };
   }, [auto, cam]);
+  async function switchLight(on: boolean) {
+    setLightState(on ? "switching on…" : "switching off…");
+    const res = await api.call(id, "set_light", { on }, { history: false });
+    setLightState(res.ok ? (on ? "light on" : "light off") : "Error: " + (res.error ?? "unknown error"));
+  }
   async function setMode(a: Access) {
     const r = await api.setAccess(id, spec.name, a === (spec.access_default ?? access) ? null : a);
     if (!r.ok) setState("Error: " + (r.error ?? "could not change the mode"));
@@ -233,6 +246,16 @@ function Picture({ id, spec, online, lastImage, onAccess, onKept }: { id: string
         </select>
         <span class="mut small">{state}</span>
       </div>
+      {(canLight || light) && (
+        <div class="row bar" data-light>
+          {canLight && <label class="small"><input type="checkbox" checked={withLight} onChange={(e) => setWithLight((e.target as HTMLInputElement).checked)} /> with light</label>}
+          {light && <>
+            <button disabled={!online || readOnly} onClick={() => switchLight(true)}>Light on</button>
+            <button disabled={!online || readOnly} onClick={() => switchLight(false)}>Light off</button>
+            <span class="mut small">{lightState || (readOnly ? "read-only: the light cannot be switched" : "")}</span>
+          </>}
+        </div>
+      )}
     </section>
   );
 }
