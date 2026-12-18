@@ -122,7 +122,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     private suspend fun open(id: String, handler: Handler): CameraDevice = suspendCancellableCoroutine { cont ->
         mgr.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(d: CameraDevice) {
-                if (cont.isActive) cont.resume(d) else d.close()
+                // closed again if the caller was cancelled before it got the camera
+                if (cont.isActive) cont.resume(d) { d.close() } else d.close()
             }
 
             override fun onDisconnected(d: CameraDevice) {
@@ -142,7 +143,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         suspendCancellableCoroutine { cont ->
             device.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
-                    if (cont.isActive) cont.resume(s) else s.close()
+                    if (cont.isActive) cont.resume(s) { s.close() } else s.close()
                 }
 
                 override fun onConfigureFailed(s: CameraCaptureSession) {
