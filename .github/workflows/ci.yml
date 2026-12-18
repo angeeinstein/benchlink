@@ -298,12 +298,10 @@ jobs:
         include:
           - api: 25
             name: Android 7.1, as the MHO900
-            target: default
-          # the Google APIs image: the plain Android 6 image's camera driver crashed now and then in the
-          # emulator's media server (goldfish_dma_write), with or without the emulator's GL DMA
+          # its media server crashes now and then in goldfish_dma_write (libOpenglSystemCommon), with or
+          # without the emulator's GL DMA: android_check.py runs a camera check once more after that crash
           - api: 23
             name: Android 6, as old phones
-            target: google_apis
     env:
       WRANGLER_SEND_METRICS: "false"
       CI: "1"
@@ -341,7 +339,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          target: ${{ matrix.target }}
+          target: default
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front emulated
           script: agent/.venv/bin/python e2e/android_check.py app-debug.apk app-debug-update.apk
