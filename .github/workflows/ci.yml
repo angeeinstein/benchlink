@@ -298,10 +298,13 @@ jobs:
         include:
           - api: 25
             name: Android 7.1, as the MHO900
-          # its media server crashes now and then in goldfish_dma_write (libOpenglSystemCommon), with or
-          # without the emulator's GL DMA: android_check.py runs a camera check once more after that crash
+            arch: x86_64
+          # the 32-bit image: the x86_64 one's media server crashed in goldfish_dma_write (libOpenglSystemCommon)
+          # on camera pictures, with or without the emulator's GL DMA; android_check.py also runs a camera
+          # check once more after that crash
           - api: 23
             name: Android 6, as old phones
+            arch: x86
     env:
       WRANGLER_SEND_METRICS: "false"
       CI: "1"
@@ -338,7 +341,7 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          arch: x86_64
+          arch: ${{ matrix.arch }}
           target: default
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front emulated
