@@ -32,8 +32,12 @@ object AgentState {
     @Volatile var problem: String? = null
     /** The app's screen is visible (Android 11+ gives a service camera access only if started then). */
     @Volatile var screenVisible = false
-    /** The running service was started (or started again) with camera access (Android 11+). */
-    @Volatile var cameraReady = false
+    /**
+     * The while-in-use access the running service has (AgentService.TYPE_* bits: camera, location), from
+     * a start while the app was visible (Android 11+). Compared with what is needed now, so access the
+     * owner allows later is picked up too.
+     */
+    @Volatile var activeTypes = 0
     /**
      * The app asked Android to start the service and it has not handled that start yet. Stopping it
      * now would crash the app ("startForegroundService() did not then call startForeground()"), so

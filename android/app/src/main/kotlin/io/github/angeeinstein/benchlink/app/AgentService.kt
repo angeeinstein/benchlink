@@ -53,8 +53,8 @@ class AgentService : Service() {
         super.onCreate()
         // Android 11+: the camera and the position are usable from the background only if the service was
         // started while the app was on the screen; the app restarts the service once when it was not (MainActivity)
-        AgentState.cameraReady = false
-        goForeground("starting", inUseTypesNow()) // sets cameraReady only if Android allowed it
+        AgentState.activeTypes = 0
+        goForeground("starting", inUseTypesNow()) // sets activeTypes to what Android allowed
         wakeLock = service<PowerManager>(POWER_SERVICE)!!
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "benchlink:link")
             .apply { setReferenceCounted(false); acquire() }
@@ -62,9 +62,10 @@ class AgentService : Service() {
             while (isActive) {
                 CrashReport.report(AgentState.links) // an earlier crash, once a device is connected
                 // Android 11+ after a restart: pictures work only once the app was opened (MainActivity)
-                val paused = if (Build.VERSION.SDK_INT < 30 || AgentState.cameraReady) "" else listOfNotNull(
-                    "Camera".takeIf { Settings.cameraDevices(this@AgentService).isNotEmpty() },
-                    "Position".takeIf { Settings.locationDevices(this@AgentService).isNotEmpty() },
+                val missing = if (Build.VERSION.SDK_INT < 30) 0 else neededTypes(this@AgentService) and AgentState.activeTypes.inv()
+                val paused = listOfNotNull(
+                    "Camera".takeIf { missing and TYPE_CAMERA != 0 },
+                    "Position".takeIf { missing and TYPE_LOCATION != 0 },
                 ).joinToString(" and ")
                 val text = AgentState.summary() + if (paused.isNotEmpty()) "\n$paused paused after the restart: tap to open benchlink once" else ""
                 if (text != lastText) {
@@ -91,7 +92,8 @@ class AgentService : Service() {
             ACTION_SCREEN -> {
                 // started again from the visible app: camera access for this service where Android allows it
                 val types = inUseTypesNow()
-                if (!AgentState.cameraReady && types != 0) goForeground(lastText.ifEmpty { "running" }, types)
+                // a type allowed since the last start (e.g. location after the camera): added now
+                if (types and AgentState.activeTypes.inv() != 0) goForeground(lastText.ifEmpty { "running" }, types or AgentState.activeTypes)
                 if (agentJob?.isActive != true) startAgent()
             }
             else -> if (agentJob?.isActive != true) startAgent()
@@ -150,7 +152,7 @@ class AgentService : Service() {
         stopAgent()
         scope.cancel()
         wakeLock?.release()
-        AgentState.cameraReady = false
+        AgentState.activeTypes = 0
         super.onDestroy()
     }
 
@@ -164,13 +166,7 @@ class AgentService : Service() {
      * for camera devices, the position for sensors devices with location = true, each only with its
      * permission and the app on the screen (where the start comes from). 0: none.
      */
-    private fun inUseTypesNow(): Int {
-        if (!AgentState.screenVisible) return 0
-        var t = 0
-        if (Settings.cameraDevices(this).isNotEmpty() && hasPermission(Manifest.permission.CAMERA)) t = t or TYPE_CAMERA
-        if (Settings.locationDevices(this).isNotEmpty() && PhoneSensors.hasLocationPermission(this)) t = t or TYPE_LOCATION
-        return t
-    }
+    private fun inUseTypesNow(): Int = if (AgentState.screenVisible) neededTypes(this) else 0
 
     /**
      * [types] (inUseTypesNow): Android 14+ also makes it a camera and/or location service, so pictures and
@@ -182,16 +178,16 @@ class AgentService : Service() {
         val n = notification(text)
         if (Build.VERSION.SDK_INT < 34) {
             startForeground(NOTIFICATION, n)
-            if (types != 0) AgentState.cameraReady = true
+            AgentState.activeTypes = AgentState.activeTypes or types
             return
         }
         try {
             startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or types)
-            if (types != 0) AgentState.cameraReady = true
+            AgentState.activeTypes = types
         } catch (e: SecurityException) {
             Log.w("benchlink", "Android refused the camera/location service type (${e.message}): pictures and the position only after the app is opened")
             startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            AgentState.cameraReady = false
+            AgentState.activeTypes = 0
         }
     }
 
@@ -210,8 +206,19 @@ class AgentService : Service() {
     companion object {
         private const val NOTIFICATION = 1
         // ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA / _LOCATION (Android 11 / 10), only used from Android 14 on
-        private const val TYPE_CAMERA = 0x40
-        private const val TYPE_LOCATION = 0x08
+        const val TYPE_CAMERA = 0x40
+        const val TYPE_LOCATION = 0x08
+
+        /**
+         * The while-in-use access the devices need now (Android 14+ foreground service types): the camera for
+         * camera devices, the position for sensors devices with location = true, each only with its permission.
+         */
+        fun neededTypes(ctx: Context): Int {
+            var t = 0
+            if (Settings.cameraDevices(ctx).isNotEmpty() && ctx.hasPermission(Manifest.permission.CAMERA)) t = t or TYPE_CAMERA
+            if (Settings.locationDevices(ctx).isNotEmpty() && PhoneSensors.hasLocationPermission(ctx)) t = t or TYPE_LOCATION
+            return t
+        }
         const val ACTION_STOP = "io.github.angeeinstein.benchlink.STOP"
         /** What the hub and the log show, e.g. benchlink-android/0.1.150 (the release's version). */
         val VERSION = "benchlink-android/${BuildConfig.VERSION_NAME}"

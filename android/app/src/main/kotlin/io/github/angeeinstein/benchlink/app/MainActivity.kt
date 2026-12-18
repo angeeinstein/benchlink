@@ -134,10 +134,10 @@ class MainActivity : Activity() {
      */
     private fun ensureCameraAccess() {
         if (Build.VERSION.SDK_INT < 30 || !Settings.enabled(this) || !Settings.hasConfig(this)) return
-        // the camera for camera devices, the position for sensors devices with location = true
-        val needed = (cameraFor.orEmpty().isNotEmpty() && hasPermission(Manifest.permission.CAMERA)) ||
-            (Settings.locationDevices(this).isNotEmpty() && PhoneSensors.hasLocationPermission(this))
-        if (!needed || AgentState.cameraReady) return
+        // the camera for camera devices, the position for sensors devices with location = true: restarted
+        // when one of them is allowed but the running service does not have it yet (e.g. allowed later)
+        val needed = AgentService.neededTypes(this)
+        if (needed == 0 || needed and AgentState.activeTypes.inv() == 0) return
         // called twice in a row (allowing the camera or importing a configuration, then onResume): a second
         // stopService before the first start is handled would crash the app
         if (AgentState.startPending) return

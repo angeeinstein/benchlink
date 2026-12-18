@@ -102,12 +102,35 @@ class SensorsDriverTest {
         assertTrue(drv.takeEvents().isEmpty())
         feed(4.0, 40)
         val out = drv.takeEvents()
-        assertEquals(listOf("out_of_range"), out.map { it.str("name") })
+        assertEquals(listOf("out_of_range:tilt.angle"), out.map { it.str("name") })
         assertEquals("warning", out[0].str("level"))
         feed(0.5, 40)
         val back = drv.takeEvents()
-        assertEquals(listOf("in_range"), back.map { it.str("name") })
-        assertEquals("out_of_range", back[0]["clears"]!!.jsonArray[0].jsonPrimitive.content)
+        assertEquals(listOf("in_range:tilt.angle"), back.map { it.str("name") })
+        assertEquals("out_of_range:tilt.angle", back[0]["clears"]!!.jsonArray[0].jsonPrimitive.content)
+    }
+
+    @Test fun watchesWorkWithoutAnAccelerometerAndClearOnlyTheirOwnChannel() = runBlocking<Unit> {
+        val drv = SensorsDriver("light", cfg(), Manual(setOf(SensorKind.LIGHT, SensorKind.PRESSURE)))
+        drv.handle("set_watch", args("""{"channel": "light", "max": 100}"""))
+        drv.handle("set_watch", args("""{"channel": "pressure", "min": 1000}"""))
+        var t = 0L
+        fun read(kind: SensorKind, v: Float) { t += 150_000_000L; drv.onReading(kind, t, floatArrayOf(v)) }
+        read(SensorKind.LIGHT, 500f); read(SensorKind.PRESSURE, 990f)
+        assertEquals(setOf("out_of_range:light", "out_of_range:pressure"), drv.takeEvents().map { it.str("name") }.toSet())
+        read(SensorKind.LIGHT, 50f) // light back, pressure still low
+        val back = drv.takeEvents()
+        assertEquals(listOf("in_range:light"), back.map { it.str("name") })
+        assertEquals(listOf("out_of_range:light"), back[0]["clears"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test fun anImpossibleHeadingIsNoValueNotAnInvalidNumber() = runBlocking<Unit> {
+        val drv = SensorsDriver("level", cfg(), Manual())
+        drv.onReading(SensorKind.ACCEL, 1L, g(0.0, 0.0))
+        drv.onReading(SensorKind.MAGNETIC, 2L, floatArrayOf(0f, 0f, 40f)) // the field along gravity: no heading
+        val t = drv.readTelemetry()!!
+        assertEquals(kotlinx.serialization.json.JsonNull, t["heading"])
+        Protocol.dumps(Protocol.telemetry(listOf(1.0 to t))) // serialises: the batch is not lost
     }
 
     @Test fun manifestFollowsWhatThePhoneHas() {

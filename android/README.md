@@ -87,8 +87,9 @@ Optionally `[device.options] location = true` for the position (GPS).
   samples per second, averaged down to at most 2000 points by default, with min/max/mean. For
   example, Claude starts a recording, moves a motor through another device, and stops it.
 - **Watches:** `set_watch` with a channel and a range (e.g. `tilt.angle` max 2) reports a warning event
-  when the value leaves it (the dashboard's banner, `get_events` for Claude) and an event when it is
-  back.
+  `out_of_range:<channel>` when the value leaves it (the dashboard's banner, `get_events` for Claude)
+  and `in_range:<channel>` when it is back, which clears only that channel's warning. Any channel
+  the phone has can be watched, also without an accelerometer (light, pressure, battery).
 - **Position:** with `location = true`, `get_location` (latitude, longitude, accuracy). Like a camera
   picture, Claude may ask for it only when you asked for it (access `explicit`; you can loosen it in
   the dashboard). The app asks for the permission (*Allow location*); on Android 11 and later, as for

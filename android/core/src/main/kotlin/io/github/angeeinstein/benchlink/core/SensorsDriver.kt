@@ -268,13 +268,14 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
                     vib.addLast(t to d2)
                     while (vib.isNotEmpty() && t - vib.first().first > 1_000_000_000L) vib.removeFirst()
                     record(t, v, gg)
-                    if (t - lastWatchCheck > 100_000_000L) { lastWatchCheck = t; watch = watches.isNotEmpty() }
                 }
                 SensorKind.GYRO -> gyroDps = Math.toDegrees(sqrt((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).toDouble()))
                 SensorKind.MAGNETIC -> mag = v.copyOf(3)
                 SensorKind.LIGHT -> light = v[0].toDouble()
                 SensorKind.PRESSURE -> pressure = v[0].toDouble()
             }
+            // watches on any sensor's channels, at most every 0.1 s (also on a phone without an accelerometer)
+            if (t - lastWatchCheck > 100_000_000L) { lastWatchCheck = t; watch = watches.isNotEmpty() }
         }
         if (watch) checkWatches()
     }
@@ -332,15 +333,22 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
         if (SensorKind.PRESSURE in has) out["pressure"] = pressure.takeIf { !it.isNaN() }?.let { round(it, 2) }
         val (level, temp) = source.battery()
         out["battery.level"] = level; out["battery.temp"] = temp
+        // a heading with the field along gravity (NaN), or any other non-finite value: no value, not an invalid number
+        for (k in out.keys.toList()) if (out[k]?.isFinite() == false) out[k] = null
         return out
     }
 
     override suspend fun readTelemetry(): JsonObject? {
+        // watches on channels no sensor callback drives (the battery) are checked here too
+        if (watches.isNotEmpty()) checkWatches()
         val vals = synchronized(lock) { values() } ?: return null
         return buildJsonObject { for ((k, v) in vals) put(k, v) }
     }
 
-    private fun checkWatches() {
+    private val watchLock = Any()
+
+    // from the sensor thread and the telemetry loop: one at a time, so a change is reported once
+    private fun checkWatches() = synchronized(watchLock) {
         val vals = synchronized(lock) { values() } ?: return
         for ((ch, w) in watches) {
             val v = vals[ch] ?: continue
@@ -352,7 +360,8 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
                 put("channel", ch); put("value", v); put("min", w.min); put("max", w.max)
                 put("message", if (out) "$ch is $v, outside $range" else "$ch is back in range ($v)")
             }
-            if (out) emitEvent("out_of_range", data, level = "warning") else emitEvent("in_range", data, clears = listOf("out_of_range"))
+            // one name per channel: a channel back in range clears only its own warning
+            if (out) emitEvent("out_of_range:$ch", data, level = "warning") else emitEvent("in_range:$ch", data, clears = listOf("out_of_range:$ch"))
         }
     }
 
