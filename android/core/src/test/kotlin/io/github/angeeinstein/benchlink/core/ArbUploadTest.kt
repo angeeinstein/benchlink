@@ -41,7 +41,7 @@ class ArbUploadTest {
 
     private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
 
-    @Test fun onlyWhenSwitchedOn() = runBlocking {
+    @Test fun onlyWhenSwitchedOn() = runBlocking<Unit> {
         val off = driver(false)
         assertFalse(off.manifest().toString().contains("upload_arb"))
         assertFailsWith<ActionException> { off.handle("upload_arb", args("""{"name":"x","values":[0,1]}""")) }
@@ -55,7 +55,7 @@ class ArbUploadTest {
         assertTrue("127.0.0.1" in e.message!!, e.message)
     }
 
-    @Test fun writesANewFileAndNeverOverwrites() = runBlocking {
+    @Test fun writesANewFileAndNeverOverwrites() = runBlocking<Unit> {
         val d = driver(true)
         val out = d.handle("upload_arb", args("""{"name":"heart-1","values":[0,0.5,1,-1.25,3]}"""))[0]["data"] as JsonObject
         assertEquals("/data/UserData/benchlink_heart-1.csv", out.str("file"))
@@ -71,7 +71,7 @@ class ArbUploadTest {
         assertEquals(text, f.readText())
     }
 
-    @Test fun aFileTheScopeCannotReadIsNotLeftBehind() = runBlocking {
+    @Test fun aFileTheScopeCannotReadIsNotLeftBehind() = runBlocking<Unit> {
         // the app's files start as 0600 on Android; if opening it for the scope's app does not work, it is an error
         RigolDriver.fileMode = { 0b110_000_000 }
         try {
@@ -107,7 +107,7 @@ class ArbUploadTest {
         assertEquals(out, RigolDriver.arbText(Json.parseToJsonElement(values)))
     }
 
-    @Test fun refusesBadNamesAndValues() = runBlocking {
+    @Test fun refusesBadNamesAndValues() = runBlocking<Unit> {
         val d = driver(true)
         for (a in listOf("""{"name":"../etc/x","values":[0,1]}""", """{"name":"A","values":[0,1]}""", """{"name":"x y","values":[0,1]}""",
             """{"name":"ok","values":[1]}""", """{"name":"ok","values":[0,"1"]}""", """{"name":"ok","values":[0,true]}""",
@@ -118,7 +118,7 @@ class ArbUploadTest {
         assertEquals(0, dir.listFiles()!!.size)
     }
 
-    @Test fun aFolderTheAppMayNotWriteIsReported() = runBlocking {
+    @Test fun aFolderTheAppMayNotWriteIsReported() = runBlocking<Unit> {
         RigolDriver.arbDir = "/proc/benchlink-no-such-dir"
         val e = assertFailsWith<ActionException> { driver(true).handle("upload_arb", args("""{"name":"x","values":[0,1]}""")) }
         assertTrue("cannot write" in e.message!!, e.message)

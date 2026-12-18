@@ -136,12 +136,26 @@ open class ScpiDriver(deviceId: String, config: DeviceConfig) : Driver(deviceId,
 /** Driver registry: add new drivers here. */
 object Drivers {
     /** Drivers of the Python agent that the app does not have (yet). */
-    private val PC_ONLY = setOf("sim_psu", "camera")
+    private val PC_ONLY = setOf("sim_psu")
+
+    /** The phone's cameras, set by the app (Android's camera API); null where there is none (the JVM). */
+    @Volatile var cameraSource: ((DeviceConfig) -> CameraSource)? = null
 
     val factories: Map<String, (String, DeviceConfig) -> Driver> = linkedMapOf(
         "scpi_raw" to ::ScpiDriver,
         "rigol_mho" to ::RigolDriver,
+        "camera" to { id, dev -> CameraDriver(id, dev, cameraSourceFor(dev)) },
     )
+
+    private fun cameraSourceFor(dev: DeviceConfig): CameraSource {
+        val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject
+        return when (val backend = opts?.strOrNull("backend") ?: "auto") {
+            "sim" -> SimCameraSource()
+            "auto", "android" -> cameraSource?.invoke(dev)
+                ?: throw ConfigException("device '${dev.id}': this program has no camera access (the benchlink app on a phone has); backend = \"sim\" gives a test picture")
+            else -> throw ConfigException("device '${dev.id}': camera backend must be auto, android or sim (not '$backend')")
+        }
+    }
 
     fun create(dev: DeviceConfig): Driver {
         val f = factories[dev.driver] ?: throw ConfigException(

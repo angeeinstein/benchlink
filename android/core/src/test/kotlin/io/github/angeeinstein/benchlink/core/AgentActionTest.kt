@@ -15,7 +15,7 @@ import kotlin.test.assertFailsWith
 class AgentActionTest {
     private fun driver() = Drivers.create(DeviceConfig("scope", "k", "rigol_mho", buildJsonObject { put("host", "127.0.0.1"); put("port", 1) }))
 
-    @Test fun anAgentActionIsInTheManifestAndRuns() = runBlocking {
+    @Test fun anAgentActionIsInTheManifestAndRuns() = runBlocking<Unit> {
         val d = driver()
         d.addAgentAction(ActionSpec("app_update", "update", mutating = true, access = "dashboard")) { Protocol.text("checked") }
         val entry = d.manifest()["actions"]!!.jsonArray.map { it.jsonObject }.single { it["name"]!!.jsonPrimitive.content == "app_update" }

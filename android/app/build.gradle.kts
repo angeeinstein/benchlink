@@ -57,6 +57,8 @@ android {
         abortOnError = true
         checkReleaseBuilds = true
         disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion", "OldTargetApi", "SetTextI18n") // English only
+        // android.media.ExifInterface only reads the orientation of the app's own test picture (minSdk 24)
+        disable += "ExifInterface"
     }
 }
 

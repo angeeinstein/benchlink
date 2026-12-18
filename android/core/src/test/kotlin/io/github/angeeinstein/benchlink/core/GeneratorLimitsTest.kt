@@ -25,7 +25,7 @@ class GeneratorLimitsTest {
         )
     }
 
-    @Test fun refusesValuesBeyondTheLimitsInEveryForm() = runBlocking {
+    @Test fun refusesValuesBeyondTheLimitsInEveryForm() = runBlocking<Unit> {
         for (cmd in listOf(":SOURce1:VOLTage:AMPLitude 6", ":SOUR2:VOLT 7.5", ":SOUR1:FREQ 2MHz", ":SOUR1:VOLT MAX",
             ":SOUR1:FUNC SIN;:SOUR1:VOLT 10", ":SOUR1:VOLT\t10", ":SOUR1:FUNC SIN;VOLT 10", ":SOUR1:APPLy:SIN 1000,10", ":SOUR2:MOD:FREQ 5", ":SOUR1:VOLT:HIGH 2", ":SOUR1:VOLT:LOW -2")) {
             val e = assertFailsWith<ActionException>(cmd) { drv.handle("scpi", buildJsonObject { put("command", cmd) }) }

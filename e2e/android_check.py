@@ -28,6 +28,7 @@ UPDATE_APK = sys.argv[2] if len(sys.argv) > 2 else ""  # the same app with versi
 UPDATE_CODE, UPDATE_NAME = 2, "0.1.0-update"
 SCRIPT = os.path.join(e2e.ROOT, "android", "scripts", "benchlink-android-setup.sh")
 DEVICE = "android-scope"
+CAM = "android-cam"  # the same app also runs a camera device (the emulator's cameras)
 SIM_PORT = 5599
 HOST_FROM_EMULATOR = "10.0.2.2"  # the computer running the emulator, as seen from inside it
 
@@ -73,6 +74,8 @@ csrf = e2e.csrf_of(b)
 api_h = {"Content-Type": "application/json", "X-CSRF-Token": csrf, "Origin": e2e.HUB}
 e2e.delete_device(b, csrf, DEVICE)
 key = e2e.add_device(b, csrf, DEVICE)
+e2e.delete_device(b, csrf, CAM)
+cam_key = e2e.add_device(b, csrf, CAM)
 
 sim = subprocess.Popen([e2e.AGENT_PY, "-m", "benchlink_agent.sim.fake_rigol", "--host", "0.0.0.0", "--port", str(SIM_PORT)],
                        env=dict(os.environ, PYTHONPATH=os.path.join(e2e.ROOT, "agent")))
@@ -135,8 +138,8 @@ def strings(value) -> list[str]:
     return []
 
 
-def call(action: str, args: dict | None = None, timeout_ms: int | None = None) -> dict:
-    req = {"device_id": DEVICE, "action": action, "args": args or {}, **({"timeout_ms": timeout_ms} if timeout_ms else {})}
+def call(action: str, args: dict | None = None, timeout_ms: int | None = None, device: str = DEVICE, confirmed: bool = False) -> dict:
+    req = {"device_id": device, "action": action, "args": args or {}, "confirmed": confirmed, **({"timeout_ms": timeout_ms} if timeout_ms else {})}
     st, _, body = b.request("POST", e2e.HUB + "/dashboard/api/call", json.dumps(req), api_h)
     return json.loads(body) if st == 200 else {"ok": False, "error": f"HTTP {st}: {body[:200]!r}"}
 
@@ -149,7 +152,8 @@ try:
     def config(extra: str = "") -> str:
         return (f'[hub]\nurl = "{hub_ws}"\n\n[[device]]\nid = "{DEVICE}"\ndriver = "rigol_mho"\nkey = "{key}"\n'
                 f'host = "127.0.0.1"\nport = {SIM_PORT}\narb_upload = true\n'
-                f'remote_screen = true\nremote_screen_url = "ws://{HOST_FROM_EMULATOR}:{WEB_PORT}"\n' + extra)
+                f'remote_screen = true\nremote_screen_url = "ws://{HOST_FROM_EMULATOR}:{WEB_PORT}"\n' + extra +
+                f'\n[[device]]\nid = "{CAM}"\ndriver = "camera"\nkey = "{cam_key}"\n[device.options]\nwidth = 640\nheight = 480\nwarmup_s = 0.5\n')
 
     def reverse() -> None:
         adb("reverse", f"tcp:{SIM_PORT}", f"tcp:{SIM_PORT}")
@@ -167,7 +171,7 @@ try:
     print("Android", adb("shell", "getprop", "ro.build.version.release").strip(), "API", adb("shell", "getprop", "ro.build.version.sdk").strip())
     r = script("-a", APK, cfg)
     print(r.stdout[-1500:], r.stderr[-1500:])
-    check("setup script installs the app and hands over the configuration", r.returncode == 0 and "ok: saved, 1 device(s): android-scope" in r.stdout, r.stdout[-300:] + r.stderr[-300:])
+    check("setup script installs the app and hands over the configuration", r.returncode == 0 and "ok: saved, 2 device(s): android-scope, android-cam" in r.stdout, r.stdout[-300:] + r.stderr[-300:])
     check("the device comes online in the dashboard", wait_for(online, 60))
 
     res = call("identify")
@@ -180,6 +184,25 @@ try:
     check("get_waveform: the 1 kHz square wave of the simulated scope", res.get("ok") is True and abs((summary.get("frequency_hz") or 0) - 1000) < 20, json.dumps(res)[:400])
     res = call("emergency_stop")
     check("emergency stop through the app", res.get("ok") is True and "SOURce1:OUTPut:STATe OFF" in json.dumps(res), json.dumps(res)[:300])
+
+    # the camera device in the same app: the emulator's cameras through Android's camera API
+    check("the camera device comes online too (one app, several devices)", wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
+    info = next((c["data"] for c in call("get_info", device=CAM).get("content", []) if c.get("type") == "json"), {})
+    names = [c.get("id") for c in info.get("cameras", [])]
+    check("camera: get_info lists the phone's cameras by where they face", "back" in names and info.get("backend") == "android", json.dumps(info)[:300])
+    res = call("capture", device=CAM, confirmed=True)
+    check("camera: without the permission it says how to allow it", res.get("ok") is False and "pm grant" in json.dumps(res), json.dumps(res)[:300])
+    adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", "android.permission.CAMERA")
+    res = call("capture", device=CAM, confirmed=True, timeout_ms=60_000)
+    meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
+    check("camera: capture gives a JPEG within the asked size", res.get("ok") is True
+          and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", []))
+          and 0 < (meta.get("width") or 0) <= 640 and 0 < (meta.get("height") or 0) <= 480, json.dumps(res)[:300])
+    for other in [n for n in names if n != "back"][:1]:
+        res = call("capture", {"camera": other, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
+        check(f"camera: the {other} camera too", res.get("ok") is True and any(c.get("type") == "image" for c in res.get("content", [])), json.dumps(res)[:300])
+    res = call("capture", device=CAM)
+    check("camera: capture is explicit (asks first) unless the owner allows free mode", res.get("ok") is False and "explicit" in json.dumps(res), json.dumps(res)[:300])
 
     n, before, after = asyncio.run(watch_screen())
     check("remote screen: the app relays the web control's screen", n > 2000, f"{n} bytes")
@@ -344,6 +367,7 @@ finally:
     sim.terminate()
     print(adb("logcat", "-d", "-s", "benchlink:*")[-4000:])
     e2e.delete_device(b, csrf, DEVICE)
+    e2e.delete_device(b, csrf, CAM)
 
 failed = results.count(False)
 print(f"\n{len(results) - failed}/{len(results)} Android checks passed")

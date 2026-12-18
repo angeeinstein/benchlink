@@ -25,6 +25,10 @@ object AgentState {
     @Volatile var links: List<DeviceLink> = emptyList()
     @Volatile var running = false
     @Volatile var problem: String? = null
+    /** The app's screen is visible (Android 11+ gives a service camera access only if started then). */
+    @Volatile var screenVisible = false
+    /** The running service was started (or started again) with camera access (Android 11+). */
+    @Volatile var cameraReady = false
 
     private val lines = ArrayDeque<String>()
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
@@ -91,6 +95,22 @@ object Settings {
     fun lastUpdateResult(ctx: Context): String? = prefs(ctx).getString("last_update", null)
 
     fun setLastUpdateResult(ctx: Context, text: String) = prefs(ctx).edit().putString("last_update", text).apply()
+
+    /** Camera devices: the camera and the rotation chosen in the app (win over the configuration). */
+    fun camera(ctx: Context, deviceId: String): String? = prefs(ctx).getString("camera.$deviceId", null)
+
+    fun setCamera(ctx: Context, deviceId: String, name: String?) = prefs(ctx).edit().putString("camera.$deviceId", name).apply()
+
+    fun rotation(ctx: Context, deviceId: String): Int? = prefs(ctx).getInt("rotation.$deviceId", -1).takeIf { it >= 0 }
+
+    fun setRotation(ctx: Context, deviceId: String, deg: Int) = prefs(ctx).edit().putInt("rotation.$deviceId", deg).apply()
+
+    /** The configuration's camera devices (empty on an instrument such as the scope). */
+    fun cameraDevices(ctx: Context): List<String> = try {
+        if (hasConfig(ctx)) load(ctx).devices.filter { it.driver == "camera" }.map { it.id } else emptyList()
+    } catch (e: ConfigException) {
+        emptyList()
+    }
 }
 
 class BenchlinkApp : Application() {
@@ -98,6 +118,8 @@ class BenchlinkApp : Application() {
         super.onCreate()
         // upload_arb reports (and checks) the permission bits of the file it wrote: the scope's app must read it
         RigolDriver.fileMode = { f -> android.system.Os.stat(f.path).st_mode and 0b111_111_111 }
+        // camera devices use the phone's cameras
+        Drivers.cameraSource = { dev -> PhoneCamera(this, dev.id) }
         val previous = Log.sink
         Log.sink = { level, tag, msg ->
             val prio = when (level) {

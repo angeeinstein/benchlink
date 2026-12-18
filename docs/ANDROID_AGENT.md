@@ -63,6 +63,10 @@ PC. This is the design (status at the end); `PROTOCOL.md` is the contract it imp
 
 ## Devices: profiles and modules
 
+Drivers in the app now: `rigol_mho`, `scpi_raw` and `camera` (the phone's cameras through
+Android's camera API, `android/core/.../CameraDriver.kt` with the app's `PhoneCamera`; the manifest
+matches the PC agent's camera driver, compared in a test). The plan below for profiles still holds.
+
 A **profile** describes an instrument family in JSON: how to recognise it (`*IDN?` pattern) and its
 actions. Simple actions need no code:
 

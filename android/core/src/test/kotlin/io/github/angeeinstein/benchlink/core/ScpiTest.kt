@@ -141,7 +141,7 @@ class ScpiTest {
         override fun close() { server.close(); clients.forEach { it.close() } }
     }
 
-    @Test fun clientQueriesTextAndBlocks() = runBlocking {
+    @Test fun clientQueriesTextAndBlocks() = runBlocking<Unit> {
         val png = b("\u0089PNG\r\n\u001a\n") + Random(2).nextBytes(300_000)
         FakeInstrument { cmd ->
             when (cmd) {
@@ -162,7 +162,7 @@ class ScpiTest {
         }
     }
 
-    @Test fun lateAnswerAfterTimeoutIsNotTakenForTheNextOne() = runBlocking {
+    @Test fun lateAnswerAfterTimeoutIsNotTakenForTheNextOne() = runBlocking<Unit> {
         FakeInstrument { cmd ->
             if (cmd == ":SLOW?") { Thread.sleep(400); b("late\n") } else b("fast:$cmd\n")
         }.use { inst ->
@@ -200,13 +200,13 @@ class ScpiTest {
         }
     }
 
-    @Test fun connectErrorsHaveAReason() = runBlocking {
+    @Test fun connectErrorsHaveAReason() = runBlocking<Unit> {
         val c = ScpiClient("127.0.0.1", 1, connectTimeoutS = 1.0)
         val e = assertFailsWith<ScpiException> { c.queryText("*IDN?") }
         assertFalse(e.message!!.trimEnd().endsWith(":"), e.message)
     }
 
-    @Test fun oneShotUsesItsOwnConnection() = runBlocking {
+    @Test fun oneShotUsesItsOwnConnection() = runBlocking<Unit> {
         FakeInstrument { cmd -> if (cmd.endsWith("?")) b("1\n") else null }.use { inst ->
             assertEquals(listOf("", "1"), ScpiClient.oneShot("127.0.0.1", inst.port, listOf(":OUTP OFF", ":OUTP?")))
             assertIs<Socket>(inst.clients.single())
