@@ -86,6 +86,11 @@ object Settings {
     fun enabled(ctx: Context) = prefs(ctx).getBoolean("enabled", true)
 
     fun setEnabled(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("enabled", on).apply()
+
+    /** The outcome of the last app update (Android's installer), shown by app_update. */
+    fun lastUpdateResult(ctx: Context): String? = prefs(ctx).getString("last_update", null)
+
+    fun setLastUpdateResult(ctx: Context, text: String) = prefs(ctx).edit().putString("last_update", text).apply()
 }
 
 class BenchlinkApp : Application() {

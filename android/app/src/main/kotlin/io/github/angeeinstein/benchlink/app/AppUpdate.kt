@@ -1,0 +1,230 @@
+package io.github.angeeinstein.benchlink.app
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.os.Build
+import io.github.angeeinstein.benchlink.BuildConfig
+import io.github.angeeinstein.benchlink.core.ActionException
+import io.github.angeeinstein.benchlink.core.ActionSpec
+import io.github.angeeinstein.benchlink.core.Config
+import io.github.angeeinstein.benchlink.core.DeviceConfig
+import io.github.angeeinstein.benchlink.core.DeviceLink
+import io.github.angeeinstein.benchlink.core.Log
+import io.github.angeeinstein.benchlink.core.Protocol
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.Request
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+/**
+ * The app updates itself from the dashboard (docs/ANDROID_AGENT.md, "Updates"): the action
+ * app_update, access "dashboard" (never MCP), checks the newest release through the hub, downloads
+ * it, checks its size, SHA-256, package name and version, and hands it to Android's installer. Android
+ * asks on the instrument's screen; only after a tap on Install does it replace the app (and only with
+ * an APK signed with the same key and a higher version code). BootReceiver restarts the agent after
+ * the update (MY_PACKAGE_REPLACED).
+ */
+object AppUpdate {
+    const val ACTION = "app_update"
+    private const val MAX_APK_BYTES = 100L shl 20
+    private val HEX64 = Regex("^[0-9a-f]{64}$")
+
+    val spec = ActionSpec(
+        ACTION,
+        "Update the benchlink app on this instrument to the newest release. Without install: compare the " +
+            "installed and the newest version. With install = true: download the newer version and open Android's " +
+            "installer on the instrument's screen; tap Install there (or in the remote screen). The connection drops " +
+            "while Android replaces the app and comes back a few seconds later.",
+        buildJsonObject {
+            put("type", "object")
+            putJsonObject("properties") { putJsonObject("install") { put("type", "boolean"); put("default", false) } }
+            put("additionalProperties", false)
+        },
+        mutating = true,
+        access = "dashboard",
+        ui = buildJsonObject { put("group", "App") },
+    )
+
+    /** The outcome of the last installer session (the status receiver; kept across the update). */
+    @Volatile private var waiting: CompletableDeferred<Pair<Int, String?>>? = null
+
+    fun actionFor(ctx: Context, cfg: Config, dev: DeviceConfig): Pair<ActionSpec, suspend (JsonObject) -> Any?> =
+        spec to { args -> run(ctx.applicationContext, cfg, dev, args["install"]?.jsonPrimitive?.boolean == true) }
+
+    /** https://host/device/connect/app-update/<file>: under the device endpoint, which Access lets devices reach. */
+    fun releaseUrl(hubUrl: String, file: String): String {
+        val base = hubUrl.substringBefore('?').trimEnd('/')
+        if (!base.endsWith("/device/connect")) throw ActionException("updates come from a benchlink hub; the hub URL '$base' does not end in /device/connect")
+        val http = when {
+            base.startsWith("wss://") -> "https://" + base.removePrefix("wss://")
+            base.startsWith("ws://") -> "http://" + base.removePrefix("ws://")
+            else -> throw ActionException("hub URL '$base' is not ws:// or wss://")
+        }
+        return "$http/app-update/$file"
+    }
+
+    private val client by lazy { DeviceLink.defaultClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).callTimeout(170, TimeUnit.SECONDS).build() }
+
+    private fun get(url: String, key: String) = client.newCall(Request.Builder().url(url).header("Authorization", "Bearer $key").build()).execute()
+
+    private data class Release(val code: Int, val name: String, val sha256: String, val size: Long)
+
+    private fun latest(cfg: Config, dev: DeviceConfig): Release {
+        val url = releaseUrl(cfg.hubUrl, "android.json")
+        val body = try {
+            get(url, dev.key).use { r ->
+                if (!r.isSuccessful) throw ActionException("the hub has no release information (HTTP ${r.code}: ${r.body?.string()?.take(200)})")
+                r.body?.string() ?: ""
+            }
+        } catch (e: java.io.IOException) {
+            throw ActionException("cannot reach the hub for release information: ${e.message}")
+        }
+        return try {
+            val o = Json.parseToJsonElement(body).jsonObject
+            Release(o.getValue("version_code").jsonPrimitive.int, o.getValue("version_name").jsonPrimitive.content,
+                o.getValue("sha256").jsonPrimitive.content.lowercase(), o.getValue("size").jsonPrimitive.long)
+                .also { require(HEX64.matches(it.sha256) && it.size in 1..MAX_APK_BYTES && it.code > 0) }
+        } catch (e: Exception) {
+            throw ActionException("invalid release information from the hub: ${e.message}")
+        }
+    }
+
+    private suspend fun run(ctx: Context, cfg: Config, dev: DeviceConfig, install: Boolean): JsonObject = withContext(Dispatchers.IO) {
+        val rel = latest(cfg, dev)
+        val installed = BuildConfig.VERSION_CODE
+        val newer = rel.code > installed
+        val info = buildJsonObject {
+            put("installed", buildJsonObject { put("version_code", installed); put("version_name", BuildConfig.VERSION_NAME) })
+            put("latest", buildJsonObject { put("version_code", rel.code); put("version_name", rel.name) })
+            put("newer", newer)
+            Settings.lastUpdateResult(ctx)?.let { put("last_attempt", it) }
+        }
+        if (!install) return@withContext Protocol.jsonContent(info)
+        // Android refuses a lower version code; the same one is a reinstall: only ever offer newer ones
+        if (!newer) throw ActionException("no newer version: installed ${BuildConfig.VERSION_NAME} (${installed}), newest ${rel.name} (${rel.code})")
+        val apk = download(ctx, cfg, dev, rel)
+        val status = installApk(ctx, apk)
+        Protocol.jsonContent(JsonObject(info + buildJsonObject {
+            put("status", status)
+            put("note", "Android's installer is open on the instrument's screen: tap Install there or in the remote screen. " +
+                "The connection (and the remote screen) drops while Android replaces the app; benchlink comes back by itself a few seconds later with ${rel.name}.")
+        }))
+    }
+
+    private fun download(ctx: Context, cfg: Config, dev: DeviceConfig, rel: Release): File {
+        val dir = File(ctx.cacheDir, "update").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() } // older downloads
+        val f = File(dir, "benchlink-${rel.code}.apk")
+        val digest = MessageDigest.getInstance("SHA-256")
+        try {
+            get(releaseUrl(cfg.hubUrl, "android.apk"), dev.key).use { r ->
+                if (!r.isSuccessful) throw ActionException("download failed: HTTP ${r.code}")
+                var n = 0L
+                r.body!!.byteStream().use { inp ->
+                    f.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val k = inp.read(buf)
+                            if (k < 0) break
+                            n += k
+                            if (n > rel.size) throw ActionException("download is larger than the release information says (${rel.size} bytes)")
+                            digest.update(buf, 0, k)
+                            out.write(buf, 0, k)
+                        }
+                    }
+                }
+                if (n != rel.size) throw ActionException("download incomplete: $n of ${rel.size} bytes")
+            }
+            val sha = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            if (sha != rel.sha256) throw ActionException("download damaged: SHA-256 $sha, expected ${rel.sha256}")
+            // the same app, the version the release information names (Android checks the signature)
+            @Suppress("DEPRECATION")
+            val pi = ctx.packageManager.getPackageArchiveInfo(f.path, 0) ?: throw ActionException("the download is not an Android app")
+            @Suppress("DEPRECATION")
+            val code = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
+            if (pi.packageName != ctx.packageName || code != rel.code.toLong()) {
+                throw ActionException("the download is ${pi.packageName} version $code, not ${ctx.packageName} version ${rel.code}")
+            }
+            return f
+        } catch (e: Exception) {
+            f.delete()
+            if (e is ActionException) throw e
+            throw ActionException("download failed: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    /** Hands the APK to Android's installer; returns once Android asks for the user's confirmation. */
+    private suspend fun installApk(ctx: Context, apk: File): String {
+        val installer = ctx.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply { setAppPackageName(ctx.packageName) }
+        val id = installer.createSession(params)
+        val done = CompletableDeferred<Pair<Int, String?>>().also { waiting = it }
+        try {
+            installer.openSession(id).use { s ->
+                apk.inputStream().use { inp ->
+                    s.openWrite("benchlink.apk", 0, apk.length()).use { out ->
+                        inp.copyTo(out)
+                        s.fsync(out)
+                    }
+                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                val pending = PendingIntent.getBroadcast(ctx, id, Intent(ctx, UpdateStatusReceiver::class.java), flags)
+                s.commit(pending.intentSender)
+            }
+        } catch (e: Exception) {
+            runCatching { installer.abandonSession(id) }
+            throw ActionException("Android's installer refused the update: ${e.message ?: e.javaClass.simpleName}")
+        }
+        val (status, message) = withTimeoutOrNull(20_000) { done.await() } ?: return "handed to Android's installer"
+        return when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> "waiting for Install to be tapped on the instrument"
+            else -> throw ActionException("Android's installer: ${message ?: "status $status"}")
+        }
+    }
+
+    /** Called by [UpdateStatusReceiver]. */
+    internal fun onStatus(ctx: Context, status: Int, message: String?, confirm: Intent?) {
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && confirm != null) {
+            // Android 7 lets an app with a foreground service open the installer's confirmation
+            ctx.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            Log.i("benchlink.update", "installer is asking for confirmation on the screen")
+        } else {
+            val text = if (status == PackageInstaller.STATUS_SUCCESS) "installed" else "not installed: ${message ?: "status $status"}"
+            Settings.setLastUpdateResult(ctx, text)
+            Log.log(if (status == PackageInstaller.STATUS_SUCCESS) Log.Level.INFO else Log.Level.WARNING, "benchlink.update", text)
+        }
+        waiting?.complete(status to message)
+    }
+}
+
+/** Status of the installer session: asks for the confirmation, or records the outcome. */
+class UpdateStatusReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+        @Suppress("DEPRECATION")
+        val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        try {
+            AppUpdate.onStatus(context, status, message, confirm)
+        } catch (e: Throwable) {
+            Log.e("benchlink.update", "installer status $status: ${e.message}")
+        }
+    }
+}

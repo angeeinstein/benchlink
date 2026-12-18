@@ -89,6 +89,25 @@ Start and Stop.
 The hub must be reached over `wss://` (plain `ws://` is refused, except to the instrument itself
 for local tests).
 
+## Updates
+
+From the dashboard, without ADB: the device page of an instrument running the app has a card
+**App update**. **Check for update** compares the installed version with the newest release;
+**Install** has the instrument download it through your benchlink hub and open Android's installer
+on its screen. Tap **Install** there, or in the **Remote screen** if it shows the installer (not yet
+known on the MHO900; otherwise tap on the scope itself). The connection, and with it the remote
+screen, drops while Android replaces the app; the app starts again by itself a few seconds later and
+the device page shows the new version.
+
+- Only newer versions are offered (Android refuses lower version codes), only from this
+  repository's `android-latest` release, and only from the dashboard (never through MCP). The app
+  checks the download's size, SHA-256, package name and version; Android installs it only if it is
+  signed with the same key as the installed app.
+- Needs "unknown sources" allowed on the instrument (Android 7: one setting for all apps; the
+  MHO934 has it on). On Android 8 and later, allow "Install unknown apps" for benchlink once.
+- The setup script stays the way to install and the fallback for updates:
+  `sh benchlink-android-setup.sh -s <address> -a benchlink-agent.apk <config>`.
+
 ## Build from source
 
 JDK 17 and, for the app, the Android SDK (`ANDROID_HOME` or `android/local.properties` with

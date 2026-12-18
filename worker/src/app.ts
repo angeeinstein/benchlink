@@ -17,6 +17,7 @@ import {
   sign,
   verify,
 } from "./auth";
+import { appUpdateFile } from "./appupdate";
 import * as benches from "./benches";
 import { consentPage, loginPage, messagePage } from "./dashboard";
 import * as db from "./db";
@@ -587,6 +588,14 @@ app.get("/device/connect", async (c) => {
     headers: { Upgrade: "websocket", "X-Benchlink-Device": deviceId, "X-Benchlink-Key-Id": keyId },
   });
   return hub(c.env, deviceId).fetch(inner);
+});
+
+// App updates for devices (src/appupdate.ts): under /device/connect, which Access lets devices
+// reach (docs/SETUP.md), and only with a device's active key.
+app.get("/device/connect/app-update/:file", async (c) => {
+  const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("Authorization") ?? "");
+  if (!m || !(await db.lookupKey(c.env.DB, m[1]))) return new Response("unauthorized", { status: 401 });
+  return appUpdateFile(c.req.param("file"), c.env.ANDROID_RELEASE_URL);
 });
 
 app.get("/healthz", (c) => c.text("ok"));

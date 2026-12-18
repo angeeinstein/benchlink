@@ -130,7 +130,20 @@ Android only installs an update over an existing app if both are signed with the
 builds and tests the APK on every pull request; release builds are signed with a key kept as a
 GitHub Actions secret, which the repository owner creates once (`android/README.md`, "Releases
 and signing"). Releases are published like the single-file agent: the `android-latest` release
-holds the newest APK and the setup scripts.
+holds the newest APK, the setup scripts and `benchlink-agent.json` (version code and name, SHA-256
+and size of the APK).
+
+## Updates
+
+The action `app_update` (added by the app to each of its devices, access `dashboard`: never MCP)
+checks `/device/connect/app-update/android.json` on its hub and, with `install = true`, downloads
+`/device/connect/app-update/android.apk` (both with the device's key; the Worker passes on only
+these two files of the release in `ANDROID_RELEASE_URL`, because Android 7 lacks the root
+certificates of GitHub's download servers). It checks size, SHA-256, package name and a version code
+higher than the installed one, then hands the APK to Android's `PackageInstaller`, which asks on the
+screen. After the update `MY_PACKAGE_REPLACED` starts the agent again (the boot receiver); the
+watchdog job is scheduled again whenever the app starts. The emulator check in CI runs the whole
+update, including the tap on Install.
 
 ## Tests
 

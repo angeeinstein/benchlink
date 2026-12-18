@@ -13,6 +13,7 @@ import asyncio
 import http.server
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e  # noqa: E402
 
 APK = sys.argv[1] if len(sys.argv) > 1 else os.path.join(e2e.ROOT, "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk")
+UPDATE_APK = sys.argv[2] if len(sys.argv) > 2 else ""  # the same app with versionCode 2 (CI builds it), for the update test
+UPDATE_CODE, UPDATE_NAME = 2, "0.1.0-update"
 SCRIPT = os.path.join(e2e.ROOT, "android", "scripts", "benchlink-android-setup.sh")
 DEVICE = "android-scope"
 SIM_PORT = 5599
@@ -43,6 +46,24 @@ def adb(*args: str, timeout: float = 120) -> str:
 def script(*args: str, timeout: float = 300) -> subprocess.CompletedProcess:
     return subprocess.run(["sh", SCRIPT, *args], capture_output=True, text=True, timeout=timeout)
 
+
+# the app's release for the self-update test (wrangler dev runs with ANDROID_RELEASE_URL=http://127.0.0.1:8791)
+release_files: dict[str, bytes] = {}
+
+
+class Release(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = release_files.get(self.path.lstrip("/"))
+        self.send_response(200 if data is not None else 404)
+        self.send_header("Content-Length", str(len(data or b"")))
+        self.end_headers()
+        self.wfile.write(data or b"")
+
+    def log_message(self, *a):
+        pass
+
+
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", 8791), Release).serve_forever, daemon=True).start()
 
 gh = http.server.ThreadingHTTPServer(("127.0.0.1", 8790), e2e.FakeGitHub)
 threading.Thread(target=gh.serve_forever, daemon=True).start()
@@ -114,8 +135,9 @@ def strings(value) -> list[str]:
     return []
 
 
-def call(action: str, args: dict | None = None) -> dict:
-    st, _, body = b.request("POST", e2e.HUB + "/dashboard/api/call", json.dumps({"device_id": DEVICE, "action": action, "args": args or {}}), api_h)
+def call(action: str, args: dict | None = None, timeout_ms: int | None = None) -> dict:
+    req = {"device_id": DEVICE, "action": action, "args": args or {}, **({"timeout_ms": timeout_ms} if timeout_ms else {})}
+    st, _, body = b.request("POST", e2e.HUB + "/dashboard/api/call", json.dumps(req), api_h)
     return json.loads(body) if st == 200 else {"ok": False, "error": f"HTTP {st}: {body[:200]!r}"}
 
 
@@ -243,6 +265,68 @@ try:
     # the hub may still show the old connection for a moment: wait for an answer from the new one
     check("after a reboot the agent comes back by itself and works", wait_for(lambda: call("identify").get("ok") is True, 180),
           json.dumps(call("identify"))[:300])
+
+    # self-update from the dashboard (action app_update, dashboard only): a newer release through the hub,
+    # Android's installer on the screen, a tap on Install, and the app back by itself with the new version
+    if UPDATE_APK:
+        import hashlib
+
+        with open(UPDATE_APK, "rb") as f:
+            apk = f.read()
+        def release(sha: str) -> None:
+            release_files["benchlink-agent.apk"] = apk
+            release_files["benchlink-agent.json"] = json.dumps({"version_code": UPDATE_CODE, "version_name": UPDATE_NAME, "sha256": sha, "size": len(apk)}).encode()
+
+        def data(res: dict) -> dict:
+            return next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
+
+        release(hashlib.sha256(apk).hexdigest())
+        res = call("app_update")
+        v = data(res)
+        check("app_update: a newer release is offered", res.get("ok") is True and v.get("newer") is True
+              and v.get("latest", {}).get("version_code") == UPDATE_CODE, json.dumps(res)[:300])
+        release("0" * 64)
+        res = call("app_update", {"install": True}, timeout_ms=180_000)
+        check("app_update: a damaged download (SHA-256) is refused", res.get("ok") is False and "SHA-256" in json.dumps(res), json.dumps(res)[:300])
+        release(hashlib.sha256(apk).hexdigest())
+        adb("shell", "input", "keyevent", "224")  # wake the screen and drop the lock screen: the installer shows there
+        adb("shell", "input", "keyevent", "82")
+        res = call("app_update", {"install": True}, timeout_ms=180_000)
+        check("app_update: download checked, Android's installer opens", res.get("ok") is True and "Install" in json.dumps(res), json.dumps(res)[:400])
+
+        def tap_install() -> bool:
+            """Taps Install (or Next) in Android's installer, as the owner would; True once it is gone."""
+            adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+            ui = adb("shell", "cat", "/sdcard/ui.xml")
+            for node in re.findall(r"<node [^>]*>", ui):
+                if 'resource-id="com.android.packageinstaller:id/ok_button"' in node and 'enabled="true"' in node:
+                    x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
+                    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+                    return False
+            return "com.android.packageinstaller" not in ui
+
+        t0 = time.time()
+        shown = wait_for(lambda: "com.android.packageinstaller" in adb("shell", "dumpsys", "activity", "activities"), 30)
+        check("the installer asks on the instrument's screen", shown, adb("shell", "dumpsys", "activity", "activities")[-600:])
+        wait_for(tap_install, 60)
+
+        def new_version() -> bool:
+            st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/device/{DEVICE}")
+            dev = (json.loads(body).get("device") or {}) if st == 200 else {}
+            return dev.get("online") is True and dev.get("agent_version") == f"benchlink-android/{UPDATE_NAME}"
+
+        back = wait_for(new_version, 120)
+        check("after Install the app restarts by itself with the new version (MY_PACKAGE_REPLACED, not the 15-min watchdog)",
+              back, f"{time.time() - t0:.0f} s")
+        jobs = adb("shell", "dumpsys", "jobscheduler")
+        check("the watchdog job survives the update", "io.github.angeeinstein.benchlink/.app.WatchdogJob" in jobs, jobs[-600:])
+        res = call("app_update")
+        v = data(res)
+        check("app_update afterwards: up to date", res.get("ok") is True and v.get("newer") is False
+              and v.get("installed", {}).get("version_code") == UPDATE_CODE, json.dumps(res)[:300])
+        res = call("app_update", {"install": True})
+        check("...and nothing older or equal is installed", res.get("ok") is False and "no newer version" in json.dumps(res), json.dumps(res)[:300])
+        check("identify works after the update", call("identify").get("ok") is True)
 finally:
     sim.terminate()
     print(adb("logcat", "-d", "-s", "benchlink:*")[-4000:])

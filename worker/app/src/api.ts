@@ -112,8 +112,8 @@ export const api = {
   telemetry: (id: string, minutes: number, maxPoints: number, sinceMs?: number) =>
     get<TelemetryResult>("/dashboard/api/telemetry/" + encodeURIComponent(id) + "?minutes=" + minutes + "&max_points=" + maxPoints + (sinceMs ? "&since_ms=" + sinceMs : "")),
   /** Runs an action like Claude's calls: same queue, access levels, read-only mode and audit log. */
-  call: (device: string, action: string, args: Record<string, unknown>, opts: { history?: boolean; confirmed?: boolean } = {}) =>
-    post<CallResult>("/dashboard/api/call", { device_id: device, action, args, history: opts.history !== false, confirmed: opts.confirmed === true }) as Promise<CallResult>,
+  call: (device: string, action: string, args: Record<string, unknown>, opts: { history?: boolean; confirmed?: boolean; timeoutMs?: number } = {}) =>
+    post<CallResult>("/dashboard/api/call", { device_id: device, action, args, history: opts.history !== false, confirmed: opts.confirmed === true, ...(opts.timeoutMs ? { timeout_ms: opts.timeoutMs } : {}) }) as Promise<CallResult>,
   setAccess: (device: string, action: string, access: Access | null) =>
     post<{ ok: boolean; error?: string; access?: Access }>("/dashboard/api/device/" + encodeURIComponent(device) + "/access", { action, access }),
   csrf: () => csrf,

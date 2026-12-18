@@ -12,6 +12,7 @@
 //
 // Both modes:
 //   /device/connect      device WebSocket (protocol v1, per-device keys)
+//   /device/connect/app-update/*   newest app release for devices (per-device keys)
 
 import { env as globalEnv } from "cloudflare:workers";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
@@ -64,7 +65,7 @@ const OAUTH_ONLY_PATHS = ["/authorize", "/callback", "/callback/dashboard", "/to
 async function accessModeFetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const path = new URL(request.url).pathname;
   // Devices authenticate with their own keys; health check is public.
-  if (path === "/device/connect" || path === "/healthz") return app.fetch(request, env, ctx);
+  if (path === "/device/connect" || path.startsWith("/device/connect/") || path === "/healthz") return app.fetch(request, env, ctx);
   if (path === "/login") return Response.redirect(new URL("/", request.url).href, 302);
   if (OAUTH_ONLY_PATHS.includes(path) || path.startsWith("/.well-known/oauth")) {
     // Served by Cloudflare Access (Managed OAuth) in this mode, never by the Worker.

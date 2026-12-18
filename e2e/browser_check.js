@@ -478,6 +478,24 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: Reset protection in the panel clears it", cleared && (await api("get_status")).content[0].data.protection === null);
     await devPage.close();
   }
+  // App update card: a stand-in for the Android app's dashboard-only app_update (e2e/update_standin.py)
+  const upd = process.env.BENCHLINK_UPDATE_DEVICE;
+  if (upd) {
+    const wait = async (fn, ms = 10000) => { for (let t = 0; t < ms; t += 200) { if (await fn()) return true; await page.waitForTimeout(200); } return false; };
+    await wait(async () => (await (await ctx.request.get(`${HUB}/dashboard/api/devices?id=${upd}`)).json())[0]?.online, 20000);
+    await page.goto(`${HUB}/app/devices/${upd}`);
+    const card = page.locator("[data-app-update]");
+    check("browser: a device that can update its app shows the App update card", await wait(async () => await card.isVisible()));
+    check("browser: ...and app_update is not among the generic actions", !(await page.locator("#actions").textContent().catch(() => "")).toLowerCase().includes("app update"));
+    await card.getByRole("button", { name: "Check for update" }).click();
+    const inst = card.getByRole("button", { name: "Install 0.1.160" });
+    check("browser: Check for update shows the newer version and offers it", await wait(async () => await inst.isVisible()) && (await card.textContent()).includes("newest: 0.1.160"));
+    let asked = "";
+    page.once("dialog", (d) => { asked = d.message(); d.accept(); });
+    await inst.click();
+    check("browser: Install asks first and says the connection drops and comes back", await wait(async () => asked.includes("drops") && asked.includes("0.1.160")), asked);
+    check("browser: ...then tells where to tap Install", await wait(async () => (await card.textContent()).includes("tap Install")), await card.textContent());
+  }
   // remote screen (PROTOCOL.md section 3.11): a simulated scope whose agent relays the stand-in web control
   const scr = process.env.BENCHLINK_SCREEN_DEVICE;
   if (scr) {
