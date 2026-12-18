@@ -68,6 +68,8 @@ const TELEMETRY_PRUNE_EVERY_MS = 10 * 60_000;
 const LIVE_PERIOD_S = 0.25;
 const LIVE_LEASE_S = 60;
 const LIVE_MAX_SOCKETS = 20;
+// close code for the page that gives way: it polls for a minute before it tries again (panels.ts LIVE_FULL)
+const LIVE_FULL_CLOSE = 4000;
 
 interface Attachment {
   deviceId: string;
@@ -544,7 +546,7 @@ export class DeviceHub extends DurableObject<Env> {
     const others = this.liveSockets();
     if (others.length >= LIVE_MAX_SOCKETS) {
       // the oldest page gives way (a tab left open somewhere): it falls back to polling
-      this.closeWith(others[0], 1000, "too many pages watch this device");
+      this.closeWith(others[0], LIVE_FULL_CLOSE, "too many pages watch this device");
     }
     this.ctx.acceptWebSocket(server, ["live"]);
     const now = Date.now();

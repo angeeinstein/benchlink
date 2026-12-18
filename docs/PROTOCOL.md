@@ -448,11 +448,13 @@ offers it lists `"telemetry_live"` in `welcome.features`.
 - A new connection starts at the normal rate; the hub sends `on: true` after `welcome` if a page
   is still watching.
 
-The hub stores telemetry as before (one row per `telemetry_interval_s`) and forwards the newest
+The hub stores telemetry as before, one row per `telemetry_interval_s` (with the faster samples in it
+while a page watches), and forwards the newest
 sample of each message to the watching pages. Pages connect to `/dashboard/api/device/<id>/live`
 (a signed-in session, the dashboard's own origin and the CSRF token as the query parameter `csrf`,
 as for the remote screen); they only receive `{"type": "telemetry", "t": "<ISO time>", "values": {...}}`
-and send nothing. A page in a hidden browser tab closes its socket.
+and send nothing. A page in a hidden browser tab closes its socket. At most 20 pages watch one device;
+the oldest is closed with code 4000 for a newer one and polls for a minute before it tries again.
 
 ## 4. The reserved action `scpi`
 

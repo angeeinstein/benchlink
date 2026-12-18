@@ -175,6 +175,10 @@ const BLP = (() => {
       const r = await fetch("/dashboard/api/devices" + (ids.length === 1 ? "?id=" + encodeURIComponent(ids[0]) : ""));
       if (!r.ok) return;
       for (const d of await r.json()) {
+        // a sample the live socket brought while this poll was under way is newer: kept, not stepped back
+        const prev = lastSeen.get(d.id);
+        const pt = prev && prev.telemetry_latest, dt = d.telemetry_latest;
+        if (pt && (!dt || pt.t > dt.t)) d.telemetry_latest = pt;
         lastSeen.set(d.id, d);
         for (const s of [...(subs.get(d.id) || [])]) {
           // a subscription tied to an element ends once the element has left the page
@@ -211,6 +215,7 @@ const BLP = (() => {
   // WebSocket per device brings each new sample, and the device sends 4 a second. Only while the tab is
   // visible; the poll above goes on and covers the rest (and everything if the socket cannot open).
   const streams = new Map(); // device id -> { ws, cbs, csrf, retry, timer }
+  const LIVE_FULL = 4000; // close code: too many pages watch this device (worker/src/hub.ts)
   function stream(dev, cb) {
     let st = streams.get(dev.id);
     if (!st) { st = { ws: null, cbs: new Set(), csrf: dev.csrf, retry: 0, timer: null }; streams.set(dev.id, st); }
@@ -237,12 +242,14 @@ const BLP = (() => {
       st.retry = 0;
       for (const cb of [...st.cbs]) { try { cb({ t: m.t, values: m.values }); } catch (err) { console.error(err); } }
     };
-    ws.onclose = () => {
+    ws.onclose = (e) => {
       if (st.ws !== ws) return;
       st.ws = null;
       if (!st.cbs.size || document.visibilityState !== "visible") return;
-      // again a little later (signed out, the hub restarted, ...); the poll goes on meanwhile
-      st.timer = setTimeout(() => { st.timer = null; openStream(id, st); }, Math.min(60000, 2000 * 2 ** st.retry++));
+      // again a little later (signed out, the hub restarted, ...); the poll goes on meanwhile. Closed
+      // because too many pages watch (LIVE_FULL): a minute of polling first, so pages do not evict each other
+      const wait = e && e.code === LIVE_FULL ? 60000 : Math.min(60000, 2000 * 2 ** st.retry++);
+      st.timer = setTimeout(() => { st.timer = null; openStream(id, st); }, wait);
     };
   }
   function endStream(st) {
