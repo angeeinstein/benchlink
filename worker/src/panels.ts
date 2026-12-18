@@ -33,6 +33,15 @@ export const PANELS_CSS = `
 .ro b small{font-size:15px;font-weight:500;margin-left:3px;color:var(--mut)}
 .ro span{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
 .ro.hot b{color:var(--warn)}
+.lv-body{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.lv-svg{width:180px;height:180px;flex:none}
+.lv-ring{fill:var(--bg);stroke:var(--line);stroke-width:1.5}
+.lv-target{fill:none;stroke:var(--mut);stroke-width:1;stroke-dasharray:3 3}
+.lv-cross{stroke:var(--line);stroke-width:1}
+.lv-bubble{fill:var(--warn);opacity:.85;transition:cx .3s,cy .3s}
+.lv-bubble.ok{fill:var(--ok)}
+.lv-ros{display:flex;flex-direction:column;gap:8px}
+.lv-btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .mode{font:600 12px/1 system-ui,sans-serif;padding:4px 8px;border-radius:5px;border:1px solid var(--line);color:var(--mut)}
 .mode.CV{border-color:var(--ok);color:var(--ok)}.mode.CC{border-color:var(--warn);color:var(--warn)}
 .sw{position:relative;width:104px;height:46px;border-radius:23px;border:1px solid var(--line);background:var(--bg);padding:0;cursor:pointer;flex:none;transition:background .15s}
@@ -365,6 +374,7 @@ const BLP = (() => {
     value: (unit) => svgPv(120, 72, '<text x="60" y="44" text-anchor="middle" class="pv-big">12.34' + (unit ? '<tspan class="pv-unit"> ' + unit.replace(/[<&]/g, "") + "</tspan>" : "") + "</text>"),
     values: () => svgPv(120, 72, '<text x="10" y="30" class="pv-mid">12.0</text><text x="66" y="30" class="pv-mid">0.50</text><text x="10" y="58" class="pv-mid">6.02</text><text x="66" y="58" class="pv-mid">1</text>'),
     psu: () => svgPv(120, 72, '<rect x="8" y="10" width="30" height="16" rx="8" class="pv-on"/><circle cx="30" cy="18" r="6" class="pv-knob"/><text x="46" y="24" class="pv-mid">12.00 V</text><rect x="8" y="40" width="104" height="4" rx="2" class="pv-track"/><rect x="8" y="40" width="58" height="4" rx="2" class="pv-fill"/><rect x="8" y="56" width="104" height="4" rx="2" class="pv-track"/><rect x="8" y="56" width="30" height="4" rx="2" class="pv-fill"/>'),
+    level: () => svgPv(120, 72, '<circle cx="36" cy="36" r="28" class="pv-line"/><circle cx="36" cy="36" r="6" class="pv-line"/><circle cx="44" cy="30" r="6" class="pv-fill"/><text x="74" y="30" class="pv-mid">0.4°</text><text x="74" y="54" class="pv-mid">1.2°</text>'),
     button: (label) => { const d = svgPv(120, 72, '<rect x="20" y="22" width="80" height="28" rx="6" class="pv-btn"/>'); const t = document.createElement("span"); t.className = "pv-btnlabel"; t.textContent = label; d.append(t); return d; },
   };
   function preview(p, dev) {
@@ -746,6 +756,55 @@ const BLP = (() => {
       const lock = () => { take.disabled = locked(); auto.disabled = !dev.online; take.title = !dev.online ? "the device is offline" : (spec.access || "normal") === "none" ? "pictures are switched off for this device" : ""; };
       live(dev.id, (d) => { dev.online = d.online; lock(); }, box);
       lock();
+      return box;
+    },
+  });
+
+  // -- level: a spirit level for devices with tilt channels (the app's sensors driver) ----------------
+  register({
+    type: "level",
+    title: "Level",
+    preview: () => pv.level(),
+    covers: ["zero", "clear_zero"],
+    match(dev) {
+      const t = (dev.telemetry || []).map((c) => c.name);
+      return t.includes("tilt.pitch") && t.includes("tilt.roll") ? [{ key: "level" }] : [];
+    },
+    render(dev, p, ctx = {}) {
+      const A = byName(dev);
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "-60 -60 120 120");
+      svg.setAttribute("class", "lv-svg");
+      svg.setAttribute("role", "img");
+      svg.innerHTML = '<circle r="56" class="lv-ring"/><circle r="12" class="lv-target"/><line x1="-56" y1="0" x2="56" y2="0" class="lv-cross"/><line x1="0" y1="-56" x2="0" y2="56" class="lv-cross"/><circle r="9" class="lv-bubble"/>';
+      const bubble = svg.querySelector(".lv-bubble");
+      const ro = { pitch: readout("Pitch", "°", 2), roll: readout("Roll", "°", 2), angle: readout("Tilt", "°", 2) };
+      const msg = el("div", { class: "pmsg" });
+      const btns = el("div", { class: "lv-btns" });
+      const act = async (name, busyText, doneText) => {
+        msg.textContent = busyText; msg.classList.remove("bad");
+        const r = await run(dev, name, {}, { history: false });
+        if (r.ok) msg.textContent = doneText;
+        else { msg.textContent = r.error || "error"; msg.classList.add("bad"); if (ctx.log) ctx.log(name, {}, r); }
+      };
+      if (A.zero) btns.append(el("button", { type: "button", class: "primary", title: "Take the current position as level (0°)", onclick: () => act("zero", "Setting the zero…", "This position is now 0°.") }, "Zero here"));
+      if (A.clear_zero) btns.append(el("button", { type: "button", title: "Show the angles relative to true level again", onclick: () => act("clear_zero", "…", "Relative to true level again.") }, "True level"));
+      const box = el("div", { class: "panel lv", "data-panel": "level" },
+        el("div", { class: "lv-body" }, svg, el("div", { class: "lv-ros" }, ro.pitch.node, ro.roll.node, ro.angle.node)), btns, msg);
+      const show = (latest) => {
+        if (!latest || !latest.values) return;
+        const v = latest.values, pitch = v["tilt.pitch"], roll = v["tilt.roll"], angle = v["tilt.angle"];
+        ro.pitch.set(pitch); ro.roll.set(roll); ro.angle.set(angle);
+        if (typeof pitch !== "number" || typeof roll !== "number") return;
+        // the bubble goes to the high side, as in a spirit level; the ring is ±10°
+        const clamp = (x) => Math.max(-46, Math.min(46, x));
+        bubble.setAttribute("cx", String(clamp(-roll * 4.6)));
+        bubble.setAttribute("cy", String(clamp(-pitch * 4.6)));
+        bubble.classList.toggle("ok", typeof angle === "number" && angle < 0.5);
+        svg.setAttribute("aria-label", "pitch " + pitch + "°, roll " + roll + "°");
+      };
+      show(dev.telemetry_latest);
+      live(dev.id, (d) => show(d.telemetry_latest), box);
       return box;
     },
   });

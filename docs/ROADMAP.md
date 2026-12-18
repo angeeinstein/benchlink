@@ -255,6 +255,23 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
 - Maybe: a light (phone flash, LED), zoom and focus where a camera has them (`set_light` is in
   the convention already).
 
+## 7b. A phone's light and sensors
+
+- Done: the camera's light where a phone has a flash LED (`set_light`, `capture(light)`; camera/1).
+- Done: the `sensors` driver in the Android app: tilt (with a zero you set), compass heading,
+  vibration, rotation, light, air pressure, battery as telemetry; recordings of a movement at up to
+  200 samples/s (`record`, `record_start`/`record_stop`); watches that report an event when a value
+  leaves a range; the position (opt-in, access `explicit`). The dashboard's **level** panel shows any
+  device with `tilt.pitch`/`tilt.roll`. A simulated version (`sim_sensors`) runs in the PC agent.
+- Next, in this order (owner's list, December 2026):
+  1. live values in the dashboard: the hub pushes new telemetry to open pages (and asks the device
+     for faster samples while someone watches) instead of the 2–5 s polling;
+  2. the microphone: sound level as telemetry and audio recordings Claude can fetch, with the same
+     access levels as a camera picture;
+  3. notifications for alarms (a phone push), a tablet mode for benches, CSV export of telemetry
+     and recordings;
+  4. USB serial over OTG: a phone with an adapter cable as the agent for serial instruments.
+
 ## 8. Dashboard
 
 Ideas, roughly in order:

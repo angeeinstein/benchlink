@@ -5,12 +5,14 @@ from .camera import CameraDriver
 from .rigol_mho import RigolMhoDriver
 from .scpi_raw import ScpiRawDriver
 from .sim_psu import SimPsuDriver
+from .sim_sensors import SimSensorsDriver
 
 DRIVERS: dict[str, type[Driver]] = {
     "scpi_raw": ScpiRawDriver,
     "rigol_mho": RigolMhoDriver,
     "sim_psu": SimPsuDriver,
     "camera": CameraDriver,
+    "sim_sensors": SimSensorsDriver,
 }
 
 

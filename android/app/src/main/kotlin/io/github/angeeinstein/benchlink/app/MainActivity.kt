@@ -53,7 +53,7 @@ class MainActivity : Activity() {
 
     private lateinit var cameraBox: LinearLayout
     private var cameraFor: List<String>? = null
-    private var cameraStateShown: List<Boolean>? = null
+    private var cameraStateShown: List<Any>? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val tick = object : Runnable {
         override fun run() {
@@ -133,8 +133,11 @@ class MainActivity : Activity() {
      * screen; after a reboot (or a new permission) it was not: start it again once, now, from here.
      */
     private fun ensureCameraAccess() {
-        if (Build.VERSION.SDK_INT < 30 || cameraFor.orEmpty().isEmpty() || !Settings.enabled(this) || !Settings.hasConfig(this)) return
-        if (!hasPermission(Manifest.permission.CAMERA) || AgentState.cameraReady) return
+        if (Build.VERSION.SDK_INT < 30 || !Settings.enabled(this) || !Settings.hasConfig(this)) return
+        // the camera for camera devices, the position for sensors devices with location = true: restarted
+        // when one of them is allowed but the running service does not have it yet (e.g. allowed later)
+        val needed = AgentService.neededTypes(this)
+        if (needed == 0 || needed and AgentState.activeTypes.inv() == 0) return
         // called twice in a row (allowing the camera or importing a configuration, then onResume): a second
         // stopService before the first start is handled would crash the app
         if (AgentState.startPending) return
@@ -156,10 +159,16 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != ASK_CAMERA) return
+        if (requestCode != ASK_CAMERA && requestCode != ASK_LOCATION) return
         cameraFor = null
         buildCameraSection()
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) ensureCameraAccess()
+    }
+
+    private fun askForLocation() {
+        if (Build.VERSION.SDK_INT >= 23 && !PhoneSensors.hasLocationPermission(this)) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), ASK_LOCATION)
+        }
     }
 
     private fun askForCamera() {
@@ -181,21 +190,31 @@ class MainActivity : Activity() {
      */
     private fun buildCameraSection() {
         val devices = Settings.cameraDevices(this)
-        // built again when the devices or the permission changed (also when allowed in Android's settings)
+        // phones (camera or sensors devices; never the scope): permissions and the battery
+        val phone = Settings.phoneDevices(this)
+        val loc = Settings.locationDevices(this)
+        // built again when the devices or a permission changed (also when allowed in Android's settings)
         val battery = Build.VERSION.SDK_INT >= 23 && service<android.os.PowerManager>(POWER_SERVICE)?.isIgnoringBatteryOptimizations(packageName) == false
-        val shown = listOf(hasPermission(Manifest.permission.CAMERA), battery)
+        val shown: List<Any> = listOf(hasPermission(Manifest.permission.CAMERA), battery, PhoneSensors.hasLocationPermission(this), phone, loc)
         if (devices == cameraFor && shown == cameraStateShown) return
         cameraFor = devices
         cameraStateShown = shown
         cameraBox.removeAllViews()
-        if (devices.isEmpty()) return
+        if (phone.isEmpty()) return
         val pad = (8 * resources.displayMetrics.density).toInt()
         val cams = PhoneCamera.list(this)
         val allowed = hasPermission(Manifest.permission.CAMERA)
         fun text(t: String, size: Float = 14f, bold: Boolean = false) = TextView(this).apply {
             text = t; textSize = size; if (bold) setTypeface(typeface, Typeface.BOLD); setPadding(0, pad / 2, 0, pad / 2)
         }
-        if (!allowed) {
+        if (loc.isNotEmpty() && !PhoneSensors.hasLocationPermission(this)) {
+            cameraBox.addView(text("Position: ${loc.joinToString(", ")} may report the phone's position, but benchlink may not use it yet.", 14f, bold = true))
+            cameraBox.addView(Button(this).apply {
+                text = "Allow location"
+                setOnClickListener { askForLocation() }
+            })
+        }
+        if (devices.isNotEmpty() && !allowed) {
             cameraBox.addView(text("Camera: benchlink may not use the camera yet.", 14f, bold = true))
             cameraBox.addView(Button(this).apply {
                 text = "Allow camera"
@@ -341,6 +360,7 @@ class MainActivity : Activity() {
                 // a configuration that now has a camera device: ask for the camera right away, and the
                 // service may need camera access (Android 11+)
                 if (Settings.cameraDevices(this).isNotEmpty()) askForCamera()
+                else if (Settings.locationDevices(this).isNotEmpty()) askForLocation()
                 ensureCameraAccess()
             } catch (e: ConfigException) {
                 importResult("Not imported: ${e.message}", ok = false)
@@ -391,6 +411,7 @@ class MainActivity : Activity() {
         private const val PICK_CONFIG = 7
         private const val ASK_CAMERA = 1
         private const val ASK_NOTIFICATIONS = 2
+        private const val ASK_LOCATION = 3
         private const val MAX_CONFIG_BYTES = 64 * 1024
     }
 }

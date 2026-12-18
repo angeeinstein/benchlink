@@ -43,6 +43,11 @@ streams them with `telemetry` messages (`docs/PROTOCOL.md` section 3.10).
   power panel then shows changes made by others (Claude, the front panel) without asking the device.
 - Sample every 1 s or faster as needed. Send one message per `telemetry_interval_s` from `welcome`,
   with the samples collected in between.
+- Tilt: `tilt.pitch` (top edge up +), `tilt.roll` (right edge down +) and `tilt.angle` (from level),
+  in degrees. A device with `tilt.pitch` and `tilt.roll` gets the dashboard's **level** panel (a
+  spirit level, also on benches); its buttons use the actions `zero` (the current position becomes
+  0°) and `clear_zero` where the device has them. Used by the Android app's `sensors` driver; an
+  ESP32 with an accelerometer can use the same names.
 
 ## `camera/1`
 
