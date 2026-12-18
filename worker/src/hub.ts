@@ -62,6 +62,14 @@ const TELEMETRY_DEFAULT_INTERVAL_S = 5;
 const TELEMETRY_DEFAULT_RETENTION_H = 24;
 const TELEMETRY_MAX_BUFFER = 600;
 const TELEMETRY_PRUNE_EVERY_MS = 10 * 60_000;
+// Live values (PROTOCOL.md section 3.12): while a dashboard page watches, a device that offers it
+// samples every LIVE_PERIOD_S and sends each sample at once. The hub renews the request with every
+// alarm; a device falls back to its normal rate LIVE_LEASE_S after the last renewal.
+const LIVE_PERIOD_S = 0.25;
+const LIVE_LEASE_S = 60;
+const LIVE_MAX_SOCKETS = 20;
+// close code for the page that gives way: it polls for a minute before it tries again (panels.ts LIVE_FULL)
+const LIVE_FULL_CLOSE = 4000;
 
 interface Attachment {
   deviceId: string;
@@ -72,6 +80,10 @@ interface Attachment {
   agentVersion?: string;
   /** Set on a dashboard viewer's socket (remote screen, PROTOCOL.md section 3.11), not a device's. */
   viewer?: { login: string; sid: number; openedAt: number };
+  /** Set on a dashboard page's live-values socket (PROTOCOL.md section 3.12), not a device's. */
+  live?: { login: string; openedAt: number };
+  /** The device's hello listed "telemetry_live": it can sample faster while someone watches. */
+  liveOk?: boolean;
 }
 
 interface Pending {
@@ -178,6 +190,8 @@ export class DeviceHub extends DurableObject<Env> {
     const deviceId = request.headers.get("X-Benchlink-Device") ?? "";
     const viewerLogin = request.headers.get("X-Benchlink-Viewer");
     if (viewerLogin) return this.screenOp(() => this.openViewer(deviceId, viewerLogin));
+    const liveLogin = request.headers.get("X-Benchlink-Live");
+    if (liveLogin) return this.openLive(deviceId, liveLogin);
     const keyId = request.headers.get("X-Benchlink-Key-Id") || null;
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
@@ -196,6 +210,7 @@ export class DeviceHub extends DurableObject<Env> {
       await this.handleViewerMessage(ws, att, message);
       return;
     }
+    if (att.live) return; // a live-values page only listens
     if (typeof message !== "string") {
       // binary frames carry remote-screen data, only from a welcomed device that offers it
       if (!att.welcomed || !(await this.remoteScreen())) {
@@ -276,6 +291,10 @@ export class DeviceHub extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    if ((ws.deserializeAttachment() as Attachment | null)?.live) {
+      this.liveGone(ws);
+      return;
+    }
     if ((ws.deserializeAttachment() as Attachment | null)?.viewer) {
       await this.viewerGone(ws, "closed by the viewer");
       try {
@@ -294,6 +313,10 @@ export class DeviceHub extends DurableObject<Env> {
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
+    if ((ws.deserializeAttachment() as Attachment | null)?.live) {
+      this.liveGone(ws);
+      return;
+    }
     if ((ws.deserializeAttachment() as Attachment | null)?.viewer) {
       await this.viewerGone(ws, "viewer connection error");
       return;
@@ -308,6 +331,10 @@ export class DeviceHub extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment | null;
       if (!att) continue;
+      if (att.live) {
+        live++;
+        continue;
+      }
       if (att.viewer) {
         if (now - att.viewer.openedAt > SCREEN_MAX_SESSION_MS) {
           this.sendJson(ws, { type: "closed", reason: `sessions end after ${SCREEN_MAX_SESSION_MS / 60_000} min: open it again to continue` });
@@ -329,6 +356,7 @@ export class DeviceHub extends DurableObject<Env> {
       }
       live++;
     }
+    this.renewLive(); // a page still watches: the device keeps its live rate
     if (live > 0) await this.ctx.storage.setAlarm(now + ALARM_INTERVAL_MS);
   }
 
@@ -387,6 +415,7 @@ export class DeviceHub extends DurableObject<Env> {
 
     att.welcomed = true;
     att.agentVersion = typeof msg.agent_version === "string" ? msg.agent_version.slice(0, 100) : undefined;
+    att.liveOk = Array.isArray(msg.features) && msg.features.includes("telemetry_live");
     ws.serializeAttachment(att);
     await this.ctx.storage.put({
       manifest,
@@ -403,9 +432,11 @@ export class DeviceHub extends DurableObject<Env> {
       max_frame_bytes: MAX_FRAME_BYTES,
       chunk_bytes: CHUNK_BYTES,
       // Optional features this hub understands (PROTOCOL.md section 3.2).
-      features: ["telemetry", "event_levels", "remote_screen"],
+      features: ["telemetry", "event_levels", "remote_screen", "telemetry_live"],
       telemetry_interval_s: this.telemetryIntervalS(),
     });
+    // a page watches already (e.g. the device reconnected): live rate from the start
+    if (att.liveOk && this.liveSockets().length) this.sendJson(ws, { type: "telemetry_live", on: true, period_s: LIVE_PERIOD_S, for_s: LIVE_LEASE_S });
     await this.scheduleAlarm(Date.now() + ALARM_INTERVAL_MS);
     try {
       await db.updateDeviceInfo(this.env.DB, att.deviceId, manifest.kind, manifest.model);
@@ -489,6 +520,63 @@ export class DeviceHub extends DurableObject<Env> {
     const last = samples[samples.length - 1];
     if (!this.telemetryLatest || last.t >= this.telemetryLatest.t) this.telemetryLatest = last;
     this.flushTelemetry(now, this.telemetryBuf.length >= TELEMETRY_MAX_BUFFER);
+    // the newest sample to the pages that watch (stored rows stay one per interval)
+    const sockets = this.liveSockets();
+    if (sockets.length && this.telemetryLatest === last) {
+      const frame = JSON.stringify({ type: "telemetry", t: new Date(last.t).toISOString(), values: last.v });
+      for (const s of sockets) {
+        try {
+          s.send(frame);
+        } catch {
+          /* page gone */
+        }
+      }
+    }
+  }
+
+  // -- live values (PROTOCOL.md section 3.12): dashboard pages that watch the telemetry ---------------
+
+  private liveSockets(): WebSocket[] {
+    return this.ctx.getWebSockets("live").filter((ws) => ws.readyState === WebSocket.OPEN && !!(ws.deserializeAttachment() as Attachment | null)?.live);
+  }
+
+  private async openLive(deviceId: string, login: string): Promise<Response> {
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    const others = this.liveSockets();
+    if (others.length >= LIVE_MAX_SOCKETS) {
+      // the oldest page gives way (a tab left open somewhere): it falls back to polling
+      this.closeWith(others[0], LIVE_FULL_CLOSE, "too many pages watch this device");
+    }
+    this.ctx.acceptWebSocket(server, ["live"]);
+    const now = Date.now();
+    const att: Attachment = { deviceId, keyId: null, welcomed: false, connectedAt: now, lastRx: now, live: { login, openedAt: now } };
+    server.serializeAttachment(att);
+    const last = this.telemetryLatest;
+    if (last) this.sendJson(server, { type: "telemetry", t: new Date(last.t).toISOString(), values: last.v });
+    if (!others.length) this.sendLiveToDevice(true);
+    await this.scheduleAlarm(now + ALARM_INTERVAL_MS);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private liveGone(ws: WebSocket): void {
+    try {
+      ws.close(1000, "bye");
+    } catch {
+      /* already closed */
+    }
+    if (!this.liveSockets().some((o) => o !== ws)) this.sendLiveToDevice(false);
+  }
+
+  private renewLive(): void {
+    if (this.liveSockets().length) this.sendLiveToDevice(true);
+  }
+
+  /** Asks the device for live values (or its normal rate again), if it offers them. */
+  private sendLiveToDevice(on: boolean): void {
+    const dev = this.activeSocket();
+    if (!dev || !(dev.deserializeAttachment() as Attachment).liveOk) return;
+    this.sendJson(dev, on ? { type: "telemetry_live", on: true, period_s: LIVE_PERIOD_S, for_s: LIVE_LEASE_S } : { type: "telemetry_live", on: false });
   }
 
   // -- RPC: called by the Worker ------------------------------------------------------------
@@ -943,7 +1031,10 @@ export class DeviceHub extends DurableObject<Env> {
   // -- remote screen (PROTOCOL.md section 3.11): one dashboard viewer at a time -------------------
 
   private deviceSockets(): WebSocket[] {
-    return this.ctx.getWebSockets().filter((ws) => !(ws.deserializeAttachment() as Attachment | null)?.viewer);
+    return this.ctx.getWebSockets().filter((ws) => {
+      const att = ws.deserializeAttachment() as Attachment | null;
+      return !att?.viewer && !att?.live;
+    });
   }
 
   private async endViewers(why: string): Promise<void> {

@@ -165,7 +165,9 @@ class DeviceLink(
         ws = s.ws
         try {
             val key = if (cfg.keyInHello) dev.key else null
-            s.ws.send(Protocol.dumps(Protocol.hello(dev.id, agentVersion, manifest, key)))
+            // live values (PROTOCOL.md 3.12) for devices with telemetry
+            val helloFeatures = if (driver.telemetryChannels.isNotEmpty()) listOf("telemetry_live") else emptyList()
+            s.ws.send(Protocol.dumps(Protocol.hello(dev.id, agentVersion, manifest, key, helloFeatures)))
             val welcome = try {
                 withTimeout((WELCOME_TIMEOUT_S * 1000).toLong()) { awaitWelcome(s) }
             } catch (e: TimeoutCancellationException) {
@@ -233,6 +235,28 @@ class DeviceLink(
         offlineAfterS = w.num("offline_after_s")?.takeIf { it > 0 } ?: Protocol.DEFAULT_OFFLINE_AFTER_S
         features = (w["features"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }?.toSet() ?: emptySet()
         telemetryIntervalS = maxOf(0.5, w.num("telemetry_interval_s")?.takeIf { it > 0 } ?: DEFAULT_TELEMETRY_INTERVAL_S)
+        liveUntilNs = 0L // a new connection starts at the normal rate
+    }
+
+    // Live values (PROTOCOL.md 3.12): while a dashboard page watches, sample faster and send each
+    // sample at once, until the hub says off or stops renewing (for_s).
+    @Volatile private var liveUntilNs = 0L
+    @Volatile private var livePeriodS = 0.25
+    private val liveWake = Channel<Unit>(Channel.CONFLATED)
+
+    private fun live(): Boolean = liveUntilNs != 0L && System.nanoTime() - liveUntilNs < 0
+
+    internal fun setLive(msg: JsonObject) {
+        if ((msg["on"] as? JsonPrimitive)?.content == "true") {
+            livePeriodS = (msg.num("period_s") ?: 0.25).coerceIn(0.1, 5.0)
+            val lease = (msg.num("for_s") ?: 60.0).coerceIn(1.0, 600.0)
+            if (!live()) Log.i(tag, "live values on (a dashboard page watches): every $livePeriodS s")
+            liveUntilNs = System.nanoTime() + (lease * 1e9).toLong()
+        } else {
+            if (live()) Log.i(tag, "live values off")
+            liveUntilNs = 0L
+        }
+        liveWake.trySend(Unit)
     }
 
     private suspend fun sendBinary(s: Session, data: ByteArray) {
@@ -356,6 +380,7 @@ class DeviceLink(
                             }
                         }
                     }
+                    "telemetry_live" -> setLive(msg)
                     "ping" -> s.ws.send(Protocol.PONG_FRAME)
                     "pong", "welcome" -> {}
                     "error" -> Log.w(tag, "hub error: ${msg.str("code")}: ${msg.str("message")}")
@@ -377,11 +402,13 @@ class DeviceLink(
     private suspend fun telemetryLoop(s: Session) {
         // Sample every telemetry period, send the samples in one message per interval the hub asked
         // for (one stored row per message on the hub; PROTOCOL.md section 3.10).
-        val period = driver.telemetryPeriodS
+        // While a dashboard page watches (live, PROTOCOL.md 3.12): faster, and each sample at once.
         var batch = mutableListOf<Pair<Double, JsonObject>>()
         var lastSend = System.nanoTime()
         while (true) {
             val t0 = System.nanoTime()
+            val live = live()
+            val period = if (live) minOf(driver.telemetryPeriodS, livePeriodS) else driver.telemetryPeriodS
             val values = try {
                 withTimeout((maxOf(1.0, period * 2) * 1000).toLong()) { driver.readTelemetry() }
             } catch (e: TimeoutCancellationException) {
@@ -392,7 +419,7 @@ class DeviceLink(
                 Log.w(tag, "telemetry read failed: ${ScpiClient.reason(e)}"); null
             }
             if (values != null && values.isNotEmpty()) batch += driver.now() to values
-            if (batch.isNotEmpty() && ((System.nanoTime() - lastSend) / 1e9 >= telemetryIntervalS || batch.size >= MAX_TELEMETRY_BATCH)) {
+            if (batch.isNotEmpty() && (live || (System.nanoTime() - lastSend) / 1e9 >= telemetryIntervalS || batch.size >= MAX_TELEMETRY_BATCH)) {
                 val frames = try {
                     Protocol.telemetryFrames(batch, maxFrameBytes * 3 / 4)
                 } catch (e: IllegalArgumentException) {
@@ -402,7 +429,8 @@ class DeviceLink(
                 batch = mutableListOf()
                 lastSend = System.nanoTime()
             }
-            delay(maxOf(0L, (period * 1000).toLong() - (System.nanoTime() - t0) / 1_000_000))
+            // wait for the next sample, or less if live values start meanwhile
+            withTimeoutOrNull(maxOf(1L, (period * 1000).toLong() - (System.nanoTime() - t0) / 1_000_000)) { liveWake.receive() }
         }
     }
 

@@ -160,6 +160,32 @@ class LinkTest {
         }
     }
 
+    @Test fun liveValuesWhileAPageWatches() = runBlocking(Dispatchers.Default) {
+        val hub = Hub()
+        server.enqueue(MockResponse().withWebSocketUpgrade(hub))
+        val cfg = config()
+        val link = DeviceLink(cfg, cfg.devices[0], TestDriver(cfg.devices[0]))
+        val job = launch { link.run() }
+        try {
+            val hello = hub.next("hello")
+            assertEquals(listOf("telemetry_live"), hello["features"]!!.jsonArray.map { it.jsonPrimitive.content })
+            hub.send("""{"type":"welcome","features":["telemetry","telemetry_live"],"telemetry_interval_s":5,"ping_interval_s":5,"chunk_bytes":49152,"max_frame_bytes":262144}""")
+            withTimeout(5000) { while (!link.connected) delay(10) }
+            hub.send("""{"type":"telemetry_live","on":true,"period_s":0.1,"for_s":60}""")
+            // each sample on its own, not one batch per 5 s (the first message takes the samples so far)
+            hub.next("telemetry", 2)
+            repeat(4) { assertTrue("values" in hub.next("telemetry", 2)) }
+            hub.send("""{"type":"telemetry_live","on":false}""")
+            delay(300)
+            hub.rx.clear()
+            delay(1000)
+            assertTrue(hub.rx.none { Protocol.parse(it).str("type") == "telemetry" }, "telemetry after live values ended: ${hub.rx}")
+        } finally {
+            hub.ws.close(1000, "bye")
+            link.stop(); job.cancel()
+        }
+    }
+
     @Test fun refusedUpgradeIsReportedAsUnauthorized() = runBlocking(Dispatchers.Default) {
         server.enqueue(MockResponse().setResponseCode(401))
         val cfg = config()

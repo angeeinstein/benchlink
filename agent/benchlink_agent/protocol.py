@@ -91,7 +91,7 @@ def sniff_image_mime(data: bytes) -> str | None:
 
 
 # -- messages ---------------------------------------------------------------------------------
-def hello(device_id: str, agent_version: str, manifest: dict, key: str | None = None) -> dict:
+def hello(device_id: str, agent_version: str, manifest: dict, key: str | None = None, features: list[str] | None = None) -> dict:
     msg = {
         "type": "hello",
         "protocol": PROTOCOL_VERSION,
@@ -101,6 +101,8 @@ def hello(device_id: str, agent_version: str, manifest: dict, key: str | None = 
     }
     if key:
         msg["key"] = key
+    if features:
+        msg["features"] = list(features)  # optional hub messages this device understands (PROTOCOL.md 3.1)
     return msg
 
 

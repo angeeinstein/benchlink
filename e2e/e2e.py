@@ -395,6 +395,35 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         n_new = json.loads(body).get("channels", {}).get("out1.v", {}).get("n", 0) if st == 200 else 99
         check("psu: dashboard telemetry API, incremental with since_ms", n_all >= 3 and n_new < n_all, f"{n_all} then {n_new}")
 
+        # live values (PROTOCOL.md 3.12): while a page watches, the agent samples every 0.25 s and the
+        # hub pushes each sample; without a session or with another Origin the socket is refused
+        import websockets.sync.client as wsc
+        live_url = HUB.replace("http", "ws") + f"/dashboard/api/device/psu-sim/live?csrf={csrf}"
+        cookie = "; ".join(f"{k}={v}" for k, v in admin.cookies[urllib.parse.urlparse(HUB).netloc].items())
+        refused = []
+        for hdrs in ({"Origin": HUB}, {"Cookie": cookie, "Origin": "https://evil.example"}):
+            try:
+                wsc.connect(live_url, additional_headers=hdrs, proxy=None).close()
+                refused.append(False)
+            except Exception:
+                refused.append(True)
+        check("live: the live socket needs a session and the dashboard's origin", all(refused), str(refused))
+        with wsc.connect(live_url, additional_headers={"Cookie": cookie, "Origin": HUB}, proxy=None) as w:
+            got, t0 = [], time.time()
+            while time.time() - t0 < 6:
+                try:
+                    m = json.loads(w.recv(timeout=1))
+                except TimeoutError:
+                    continue
+                if m.get("type") == "telemetry":
+                    got.append((time.time() - t0, m))
+            late = [g for g in got if g[0] > 3]  # after the agent switched to the live rate
+            check("live: a watching page gets the newest sample right away and then about 4 per second",
+                  bool(got) and got[0][0] < 1.5 and len(late) >= 8 and "out1.v" in got[-1][1]["values"], f"{len(got)} samples, {len(late)} in the last 3 s")
+        time.sleep(1.5)
+        log = agent.log()
+        check("live: the agent goes back to its normal rate when the page closes", "live values on" in log and "live values off" in log, log[-400:])
+
         # short circuit: alarm event, shown on the card
         call("set_load", args={"ohms": 0.1})
         t = wait_for(lambda: (device(mcp, "psu-sim") or {}).get("last_alert", {}) and device(mcp, "psu-sim")["last_alert"]["level"] == "alarm", 10)

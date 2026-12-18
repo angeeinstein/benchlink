@@ -565,19 +565,23 @@ app.post("/dashboard/api/call", async (c) => {
 /** A device's remote screen (PROTOCOL.md section 3.11) for the dashboard only (MCP has no way to it):
  *  a logged-in session, the same origin (browsers send Origin on WebSocket upgrades) and the CSRF
  *  token as a query parameter (a browser WebSocket cannot carry headers). */
-app.get("/dashboard/api/device/:id/screen", async (c) => {
-  const req = c.req.raw;
+app.get("/dashboard/api/device/:id/screen", (c) => dashboardSocket(c.req.raw, c.env, c.req.param("id"), c.req.query("csrf"), "X-Benchlink-Viewer"));
+
+/** A device's live values (PROTOCOL.md section 3.12): each new telemetry sample, pushed to the page
+ *  while it is open. Same checks as the remote screen; the page only listens. */
+app.get("/dashboard/api/device/:id/live", (c) => dashboardSocket(c.req.raw, c.env, c.req.param("id"), c.req.query("csrf"), "X-Benchlink-Live"));
+
+async function dashboardSocket(req: Request, env: Env, id: string, csrf: string | undefined, header: "X-Benchlink-Viewer" | "X-Benchlink-Live"): Promise<Response> {
   if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("WebSocket upgrade required", { status: 426 });
-  const s = await readSession(c.env, req);
+  const s = await readSession(env, req);
   if (!s) return new Response("not logged in", { status: 401 });
   if (req.headers.get("Origin") !== new URL(req.url).origin) return new Response("cross-origin request refused", { status: 403 });
-  if (c.req.query("csrf") !== s.csrf) return new Response("invalid CSRF token, reload the page", { status: 403 });
-  const id = c.req.param("id");
-  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return new Response("unknown device", { status: 404 });
+  if (csrf !== s.csrf) return new Response("invalid CSRF token, reload the page", { status: 403 });
+  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(env.DB, id))) return new Response("unknown device", { status: 404 });
   // Only these headers reach the Durable Object; nothing the browser sent is trusted there.
-  const inner = new Request(new URL("/viewer", req.url), { headers: { Upgrade: "websocket", "X-Benchlink-Device": id, "X-Benchlink-Viewer": s.login } });
-  return hub(c.env, id).fetch(inner);
-});
+  const inner = new Request(new URL(header === "X-Benchlink-Live" ? "/live" : "/viewer", req.url), { headers: { Upgrade: "websocket", "X-Benchlink-Device": id, [header]: s.login } });
+  return hub(env, id).fetch(inner);
+}
 
 app.get("/device/connect", async (c) => {
   const req = c.req.raw;

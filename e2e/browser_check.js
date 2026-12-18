@@ -63,6 +63,9 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: simulated power supply is online", online);
     early = await ctx.newPage();
     early.on("pageerror", (e) => errors.push(String(e)));
+    // this page gets no live values (its socket is held, nothing reaches the hub): the placeholder and
+    // the polling that takes over without them
+    await early.routeWebSocket(/\/live\?/, () => {});
     await early.goto(`${HUB}/app/devices/${psu}`);
     await early.locator("#tele").waitFor();
     check("browser: device page without telemetry yet shows the placeholder", (await early.textContent("#tele")).includes("No telemetry received yet"));
@@ -622,6 +625,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
   const lvl = process.env.BENCHLINK_LEVEL_DEVICE;
   if (lvl) {
     const wait = async (fn, ms = 15000) => { for (let t = 0; t < ms; t += 250) { if (await fn()) return true; await page.waitForTimeout(250); } return false; };
+    // live values (PROTOCOL.md 3.12): the page opens one socket for the device and gets each sample
+    const liveFrames = [];
+    let liveSockets = 0;
+    const onSocket = (ws) => {
+      if (!ws.url().includes(`/dashboard/api/device/${lvl}/live`)) return;
+      liveSockets++;
+      ws.on("framereceived", (f) => liveFrames.push(Date.now()));
+    };
+    page.on("websocket", onSocket);
     await page.goto(`${HUB}/app/devices/${lvl}`);
     const panel = page.locator('[data-panel="level"]');
     const pitch = async () => parseFloat(((await panel.locator(".ro b").first().textContent().catch(() => "")) || "").replace(/[^0-9.+-]/g, ""));
@@ -631,6 +643,11 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: Zero here takes the current position as 0°", await wait(async () => (await panel.locator(".pmsg").textContent()).includes("now 0°")) && await wait(async () => Math.abs(await pitch()) < 1.5, 20000), String(await pitch()));
     await panel.locator("button", { hasText: "True level" }).click();
     check("browser: True level shows the absolute tilt again", await wait(async () => Math.abs(await pitch()) > 0.9, 20000), String(await pitch()));
+    await page.waitForTimeout(2500);
+    const since = Date.now() - 2000; // the device went live when the page opened: 4 samples a second
+    check("browser: the device page gets live values over one socket (several samples a second)",
+      liveSockets === 1 && liveFrames.filter((t) => t > since).length >= 5, `${liveSockets} sockets, ${liveFrames.filter((t) => t > since).length} samples in 2 s`);
+    page.off("websocket", onSocket);
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 

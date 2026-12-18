@@ -82,6 +82,10 @@ When a key is revoked in the dashboard, the hub closes an open connection immedi
 
 `device_id`: 1–64 characters, `[a-z0-9][a-z0-9_-]*`. It must match the id the key was created for.
 
+`features` (optional): array of strings, the optional hub messages the device understands, e.g.
+`["telemetry_live"]` (section 3.12). A hub sends such messages only to a device that listed them;
+hubs that do not know the field ignore it.
+
 #### Manifest
 
 ```json
@@ -174,7 +178,7 @@ before.
   "offline_after_s": 60,
   "max_frame_bytes": 262144,
   "chunk_bytes": 49152,
-  "features": ["telemetry", "event_levels", "remote_screen"],
+  "features": ["telemetry", "event_levels", "remote_screen", "telemetry_live"],
   "telemetry_interval_s": 5
 }
 ```
@@ -186,7 +190,8 @@ values when present.
 screen (section 3.11) only if `features` contains `"remote_screen"`. A device sends
 `telemetry` messages (section 3.10) only if `features` contains `"telemetry"`; older hubs send no
 `features` and would answer them with `unknown_type`. `telemetry_interval_s` is the shortest
-interval between telemetry messages the hub wants (default 5 s).
+interval between telemetry messages the hub wants (default 5 s), except while a page watches the
+live values (section 3.12).
 
 ### 3.3 `error` (both directions)
 
@@ -422,6 +427,34 @@ change of the read-only flag applies to an open session at once.
   `ws://<host>/ws/display` and `/ws/control`), never anything else of its web interface.
 
 ---
+
+### 3.12 Live values (optional, `telemetry_live`)
+
+While a dashboard page shows a device's values (its device page, or a panel with its values on a
+bench), the hub can ask the device to sample faster and to send each sample at once, so the page
+shows them live. Only to devices whose `hello` listed `"telemetry_live"` in `features`; a hub that
+offers it lists `"telemetry_live"` in `welcome.features`.
+
+```json
+{ "type": "telemetry_live", "on": true, "period_s": 0.25, "for_s": 60 }
+{ "type": "telemetry_live", "on": false }
+```
+
+- `on: true`: sample every `period_s` (or the device's own period, if shorter) and send each sample
+  in its own `telemetry` message, without waiting for `telemetry_interval_s`. The hub repeats it
+  about every 15 s while a page watches; the device goes back to its normal rate `for_s` seconds after
+  the last one, so a lost `on: false` costs at most that.
+- `on: false`: the last page closed, back to the normal rate (samples per `telemetry_interval_s`).
+- A new connection starts at the normal rate; the hub sends `on: true` after `welcome` if a page
+  is still watching.
+
+The hub stores telemetry as before, one row per `telemetry_interval_s` (with the faster samples in it
+while a page watches), and forwards the newest
+sample of each message to the watching pages. Pages connect to `/dashboard/api/device/<id>/live`
+(a signed-in session, the dashboard's own origin and the CSRF token as the query parameter `csrf`,
+as for the remote screen); they only receive `{"type": "telemetry", "t": "<ISO time>", "values": {...}}`
+and send nothing. A page in a hidden browser tab closes its socket. At most 20 pages watch one device;
+the oldest is closed with code 4000 for a newer one and polls for a minute before it tries again.
 
 ## 4. The reserved action `scpi`
 
