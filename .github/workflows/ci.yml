@@ -369,6 +369,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+      id-token: write # build attestations: the signing certificate (Sigstore)
+      attestations: write
     env:
       KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       BENCHLINK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -418,6 +420,17 @@ jobs:
           printf '{"version_code": %d, "version_name": "%s", "sha256": "%s", "size": %d}\n' "$GITHUB_RUN_NUMBER" "$VERSION" \
             "$(sha256sum benchlink-agent.apk | cut -d' ' -f1)" "$(stat -c %s benchlink-agent.apk)" > benchlink-agent.json
           cat benchlink-agent.json
+      # a signed record "this file was built by this workflow from this commit":
+      # gh attestation verify benchlink-agent.apk -R angeeinstein/benchlink
+      - name: Attest the build
+        if: steps.key.outputs.ok
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            android/benchlink-agent.apk
+            android/scripts/benchlink-android-setup.sh
+            android/scripts/benchlink-android-setup.ps1
+            android/scripts/benchlink-android-setup.cmd
       - name: Release android-v${{ env.VERSION }}
         if: steps.key.outputs.ok
         env:
@@ -432,6 +445,7 @@ jobs:
           fi
           notes="benchlink app $VERSION for Android instruments (e.g. the Rigol MHO900), built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d).
           Install and configure it over ADB with the setup script for your computer (Linux/macOS: .sh, Windows: .cmd, which runs the .ps1), or update an installed app from the dashboard (App update). See android/README.md.
+          Built and attested by GitHub Actions: gh attestation verify benchlink-agent.apk -R angeeinstein/benchlink
 
           $since
           $changes"
@@ -499,6 +513,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+      id-token: write # build attestations: the signing certificate (Sigstore)
+      attestations: write
     env:
       VERSION: 0.1.${{ github.run_number }}
       GH_TOKEN: ${{ github.token }}
@@ -525,6 +541,12 @@ jobs:
           python-version: "3.13"
       - if: steps.changed.outputs.ok
         run: python agent/tools/build_single_file.py --version "$VERSION"
+      # gh attestation verify benchlink-agent.pyzw -R angeeinstein/benchlink
+      - name: Attest the build
+        if: steps.changed.outputs.ok
+        uses: actions/attest@v4
+        with:
+          subject-path: agent/dist/benchlink-agent.pyzw
       - name: Release agent-v${{ env.VERSION }}
         if: steps.changed.outputs.ok
         env:
@@ -540,6 +562,7 @@ jobs:
           notes="benchlink agent $VERSION as one file, with its window, built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d).
           Needs Python 3.10 or newer (on Windows from python.org, which includes Tk and opens .pyzw files with a double-click).
           See agent/README.md, section \"Single file with a window\".
+          Built and attested by GitHub Actions: gh attestation verify benchlink-agent.pyzw -R angeeinstein/benchlink
 
           $since
           $changes"
