@@ -265,6 +265,7 @@ Content items:
 | `text` | `text` | plain text |
 | `json` | `data` | any JSON value; returned to the model as compact JSON text |
 | `image` | `mime_type`, `data` | `data` is standard base64 (with padding); `image/png` or `image/jpeg` |
+| `audio` | `mime_type`, `data` | a recording, standard base64; `audio/wav` (also `audio/mpeg`, `audio/ogg`, `audio/webm`, `audio/mp4`, `audio/aac`, `audio/flac`; the hub drops other types). MCP clients get it as audio content. Hubs before December 2026 drop it, so return a summary as `json` next to it |
 
 `error` is a short human-readable string. `content` may be empty or omitted on failure.
 
@@ -295,8 +296,8 @@ Rules:
 - `data_b64` is standard base64 of **raw bytes**. Each chunk carries at most `chunk_bytes` raw
   bytes (from `welcome`, default **49152 bytes = 48 KiB**, i.e. 64 KiB of base64 text per frame).
   Every chunk except the last must be exactly `chunk_bytes` long.
-- The hub concatenates the raw bytes and puts them into the marked item: for `image` as base64
-  `data`; for `text` decoded as UTF-8 into `text`; for `json` decoded as UTF-8 and parsed into
+- The hub concatenates the raw bytes and puts them into the marked item: for `image` and `audio`
+  as base64 `data`; for `text` decoded as UTF-8 into `text`; for `json` decoded as UTF-8 and parsed into
   `data`.
 - Maximum reassembled size: **16 MiB**. Larger → the hub fails the request with `too_large`.
 - The `timeout_ms` of the request covers the whole transfer.

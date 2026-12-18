@@ -6,10 +6,10 @@ import { z } from "zod";
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries } from "./devices";
 import type { Env, UserProps } from "./env";
-import { DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, SCPI_ACTION, toMcpContent } from "./protocol";
+import { DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, type McpContent, SCPI_ACTION, toMcpContent } from "./protocol";
 import { MAX_BATCH, scpiBatch } from "./scpibatch";
 
-type ToolResult = { content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[]; isError?: boolean };
+type ToolResult = { content: McpContent[]; isError?: boolean };
 
 function text(t: string, isError = false): ToolResult {
   return { content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) };
@@ -87,6 +87,9 @@ export function createServer(env: Env): McpServer {
           s.manifest.telemetry ? "This device sends telemetry: read it with get_telemetry." : "",
           s.manifest.traits?.includes("camera/1")
             ? "This is a camera: capture returns a picture. If capture has access 'explicit', take pictures only when the user asked for them (confirm: true); if it is 'normal', the user has switched the camera to free mode and you may take pictures whenever they help."
+            : "",
+          s.manifest.traits?.includes("audio/1")
+            ? "This is a microphone: record_audio returns a WAV recording (audio content), a summary with the level and the loudest frequency over time (beeps, tones, a hum) and a spectrogram picture; for more than about 10 s pass timeout_ms of at least seconds × 1000 + 20000. If record_audio has access 'explicit', record only when the user asked for it (confirm: true); if it is 'normal', the user has allowed recordings whenever they help."
             : "",
           row?.read_only ? "This device is read-only: mutating actions and non-query SCPI commands are refused." : "",
         ].filter(Boolean),

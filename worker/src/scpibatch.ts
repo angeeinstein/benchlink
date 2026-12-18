@@ -26,7 +26,7 @@ export function isNoError(text: string): boolean {
 
 function answerText(content: ContentItem[]): string {
   return content
-    .map((c) => (c.type === "text" ? c.text : c.type === "json" ? JSON.stringify(c.data) : `[${c.mime_type} image, attached]`))
+    .map((c) => (c.type === "text" ? c.text : c.type === "json" ? JSON.stringify(c.data) : `[${c.mime_type} ${c.type}, attached]`))
     .join("\n");
 }
 

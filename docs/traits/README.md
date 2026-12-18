@@ -75,3 +75,33 @@ shows after each change while debugging.
   notification).
 - The dashboard shows a camera view (take a picture, refresh every 1–10 s) for devices with this
   trait.
+
+## `audio/1`
+
+A microphone for short recordings: a phone with the benchlink app (driver `microphone`), or the
+simulated one of the PC agent (`sim_microphone`). Claude uses it to hear what a bench does: a
+beeper's pattern, a relay clicking, a motor's hum, a tone it should decode.
+
+| Action | Access | Arguments | Result |
+|---|---|---|---|
+| `record_audio` | **explicit**, with `access_min: "normal"`; not mutating | `seconds`? (0.1–30, default 5), `sample_rate`? (8000, 16000, 22050, 44100, 48000), `audio`? (the WAV, default true), `spectrogram`? (the picture, default true) | an `audio` item (`audio/wav`, 16-bit mono), a `json` summary and an `image` item (the spectrogram, PNG) |
+| `get_info` | normal, not mutating | none | `{"backend", "sample_rates", "default_sample_rate", "max_seconds", "level_telemetry", "recording"}` |
+
+- **Same access as a camera picture**: `record_audio` is `explicit` by default, so Claude records
+  only when you ask in the conversation; you can switch it to free mode or off in the dashboard
+  (device page → *Manage* → *Who may run what*). Every recording is in the audit log, and in the
+  measurement history up to 2 MiB per result (longer recordings at 44.1 or 48 kHz are not kept there);
+  the phone shows Android's microphone indicator while it records.
+- A recording takes its own length: for more than about 10 s, a caller passes `timeout_ms` of at least
+  `seconds × 1000 + 20000` (the default request timeout is 30 s). The dashboard's Microphone card does.
+- The summary is what a model reads best: `duration_s`, `rms_dbfs`, `peak_dbfs`,
+  `clipped_samples`, `loudest` (the strongest frequencies of the whole recording, Hz and dB), and
+  per time step (`frame_s`, at most 400 steps) `level_db` and `freq_hz` (the loudest frequency),
+  plus `tones`: stretches where one frequency stays clearly above the quiet parts
+  (`start_s`, `end_s`, `hz`, `db`), e.g. the beeps of a beeper. The spectrogram shows time left to
+  right and frequency bottom to top (a faint line every 500, 1000 or 2000 Hz).
+- MCP clients get the WAV as audio content (5 MiB at most: 30 s at 48 kHz is about 2.9 MB); a client
+  that cannot play it still has the summary and the picture.
+- Optional telemetry (`level = true` in the device's options): `sound.level` and `sound.peak`
+  (dBFS) and `sound.freq` (Hz), from 0.1 s of sound per sample.
+- `emergency_stop` ends a recording that is running (it returns what it has, with `stopped: true`).

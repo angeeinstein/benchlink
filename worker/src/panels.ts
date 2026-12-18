@@ -42,6 +42,9 @@ export const PANELS_CSS = `
 .lv-bubble.ok{fill:var(--ok)}
 .lv-ros{display:flex;flex-direction:column;gap:8px}
 .lv-btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.mic-row{display:flex;gap:8px;align-items:center}
+.mic-out audio.rec{width:100%;max-width:520px;display:block;margin:8px 0}
+.mic-spec{display:block;max-width:100%;image-rendering:pixelated;border-radius:6px;background:#000}
 .mode{font:600 12px/1 system-ui,sans-serif;padding:4px 8px;border-radius:5px;border:1px solid var(--line);color:var(--mut)}
 .mode.CV{border-color:var(--ok);color:var(--ok)}.mode.CC{border-color:var(--warn);color:var(--warn)}
 .sw{position:relative;width:104px;height:46px;border-radius:23px;border:1px solid var(--line);background:var(--bg);padding:0;cursor:pointer;flex:none;transition:background .15s}
@@ -145,7 +148,7 @@ const BLP = (() => {
       resp = await fetch("/dashboard/api/call", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": dev.csrf },
-        body: JSON.stringify({ device_id: dev.id, action, args: args || {}, history: opts.history !== false, confirmed: opts.confirmed === true }),
+        body: JSON.stringify({ device_id: dev.id, action, args: args || {}, history: opts.history !== false, confirmed: opts.confirmed === true, ...(opts.timeout_ms ? { timeout_ms: opts.timeout_ms } : {}) }),
       });
     } catch (err) { return { ok: false, error: "network error: " + err, content: [], duration_ms: 0 }; }
     if (resp.status === 401 || resp.status === 403) return { ok: false, auth: true, error: "not logged in or session expired: reload the page", content: [], duration_ms: 0 };
@@ -162,7 +165,7 @@ const BLP = (() => {
       const what = (opts.what || action) + (args && Object.keys(args).length ? " " + JSON.stringify(args) : "");
       if (!confirm((access === "explicit" ? "'" + action + "' is protected (explicit confirmation).\n\n" : "") + "Run " + what + "?")) return { ok: false, cancelled: true, error: "cancelled", content: [], duration_ms: 0 };
     }
-    return call(dev, action, args, { history: opts.history, confirmed: access === "explicit" });
+    return call(dev, action, args, { history: opts.history, confirmed: access === "explicit", timeout_ms: opts.timeout_ms });
   }
 
   // -- live state: one poll for all devices with panels on the page, only while the tab is visible
@@ -443,6 +446,7 @@ const BLP = (() => {
     values: () => svgPv(120, 72, '<text x="10" y="30" class="pv-mid">12.0</text><text x="66" y="30" class="pv-mid">0.50</text><text x="10" y="58" class="pv-mid">6.02</text><text x="66" y="58" class="pv-mid">1</text>'),
     psu: () => svgPv(120, 72, '<rect x="8" y="10" width="30" height="16" rx="8" class="pv-on"/><circle cx="30" cy="18" r="6" class="pv-knob"/><text x="46" y="24" class="pv-mid">12.00 V</text><rect x="8" y="40" width="104" height="4" rx="2" class="pv-track"/><rect x="8" y="40" width="58" height="4" rx="2" class="pv-fill"/><rect x="8" y="56" width="104" height="4" rx="2" class="pv-track"/><rect x="8" y="56" width="30" height="4" rx="2" class="pv-fill"/>'),
     level: () => svgPv(120, 72, '<circle cx="36" cy="36" r="28" class="pv-line"/><circle cx="36" cy="36" r="6" class="pv-line"/><circle cx="44" cy="30" r="6" class="pv-fill"/><text x="74" y="30" class="pv-mid">0.4°</text><text x="74" y="54" class="pv-mid">1.2°</text>'),
+    microphone: () => svgPv(120, 72, '<rect x="50" y="10" width="20" height="34" rx="10" class="pv-line"/><path d="M 40 36 A 20 20 0 0 0 80 36" class="pv-line"/><line x1="60" y1="56" x2="60" y2="64" class="pv-line"/><polyline points="88,36 94,24 100,46 106,30 112,36" class="pv-trace"/>'),
     button: (label) => { const d = svgPv(120, 72, '<rect x="20" y="22" width="80" height="28" rx="6" class="pv-btn"/>'); const t = document.createElement("span"); t.className = "pv-btnlabel"; t.textContent = label; d.append(t); return d; },
   };
   function preview(p, dev) {
@@ -874,6 +878,49 @@ const BLP = (() => {
       show(dev.telemetry_latest);
       live(dev.id, (d) => show(d.telemetry_latest), box, dev);
       return box;
+    },
+  });
+
+  // -- microphone: record a few seconds, then a player, the spectrogram and what was heard (audio/1) ---------
+  register({
+    type: "microphone",
+    title: "Microphone",
+    preview: () => pv.microphone(),
+    covers: ["record_audio"],
+    match(dev) {
+      return (dev.traits || []).includes("audio/1") && byName(dev).record_audio ? [{ key: "microphone" }] : [];
+    },
+    render(dev, p, ctx = {}) {
+      const secs = el("select", { "aria-label": "length" }, ...[2, 5, 10, 30].map((n) => el("option", { value: String(n), ...(n === 5 ? { selected: "" } : {}) }, n + " s")));
+      const msg = el("div", { class: "pmsg" });
+      const out = el("div", { class: "mic-out" });
+      const btn = el("button", { type: "button", class: "primary" }, "Record");
+      btn.addEventListener("click", async () => {
+        const n = Number(secs.value);
+        btn.disabled = true; msg.classList.remove("bad"); msg.textContent = "Recording " + n + " s…";
+        // explicit by default, like a camera picture: run() asks first
+        // the recording itself takes n seconds: the request waits that long plus time for the upload
+        const r = await run(dev, "record_audio", { seconds: n }, { what: "a " + n + " s recording", timeout_ms: n * 1000 + 30000 });
+        btn.disabled = false;
+        if (r.cancelled) { msg.textContent = ""; return; }
+        if (ctx.log) ctx.log("record_audio", { seconds: n }, r);
+        if (!r.ok) { msg.textContent = r.error || "error"; msg.classList.add("bad"); return; }
+        out.textContent = "";
+        const a = (r.content || []).find((c) => c.type === "audio");
+        const img = (r.content || []).find((c) => c.type === "image");
+        const s = jsonOf(r) || {};
+        if (a) out.append(el("audio", { class: "rec", controls: "", src: "data:" + a.mime_type + ";base64," + a.data, "data-audio": "" }));
+        if (img) out.append(el("img", { class: "mic-spec", alt: "spectrogram: time left to right, frequency bottom to top", src: "data:" + img.mime_type + ";base64," + img.data }));
+        const loud = (s.loudest || [])[0];
+        const tones = s.tones || [];
+        msg.textContent = [
+          typeof s.rms_dbfs === "number" ? "level " + s.rms_dbfs + " dBFS (peak " + s.peak_dbfs + ")" : "",
+          loud ? "loudest " + loud.hz + " Hz" : "",
+          tones.length ? tones.length + " tone" + (tones.length === 1 ? "" : "s") + " (" + [...new Set(tones.map((t) => t.hz + " Hz"))].slice(0, 3).join(", ") + ")" : "",
+          s.warning || "",
+        ].filter(Boolean).join(" · ");
+      });
+      return el("div", { class: "panel mic", "data-panel": "microphone" }, el("div", { class: "mic-row" }, btn, secs), msg, out);
     },
   });
 

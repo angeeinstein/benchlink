@@ -136,7 +136,7 @@ open class ScpiDriver(deviceId: String, config: DeviceConfig) : Driver(deviceId,
 /** Driver registry: add new drivers here. */
 object Drivers {
     /** Drivers of the Python agent that the app does not have (yet). */
-    private val PC_ONLY = setOf("sim_psu", "sim_sensors")
+    private val PC_ONLY = setOf("sim_psu", "sim_sensors", "sim_microphone")
 
     /** The phone's cameras, set by the app (Android's camera API); null where there is none (the JVM). */
     @Volatile var cameraSource: ((DeviceConfig) -> CameraSource)? = null
@@ -144,12 +144,26 @@ object Drivers {
     /** The phone's sensors, set by the app (Android's sensor API); null where there are none (the JVM). */
     @Volatile var sensorSource: ((DeviceConfig) -> SensorSource)? = null
 
+    /** The phone's microphone, set by the app (Android's AudioRecord); null where there is none (the JVM). */
+    @Volatile var audioSource: ((DeviceConfig) -> AudioSource)? = null
+
     val factories: Map<String, (String, DeviceConfig) -> Driver> = linkedMapOf(
         "scpi_raw" to ::ScpiDriver,
         "rigol_mho" to ::RigolDriver,
         "camera" to { id, dev -> CameraDriver(id, dev, cameraSourceFor(dev)) },
         "sensors" to { id, dev -> SensorsDriver(id, dev, sensorSourceFor(dev)) },
+        "microphone" to { id, dev -> MicrophoneDriver(id, dev, audioSourceFor(dev)) },
     )
+
+    private fun audioSourceFor(dev: DeviceConfig): AudioSource {
+        val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject
+        return when (val backend = opts?.strOrNull("backend") ?: "auto") {
+            "sim" -> SimAudioSource()
+            "auto", "android" -> audioSource?.invoke(dev)
+                ?: throw ConfigException("device '${dev.id}': this program has no microphone (the benchlink app on a phone has); backend = \"sim\" gives a test sound")
+            else -> throw ConfigException("device '${dev.id}': microphone backend must be auto, android or sim (not '$backend')")
+        }
+    }
 
     private fun sensorSourceFor(dev: DeviceConfig): SensorSource {
         val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject
@@ -179,6 +193,7 @@ object Drivers {
         val f = factories[dev.driver] ?: throw ConfigException(
             if (dev.driver == "sim_psu") "device '${dev.id}': the simulated power supply (sim_psu) runs only in the PC agent"
             else if (dev.driver == "sim_sensors") "device '${dev.id}': the simulated sensors (sim_sensors) run only in the PC agent; on a phone use driver = \"sensors\""
+            else if (dev.driver == "sim_microphone") "device '${dev.id}': the simulated microphone (sim_microphone) runs only in the PC agent; on a phone use driver = \"microphone\""
             else if (dev.driver in PC_ONLY) "device '${dev.id}': driver '${dev.driver}' runs only in the PC agent"
             else "unknown driver '${dev.driver}' (available: ${factories.keys.sorted().joinToString(", ")})",
         )

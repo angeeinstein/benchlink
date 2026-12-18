@@ -221,7 +221,7 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
         fun normalizeContent(result: Any?): List<JsonObject> = when {
             result == null || result == Unit -> listOf(Protocol.text("OK"))
             result is String -> listOf(Protocol.text(result))
-            result is JsonObject && result.str("type") in setOf("text", "json", "image") -> listOf(result)
+            result is JsonObject && result.str("type") in setOf("text", "json", "image", "audio") -> listOf(result)
             result is List<*> && result.isNotEmpty() && result.all { it is JsonObject && "type" in it } ->
                 result.map { it as JsonObject }
             result is JsonElement -> listOf(Protocol.jsonContent(result))

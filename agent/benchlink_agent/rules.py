@@ -32,6 +32,8 @@ MAX_EVENT_BYTES = 8 * 1024
 MAX_FRAME_BYTES = 256 * 1024
 MAX_REASSEMBLED_BYTES = 16 * 1024 * 1024  # a chunked answer, put together (PROTOCOL.md 3.6)
 IMAGE_MIME_TYPES = ("image/png", "image/jpeg")
+# the audio types the hub passes on (worker/src/protocol.ts AUDIO_TYPES)
+AUDIO_MIME_TYPES = {"audio/wav", "audio/mpeg", "audio/ogg", "audio/webm", "audio/mp4", "audio/aac", "audio/flac"}
 
 Finding = tuple[str, str]
 
@@ -352,6 +354,17 @@ def check_content(items: Any, chunked_ok: bool = False) -> list[Finding]:
             mime = it.get("mime_type")
             if mime not in IMAGE_MIME_TYPES:
                 out.append(("note", f"{where}: mime_type {json.dumps(mime)}; expected image/png or image/jpeg"))
+        elif t == "audio":
+            data = it.get("data")
+            if not isinstance(data, str):
+                out.append(("fail", f"{where}: audio item without base64 'data' (the hub drops it)"))
+                continue
+            try:
+                base64.b64decode(data, validate=True)
+            except ValueError:
+                out.append(("fail", f"{where}: audio data is not valid standard base64"))
+            if it.get("mime_type", "audio/wav") not in AUDIO_MIME_TYPES:
+                out.append(("fail", f"{where}: mime_type {json.dumps(it.get('mime_type'))} is not an audio type the hub passes ({', '.join(sorted(AUDIO_MIME_TYPES))})"))
         else:
             out.append(("fail", f"{where}: unknown content type {json.dumps(t)} (the hub drops it)"))
     return out

@@ -40,7 +40,7 @@ function redirect(location: string, headers?: Headers): Response {
 function html(body: string, status = 200, headers?: Headers): Response {
   const h = new Headers(headers);
   h.set("Content-Type", "text/html; charset=utf-8");
-  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: 'self'; connect-src 'self'; frame-ancestors 'none'");
+  h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: 'self'; media-src data: 'self'; connect-src 'self'; frame-ancestors 'none'");
   // No form-action: browsers apply it to the whole redirect chain after the consent form
   // (benchlink -> GitHub -> benchlink -> the MCP client, e.g. claude.ai), which would break login.
   h.set("X-Frame-Options", "DENY");
@@ -192,7 +192,7 @@ async function jsonPost(c: { env: Env; req: { raw: Request; header(n: string): s
   return s;
 }
 
-const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /** The app's files: the shell (index.html) for every page path, assets by name. Logged in only. */
 // Icons and the web app manifest are public: the login page and the browser's tab need them.

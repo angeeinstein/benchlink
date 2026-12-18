@@ -96,6 +96,23 @@ Optionally `[device.options] location = true` for the position (GPS).
   the camera, open the app once after a restart.
 - Nothing is recorded or sent beyond these values; sensors are read only while the agent runs.
 
+**Microphone** (recordings Claude can listen to or read, Android 5 or later): a device with
+`driver = "microphone"` (dashboard: *Microphone: Android phone with the benchlink app*); options
+`sample_rate` (default 16000) and `level = true` for the sound level as live values.
+
+- `record_audio` (up to 30 s) returns the recording as a WAV file, a summary (level, the loudest
+  frequencies, the level and loudest frequency over time, and the tones it found: start, end,
+  frequency) and a spectrogram picture (docs/traits/README.md, `audio/1`). In the dashboard: the
+  *Microphone* card records and plays it back.
+- Like a camera picture, Claude records only when you asked for it (access `explicit`; free mode or
+  off in the dashboard). Every recording is in the audit log (and in the history up to 2 MiB), and
+  Android shows its microphone indicator while the app listens.
+- The app asks for the permission (*Allow microphone*). Android 9 and later give a background app
+  no sound (only silence) unless its service may use the microphone: as for the camera, open the app
+  once after a restart (Android 11+). A recording of only silence says so.
+- With `level = true`, the app listens for 0.1 s per sample (`sound.level`, `sound.peak` in dBFS,
+  `sound.freq` in Hz); without it, the microphone is used only for `record_audio`.
+
 ## Install and configure
 
 **On a phone** no PC is needed: download `benchlink-agent.apk` from the

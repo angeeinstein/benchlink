@@ -4,6 +4,7 @@ import {
   ProtocolError,
   bytesToB64,
   isQuery,
+  normalizeContent,
   parseFrame,
   splitScpi,
   toMcpContent,
@@ -131,6 +132,15 @@ describe("chunk reassembly", () => {
     const t = new ChunkAssembler({ chunks: 1, content: [{ type: "text", chunked: true }] });
     t.add({ seq: 0, data_b64: b64("hello") });
     expect(t.content()).toEqual([{ type: "text", text: "hello" }]);
+  });
+  it("reassembles audio and passes it to MCP clients as audio content (known types only)", () => {
+    const a = new ChunkAssembler({ chunks: 1, content: [{ type: "audio", mime_type: "audio/wav", chunked: true }] });
+    a.add({ seq: 0, data_b64: b64("RIFF") });
+    const items = a.content();
+    expect(items).toEqual([{ type: "audio", mime_type: "audio/wav", data: btoa("RIFF") }]);
+    expect(toMcpContent(items)).toEqual([{ type: "audio", data: btoa("RIFF"), mimeType: "audio/wav" }]);
+    expect(normalizeContent([{ type: "audio", data: "AAAA" }])).toEqual([{ type: "audio", mime_type: "audio/wav", data: "AAAA" }]);
+    expect(normalizeContent([{ type: "audio", mime_type: "application/x-sh", data: "AAAA" }])).toEqual([]);
   });
   it("requires exactly one chunked item", () => {
     expect(() => new ChunkAssembler({ chunks: 1, content: [{ type: "text", text: "x" }] })).toThrow(ProtocolError);

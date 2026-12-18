@@ -82,6 +82,11 @@ object Protocol {
         put("type", "image"); put("mime_type", mimeType); put("data", b64encode(data))
     }
 
+    /** A recording, e.g. a WAV from a phone's microphone (PROTOCOL.md section 3.5). */
+    fun audio(data: ByteArray, mimeType: String = "audio/wav") = buildJsonObject {
+        put("type", "audio"); put("mime_type", mimeType); put("data", b64encode(data))
+    }
+
     fun sniffImageMime(data: ByteArray): String? = when {
         data.startsWith(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10)) -> "image/png"
         data.startsWith(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())) -> "image/jpeg"
@@ -122,7 +127,7 @@ object Protocol {
     private fun utf8Len(s: String) = s.toByteArray(Charsets.UTF_8).size
 
     private fun itemPayload(item: JsonObject): ByteArray = when (item.str("type")) {
-        "image" -> b64decode(item.str("data"))
+        "image", "audio" -> b64decode(item.str("data"))
         "text" -> item.str("text").toByteArray(Charsets.UTF_8)
         "json" -> dumps(item["data"] ?: JsonNull).toByteArray(Charsets.UTF_8)
         else -> throw IllegalArgumentException("cannot chunk content type '${item.str("type")}'")

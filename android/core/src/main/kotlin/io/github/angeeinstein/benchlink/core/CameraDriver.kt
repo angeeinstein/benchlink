@@ -15,14 +15,10 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import java.util.zip.CRC32
-import java.util.zip.Deflater
 
 /** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it. */
 data class CameraInfo(val id: String, val name: String, val details: JsonObject = JsonObject(emptyMap()))
@@ -352,37 +348,19 @@ class SimCameraSource : CameraSource {
             val h = maxOf(16, height)
             val t = n * 0.6
             val bar = (n * 37) % w
-            val raw = ByteArrayOutputStream(h * (w * 3 + 1))
+            val px = ByteArray(w * h * 3)
+            var k = 0
             for (y in 0 until h) {
-                raw.write(0) // filter: none
                 val by = y / 8 * 8
                 for (x in 0 until w) {
-                    if (kotlin.math.abs(x - bar) < maxOf(2, w / 40)) { raw.write(255); raw.write(255); raw.write(255); continue }
+                    if (kotlin.math.abs(x - bar) < maxOf(2, w / 40)) { px[k++] = -1; px[k++] = -1; px[k++] = -1; continue }
                     val bx = x / 8 * 8
-                    raw.write((127 + 127 * kotlin.math.sin(bx.toDouble() / w * 6.28 + t)).toInt())
-                    raw.write((127 + 127 * kotlin.math.sin(by.toDouble() / h * 6.28 + t * 0.7)).toInt())
-                    raw.write(((bx + by) * 255 / (w + h)) and 0xff)
+                    px[k++] = (127 + 127 * kotlin.math.sin(bx.toDouble() / w * 6.28 + t)).toInt().toByte()
+                    px[k++] = (127 + 127 * kotlin.math.sin(by.toDouble() / h * 6.28 + t * 0.7)).toInt().toByte()
+                    px[k++] = (((bx + by) * 255 / (w + h)) and 0xff).toByte()
                 }
             }
-            val out = ByteArrayOutputStream()
-            out.write(byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10))
-            fun chunk(type: String, body: ByteArray) {
-                val d = DataOutputStream(out)
-                d.writeInt(body.size)
-                val tb = type.toByteArray(Charsets.US_ASCII)
-                d.write(tb); d.write(body)
-                d.writeInt(CRC32().apply { update(tb); update(body) }.value.toInt())
-            }
-            chunk("IHDR", ByteArrayOutputStream().also { b -> DataOutputStream(b).apply { writeInt(w); writeInt(h); write(byteArrayOf(8, 2, 0, 0, 0)) } }.toByteArray())
-            val deflater = Deflater(6)
-            deflater.setInput(raw.toByteArray()); deflater.finish()
-            val z = ByteArrayOutputStream()
-            val buf = ByteArray(64 * 1024)
-            while (!deflater.finished()) z.write(buf, 0, deflater.deflate(buf))
-            deflater.end()
-            chunk("IDAT", z.toByteArray())
-            chunk("IEND", ByteArray(0))
-            return out.toByteArray()
+            return Png.rgb(w, h, px)
         }
     }
 }

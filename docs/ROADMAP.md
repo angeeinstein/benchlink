@@ -255,7 +255,7 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
 - Maybe: a light (phone flash, LED), zoom and focus where a camera has them (`set_light` is in
   the convention already).
 
-## 7b. A phone's light and sensors
+## 7b. A phone's light, sensors and microphone
 
 - Done: the camera's light where a phone has a flash LED (`set_light`, `capture(light)`; camera/1).
 - Done: the `sensors` driver in the Android app: tilt (with a zero you set), compass heading,
@@ -266,12 +266,14 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
 - Done: live values in the dashboard. While a device page or a bench panel shows a device's values,
   the hub asks the device for 4 samples a second and pushes each one to the page (PROTOCOL.md
   section 3.12; the PC agent and the Android app; the ESP32 library keeps its rate for now).
+- Done: the microphone (`microphone` driver in the app, trait `audio/1`): recordings as WAV audio
+  content for Claude with a summary (tones, levels, the loudest frequency over time) and a
+  spectrogram, with the same access levels as a camera picture; the sound level as optional
+  telemetry. A simulated one (`sim_microphone`) runs in the PC agent.
 - Next, in this order (owner's list, December 2026):
-  1. the microphone: sound level as telemetry and audio recordings Claude can fetch, with the same
-     access levels as a camera picture;
-  2. notifications for alarms (a phone push), a tablet mode for benches, CSV export of telemetry
+  1. notifications for alarms (a phone push), a tablet mode for benches, CSV export of telemetry
      and recordings;
-  3. USB serial over OTG: a phone with an adapter cable as the agent for serial instruments.
+  2. USB serial over OTG: a phone with an adapter cable as the agent for serial instruments.
 
 ## 8. Dashboard
 

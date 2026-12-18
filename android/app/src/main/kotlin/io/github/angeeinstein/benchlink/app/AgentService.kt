@@ -66,6 +66,7 @@ class AgentService : Service() {
                 val paused = listOfNotNull(
                     "Camera".takeIf { missing and TYPE_CAMERA != 0 },
                     "Position".takeIf { missing and TYPE_LOCATION != 0 },
+                    "Microphone".takeIf { missing and TYPE_MICROPHONE != 0 },
                 ).joinToString(" and ")
                 val text = AgentState.summary() + if (paused.isNotEmpty()) "\n$paused paused after the restart: tap to open benchlink once" else ""
                 if (text != lastText) {
@@ -185,7 +186,7 @@ class AgentService : Service() {
             startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or types)
             AgentState.activeTypes = types
         } catch (e: SecurityException) {
-            Log.w("benchlink", "Android refused the camera/location service type (${e.message}): pictures and the position only after the app is opened")
+            Log.w("benchlink", "Android refused the camera/location/microphone service type (${e.message}): pictures, the position and sound only after the app is opened")
             startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             AgentState.activeTypes = 0
         }
@@ -208,15 +209,18 @@ class AgentService : Service() {
         // ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA / _LOCATION (Android 11 / 10), only used from Android 14 on
         const val TYPE_CAMERA = 0x40
         const val TYPE_LOCATION = 0x08
+        const val TYPE_MICROPHONE = 0x80
 
         /**
          * The while-in-use access the devices need now (Android 14+ foreground service types): the camera for
-         * camera devices, the position for sensors devices with location = true, each only with its permission.
+         * camera devices, the position for sensors devices with location = true, the microphone for microphone
+         * devices, each only with its permission.
          */
         fun neededTypes(ctx: Context): Int {
             var t = 0
             if (Settings.cameraDevices(ctx).isNotEmpty() && ctx.hasPermission(Manifest.permission.CAMERA)) t = t or TYPE_CAMERA
             if (Settings.locationDevices(ctx).isNotEmpty() && PhoneSensors.hasLocationPermission(ctx)) t = t or TYPE_LOCATION
+            if (Settings.microphoneDevices(ctx).isNotEmpty() && PhoneMicrophone.hasPermission(ctx)) t = t or TYPE_MICROPHONE
             return t
         }
         const val ACTION_STOP = "io.github.angeeinstein.benchlink.STOP"
