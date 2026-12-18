@@ -76,6 +76,14 @@ def main(argv: list[str] | None = None) -> int:
                 except subprocess.CalledProcessError:
                     return ""
             before = versions(at_base)["idf_component.yml"]
+            def key(v: str | None) -> tuple[int, ...]:
+                return tuple(int(x) for x in v.split(".")) if v and SEMVER.match(v) else (-1,)
+            released = git("tag", "-l", f"firmware-v{version}").strip()
+            if released or (before and key(version) < key(before)):
+                why = f"firmware-v{version} is released already" if released else f"it is lower than {before}"
+                print(f"The library changed but its version {version} cannot be used: {why}. Choose a higher version.",
+                      file=sys.stderr)
+                return 1
             if before == version:
                 print(f"The library changed ({', '.join(changed[:5])}{' ...' if len(changed) > 5 else ''}) "
                       f"but its version is still {version}.", file=sys.stderr)
