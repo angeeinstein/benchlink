@@ -388,7 +388,9 @@ try:
         check("after Install the app restarts by itself with the new version (MY_PACKAGE_REPLACED, not the 15-min watchdog)",
               back, f"{time.time() - t0:.0f} s; last screen: {screen or last_ui[0][:300]}")
         jobs = adb("shell", "dumpsys", "jobscheduler")
-        check("the watchdog job survives the update", "io.github.angeeinstein.benchlink/.app.WatchdogJob" in jobs, jobs[-600:])
+        # the component is written short or in full depending on the Android version
+        ours = [ln.strip() for ln in jobs.splitlines() if "WatchdogJob" in ln and "io.github.angeeinstein.benchlink" in ln]
+        check("the watchdog job survives the update", bool(ours), " | ".join(ours)[:400] or " | ".join(ln.strip() for ln in jobs.splitlines() if "benchlink" in ln)[:600] or jobs[:600])
         res = call("app_update_check")
         v = data(res)
         check("app_update afterwards: up to date", res.get("ok") is True and v.get("newer") is False
