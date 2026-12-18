@@ -52,9 +52,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the version check compares with the target branch
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      # the same version in all its files, and a new one (with a CHANGELOG entry) for every change of
+      # the library in a pull request: other projects pin firmware-v<version> (firmware/README.md)
+      - name: Library version
+        run: python firmware/tools/version_check.py ${{ github.event_name == 'pull_request' && format('--base origin/{0}', github.base_ref) || '' }}
       - run: pip install -r agent/requirements.txt
       - run: cmake -S firmware/host -B build/firmware && cmake --build build/firmware -j
       - run: build/firmware/core_tests
@@ -444,6 +450,40 @@ jobs:
           notes="The newest benchlink app for Android instruments: version $v ($newest, with its changes), built from $(git rev-parse --short "$newest^{commit}").
           Install and configure it over ADB with the setup script for your computer (Linux/macOS: .sh, Windows: .cmd, which runs the .ps1). See android/README.md. Every version: the android-v* releases."
           .github/scripts/sync-latest-release.sh android-latest "$newest" "benchlink Android app (latest)" "$notes" benchlink-agent.json
+
+  publish-firmware:
+    # firmware-v<version> for every new version of the device library (the version in its
+    # idf_component.yml): the tag other projects pin with ESP-IDF's component manager. Nothing is
+    # built; the release only carries the CHANGELOG section as notes.
+    name: Tag the device library (release firmware-v<version>)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [firmware, firmware-espidf, firmware-platformio]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-firmware
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Release firmware-v<version> if it is new
+        run: |
+          v=$(python3 firmware/tools/version_check.py --print)
+          tag="firmware-v$v"
+          if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+            echo "::notice::$tag exists already: nothing to do."
+            exit 0
+          fi
+          notes=$(awk -v h="## $v" '$0==h{f=1;next} /^## /{f=0} f' firmware/benchlink/CHANGELOG.md)
+          notes="benchlink device library $v (ESP-IDF component and Arduino library in firmware/benchlink).
+          Use it with ESP-IDF's component manager: firmware/README.md, \"Use it from another repository\".
+
+          $notes"
+          gh release create "$tag" --title "benchlink device library $v" --notes "$notes" --target "$GITHUB_SHA" --latest=false
 
   publish-agent:
     # Like the app: agent-v0.1.<run number> for every version that changed something under agent/
