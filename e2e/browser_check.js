@@ -10,6 +10,8 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
+  // a content security policy that blocks something the page uses is an error too (a console message, no pageerror)
+  page.on("console", (m) => { if (m.type() === "error" && /Content Security Policy/i.test(m.text())) errors.push("CSP: " + m.text()); });
   const results = [];
   const check = (name, ok, detail = "") => {
     results.push(ok);
@@ -664,6 +666,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const msg = (await card.locator(".pmsg").textContent().catch(() => "")) || "";
     check("browser: the microphone card records after asking (explicit) and plays the recording back",
       asked.includes("record_audio") && (await player.count()) === 1 && /^data:audio\/wav;base64,/.test((await player.getAttribute("src")) || ""), asked);
+    // the player can load the recording (the page's content security policy allows data: audio)
+    const duration = await player.evaluate((a) => new Promise((res) => {
+      if (a.readyState >= 1) return res(a.duration);
+      a.addEventListener("loadedmetadata", () => res(a.duration), { once: true });
+      a.addEventListener("error", () => res(-1), { once: true });
+      a.load();
+      setTimeout(() => res(-2), 5000);
+    })).catch(() => -3);
+    check("browser: ...and the player can load it (2 s of sound)", Math.abs(duration - 2) < 0.1, String(duration));
     check("browser: ...and says what it heard (level, loudest frequency, the beeps)", /dBFS/.test(msg) && /1000 Hz/.test(msg) && /4 tones/.test(msg), msg);
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));

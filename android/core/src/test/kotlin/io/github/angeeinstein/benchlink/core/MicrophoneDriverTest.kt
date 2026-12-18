@@ -135,6 +135,32 @@ class MicrophoneDriverTest {
         assertEquals("true", s["stopped"]!!.jsonPrimitive.content)
     }
 
+    @Test fun emergencyStopAlsoEndsARecordingWaitingForTheMicrophone() = runBlocking<Unit> {
+        // level telemetry holds the microphone for a moment; a recording waits for it meanwhile
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val src = object : AudioSource {
+            override val backend = "android"
+            var recorded = 0
+            override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray {
+                if (seconds == MicrophoneDriver.LEVEL_WINDOW_S) { gate.await(); return ShortArray(1600) }
+                recorded++
+                return ShortArray((seconds * rate).toInt())
+            }
+        }
+        val drv = MicrophoneDriver("mic", cfg("level" to true), src)
+        val level = async { drv.readTelemetry() }
+        delay(50)
+        val rec = async { runCatching { drv.handle("record_audio", args("""{"seconds": 1, "audio": false, "spectrogram": false}""")) } }
+        delay(50)
+        assertEquals("recording stopped", drv.handle("emergency_stop", null)[0]["text"]!!.jsonPrimitive.content)
+        gate.complete(Unit)
+        level.await()
+        val e = rec.await().exceptionOrNull()
+        assertTrue(e is ActionException && "emergency stop" in e.message!!, e.toString())
+        assertEquals(0, src.recorded)
+        assertTrue(drv.handle("emergency_stop", null)[0]["text"]!!.jsonPrimitive.content.startsWith("nothing to stop"))
+    }
+
     @Test fun theAppFactoryKnowsTheMicrophone() {
         val d = Drivers.create(DeviceConfig("mic", "k", "microphone", buildJsonObject { put("options", buildJsonObject { put("backend", "sim") }) }))
         assertEquals("microphone", d.kind)

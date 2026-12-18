@@ -105,8 +105,8 @@ Optionally `[device.options] location = true` for the position (GPS).
   frequency) and a spectrogram picture (docs/traits/README.md, `audio/1`). In the dashboard: the
   *Microphone* card records and plays it back.
 - Like a camera picture, Claude records only when you asked for it (access `explicit`; free mode or
-  off in the dashboard). Every recording is in the history and the audit log, and Android shows its
-  microphone indicator while the app listens.
+  off in the dashboard). Every recording is in the audit log (and in the history up to 2 MiB), and
+  Android shows its microphone indicator while the app listens.
 - The app asks for the permission (*Allow microphone*). Android 9 and later give a background app
   no sound (only silence) unless its service may use the microphone: as for the camera, open the app
   once after a restart (Android 11+). A recording of only silence says so.

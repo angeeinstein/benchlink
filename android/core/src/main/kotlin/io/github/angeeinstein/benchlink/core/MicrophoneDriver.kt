@@ -63,7 +63,10 @@ class MicrophoneDriver(deviceId: String, config: DeviceConfig, private val sourc
 
     val sampleRate: Int = options.num("sample_rate")?.toInt() ?: 16000
     private val lock = Mutex()
-    @Volatile private var stopRequested = false
+    // emergency_stop counts up; a recording (also one still waiting for the microphone) stops when the
+    // count is not the one it started with
+    private val stops = java.util.concurrent.atomic.AtomicInteger()
+    private val active = java.util.concurrent.atomic.AtomicInteger() // recordings waiting or running
     @Volatile private var recording = false
 
     override val telemetryChannels: List<JsonObject> = if (!level) emptyList() else listOf(
@@ -79,7 +82,8 @@ class MicrophoneDriver(deviceId: String, config: DeviceConfig, private val sourc
             "Record sound with the microphone. Returns the recording as a WAV file (if audio is true), a summary " +
                 "(loudness, the loudest frequencies, and per time step the level in dBFS and the loudest frequency: " +
                 "enough to read beeps, tones or a motor's hum) and a spectrogram picture (time left to right, " +
-                "frequency bottom to top).",
+                "frequency bottom to top). For recordings longer than about 10 s, pass timeout_ms of at least " +
+                "seconds × 1000 + 20000 in the call.",
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
@@ -108,8 +112,8 @@ class MicrophoneDriver(deviceId: String, config: DeviceConfig, private val sourc
             }
         }
         action(ActionSpec("emergency_stop", "Stops a recording that is running (nothing else to switch off).", mutating = true)) {
-            if (!recording) return@action "nothing to stop: no recording is running"
-            stopRequested = true
+            if (active.get() == 0) return@action "nothing to stop: no recording is running"
+            stops.incrementAndGet()
             "recording stopped"
         }
     }
@@ -132,20 +136,26 @@ class MicrophoneDriver(deviceId: String, config: DeviceConfig, private val sourc
         if (rate !in RATES) throw ActionException("sample_rate must be one of ${RATES.joinToString(", ")}")
         val withAudio = (a["audio"] as? JsonPrimitive)?.booleanOrNull != false
         val withPicture = (a["spectrogram"] as? JsonPrimitive)?.booleanOrNull != false
-        val samples = lock.withLock {
-            stopRequested = false
-            recording = true
-            try {
-                source.record(seconds, rate) { stopRequested }
-            } catch (e: ActionException) {
-                throw e
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) { // SecurityException, IllegalStateException, the audio API's errors
-                throw ActionException("microphone: ${e.message ?: e.javaClass.simpleName}")
-            } finally {
-                recording = false
+        val stop = stops.get()
+        active.incrementAndGet()
+        val samples = try {
+            lock.withLock {
+                if (stops.get() != stop) throw ActionException("the recording was stopped by an emergency stop before it began")
+                recording = true
+                try {
+                    source.record(seconds, rate) { stops.get() != stop }
+                } catch (e: ActionException) {
+                    throw e
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) { // SecurityException, IllegalStateException, the audio API's errors
+                    throw ActionException("microphone: ${e.message ?: e.javaClass.simpleName}")
+                } finally {
+                    recording = false
+                }
             }
+        } finally {
+            active.decrementAndGet()
         }
         if (samples.isEmpty()) throw ActionException("the microphone gave no sound")
         val summary = analyze(samples, rate, stopped = samples.size < (seconds * rate).toInt() - rate / 10)

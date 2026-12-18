@@ -148,7 +148,7 @@ const BLP = (() => {
       resp = await fetch("/dashboard/api/call", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": dev.csrf },
-        body: JSON.stringify({ device_id: dev.id, action, args: args || {}, history: opts.history !== false, confirmed: opts.confirmed === true }),
+        body: JSON.stringify({ device_id: dev.id, action, args: args || {}, history: opts.history !== false, confirmed: opts.confirmed === true, ...(opts.timeout_ms ? { timeout_ms: opts.timeout_ms } : {}) }),
       });
     } catch (err) { return { ok: false, error: "network error: " + err, content: [], duration_ms: 0 }; }
     if (resp.status === 401 || resp.status === 403) return { ok: false, auth: true, error: "not logged in or session expired: reload the page", content: [], duration_ms: 0 };
@@ -165,7 +165,7 @@ const BLP = (() => {
       const what = (opts.what || action) + (args && Object.keys(args).length ? " " + JSON.stringify(args) : "");
       if (!confirm((access === "explicit" ? "'" + action + "' is protected (explicit confirmation).\n\n" : "") + "Run " + what + "?")) return { ok: false, cancelled: true, error: "cancelled", content: [], duration_ms: 0 };
     }
-    return call(dev, action, args, { history: opts.history, confirmed: access === "explicit" });
+    return call(dev, action, args, { history: opts.history, confirmed: access === "explicit", timeout_ms: opts.timeout_ms });
   }
 
   // -- live state: one poll for all devices with panels on the page, only while the tab is visible
@@ -899,7 +899,8 @@ const BLP = (() => {
         const n = Number(secs.value);
         btn.disabled = true; msg.classList.remove("bad"); msg.textContent = "Recording " + n + " s…";
         // explicit by default, like a camera picture: run() asks first
-        const r = await run(dev, "record_audio", { seconds: n }, { what: "a " + n + " s recording" });
+        // the recording itself takes n seconds: the request waits that long plus time for the upload
+        const r = await run(dev, "record_audio", { seconds: n }, { what: "a " + n + " s recording", timeout_ms: n * 1000 + 30000 });
         btn.disabled = false;
         if (r.cancelled) { msg.textContent = ""; return; }
         if (ctx.log) ctx.log("record_audio", { seconds: n }, r);
