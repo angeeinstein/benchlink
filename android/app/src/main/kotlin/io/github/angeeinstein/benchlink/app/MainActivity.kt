@@ -3,6 +3,7 @@ package io.github.angeeinstein.benchlink.app
 import io.github.angeeinstein.benchlink.R
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -49,6 +50,7 @@ class MainActivity : Activity() {
     private lateinit var log: TextView
     private lateinit var logScroll: ScrollView
     private val ui = Handler(Looper.getMainLooper())
+
     private lateinit var cameraBox: LinearLayout
     private var cameraFor: List<String>? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -80,7 +82,10 @@ class MainActivity : Activity() {
             })
             addView(Button(this@MainActivity).apply {
                 text = getString(R.string.stop)
-                setOnClickListener { Settings.setEnabled(this@MainActivity, false); AgentService.send(this@MainActivity, AgentService.ACTION_STOP) }
+                setOnClickListener {
+                    Settings.setEnabled(this@MainActivity, false)
+                    AgentService.send(this@MainActivity, AgentService.ACTION_STOP)
+                }
             })
         }
         setContentView(LinearLayout(this).apply {
@@ -116,8 +121,10 @@ class MainActivity : Activity() {
             return
         }
         Log.i("benchlink", "starting the service again from the app, so it may use the camera in the background")
-        AgentService.send(this, AgentService.ACTION_STOP)
-        ui.postDelayed({ if (AgentState.screenVisible) AgentService.send(this, AgentService.ACTION_SCREEN) }, 1500)
+        // stopService finishes the old service before the new start is handled: a fresh service, started
+        // now while the app is visible, at once (no gap in which leaving the app or Stop could interfere)
+        stopService(Intent(this, AgentService::class.java))
+        AgentService.send(this, AgentService.ACTION_SCREEN)
     }
 
     override fun onDestroy() {
