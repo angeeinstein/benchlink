@@ -129,8 +129,18 @@ object Settings {
     fun setRotation(ctx: Context, deviceId: String, deg: Int) = prefs(ctx).edit().putInt("rotation.$deviceId", deg).apply()
 
     /** The configuration's camera devices (empty on an instrument such as the scope). */
-    fun cameraDevices(ctx: Context): List<String> = try {
-        if (hasConfig(ctx)) load(ctx).devices.filter { it.driver == "camera" }.map { it.id } else emptyList()
+    fun cameraDevices(ctx: Context): List<String> = devicesWith(ctx) { it.driver == "camera" }
+
+    /** Sensors devices whose configuration allows the position (`location = true`). */
+    fun locationDevices(ctx: Context): List<String> = devicesWith(ctx) { d ->
+        d.driver == "sensors" && ((d.raw["options"] as? kotlinx.serialization.json.JsonObject)?.get("location") as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+    }
+
+    /** Devices that make this a phone (a camera or sensors): the app shows phone settings for them. */
+    fun phoneDevices(ctx: Context): List<String> = devicesWith(ctx) { it.driver == "camera" || it.driver == "sensors" }
+
+    private fun devicesWith(ctx: Context, f: (io.github.angeeinstein.benchlink.core.DeviceConfig) -> Boolean): List<String> = try {
+        if (hasConfig(ctx)) load(ctx).devices.filter(f).map { it.id } else emptyList()
     } catch (e: ConfigException) {
         emptyList()
     }
@@ -206,6 +216,8 @@ class BenchlinkApp : Application() {
         RigolDriver.fileMode = { f -> android.system.Os.stat(f.path).st_mode and 0b111_111_111 }
         // camera devices use the phone's cameras
         Drivers.cameraSource = { dev -> PhoneCamera(this, dev.id) }
+        // sensors devices use the phone's sensors
+        Drivers.sensorSource = { dev -> PhoneSensors(this, dev) }
         val previous = Log.sink
         Log.sink = { level, tag, msg ->
             val prio = when (level) {

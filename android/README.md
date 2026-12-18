@@ -70,6 +70,31 @@ Files written by app versions up to 0.1.154 (`benchlink_<name>.txt`, mode 0600, 
 cannot be loaded, and `adb shell` cannot remove them; remove them as root:
 `adb root`, then `adb shell rm /data/UserData/benchlink_<name>.txt`.
 
+**Sensors** (a phone as a spirit level, motion recorder and light/pressure meter, Android 5 or later):
+a device with `driver = "sensors"` (dashboard: *Sensors: Android phone with the benchlink app*).
+Optionally `[device.options] location = true` for the position (GPS).
+
+- **Telemetry** (once a second): `tilt.pitch`, `tilt.roll`, `tilt.angle` (degrees, relative to the
+  zero), `heading` (compass, 0 = north), `vibration` (RMS of the acceleration without gravity over the
+  last second, m/s²), `rotation` (°/s), `light` (lx), `pressure` (hPa), `battery.level`,
+  `battery.temp`, each where the phone has the sensor.
+- **Level:** `zero` takes the current position as 0°, e.g. to align something parallel to a reference
+  surface; `clear_zero` goes back to true level (the zero lasts until the app restarts). The
+  dashboard shows a spirit level for it (device page, and benches: e.g. the phone on the part, the
+  bench open on a tablet).
+- **Recording a movement:** `record` (up to 20 s, returns when done) or `record_start` / `record_stop`
+  (up to 120 s): pitch, roll, tilt, acceleration without gravity and rotation rate at up to 200
+  samples per second, averaged down to at most 2000 points by default, with min/max/mean. For
+  example, Claude starts a recording, moves a motor through another device, and stops it.
+- **Watches:** `set_watch` with a channel and a range (e.g. `tilt.angle` max 2) reports a warning event
+  when the value leaves it (the dashboard's banner, `get_events` for Claude) and an event when it is
+  back.
+- **Position:** with `location = true`, `get_location` (latitude, longitude, accuracy). Like a camera
+  picture, Claude may ask for it only when you asked for it (access `explicit`; you can loosen it in
+  the dashboard). The app asks for the permission (*Allow location*); on Android 11 and later, as for
+  the camera, open the app once after a restart.
+- Nothing is recorded or sent beyond these values; sensors are read only while the agent runs.
+
 ## Install and configure
 
 **On a phone** no PC is needed: download `benchlink-agent.apk` from the

@@ -1,0 +1,140 @@
+package io.github.angeeinstein.benchlink.core
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** The sensors driver with readings fed by hand (the math, zero, recordings, watches) and the simulated source. */
+class SensorsDriverTest {
+    /** A source whose readings the test sends itself. */
+    private class Manual(val kinds: Set<SensorKind> = SensorKind.entries.toSet()) : SensorSource {
+        override val backend = "android"
+        var rate = 0.0
+        override fun available() = kinds
+        override fun start(rateHz: Double, sink: (SensorKind, Long, FloatArray) -> Unit) { rate = rateHz }
+        override fun stop() { rate = 0.0 }
+        override fun battery() = 80.0 to 30.0
+    }
+
+    private fun cfg() = DeviceConfig("level", "k", "sensors", buildJsonObject { put("options", buildJsonObject {}) })
+    private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
+    private fun data(out: List<JsonObject>) = out[0]["data"]!!.jsonObject
+    private fun d(o: JsonObject, k: String) = o[k]!!.jsonPrimitive.double
+
+    /** Gravity as the accelerometer reads it (upwards) for a phone with its top edge raised [pitch]° and its right edge lowered [roll]°. */
+    private fun g(pitch: Double, roll: Double): FloatArray {
+        val p = Math.toRadians(pitch); val r = Math.toRadians(roll)
+        return floatArrayOf((-9.81 * sin(r)).toFloat(), (9.81 * sin(p) * cos(r)).toFloat(), (9.81 * cos(p) * cos(r)).toFloat())
+    }
+
+    @Test fun tiltAndHeadingMath() {
+        val t = SensorsDriver.tilt(g(10.0, 0.0), null)
+        assertEquals(10.0, t[0], 0.01); assertEquals(0.0, t[1], 0.01); assertEquals(10.0, t[2], 0.01)
+        val r = SensorsDriver.tilt(g(0.0, -5.0), null)
+        assertEquals(-5.0, r[1], 0.01); assertEquals(5.0, r[2], 0.01)
+        // flat, the top edge north (field pointing north and down) or east (north to the phone's left)
+        assertEquals(0.0, SensorsDriver.heading(floatArrayOf(0f, 0f, 9.81f), floatArrayOf(0f, 22f, -40f)), 0.5)
+        assertEquals(90.0, SensorsDriver.heading(floatArrayOf(0f, 0f, 9.81f), floatArrayOf(-22f, 0f, -40f)), 0.5)
+    }
+
+    @Test fun orientationIsRelativeToTheZero() = runBlocking<Unit> {
+        val drv = SensorsDriver("level", cfg(), Manual())
+        assertFailsWith<ActionException> { drv.handle("get_orientation", args("{}")) }
+        drv.onReading(SensorKind.ACCEL, 1, g(3.0, 1.0))
+        drv.onReading(SensorKind.MAGNETIC, 1, floatArrayOf(0f, 22f, -40f))
+        var o = data(drv.handle("get_orientation", args("{}")))
+        assertEquals(3.0, d(o, "tilt.pitch"), 0.05); assertEquals(1.0, d(o, "tilt.roll"), 0.05)
+        assertEquals("false", o["zero_set"]!!.jsonPrimitive.content)
+        drv.handle("zero", args("{}"))
+        o = data(drv.handle("get_orientation", args("{}")))
+        assertEquals(0.0, d(o, "tilt.pitch"), 0.01); assertEquals(0.0, d(o, "tilt.angle"), 0.01)
+        // the same phone, its top edge 2° further up: 2° from the zero
+        for (i in 1..200) drv.onReading(SensorKind.ACCEL, 1_000_000L * 20 * i, g(5.0, 1.0))
+        o = data(drv.handle("get_orientation", args("{}")))
+        assertEquals(2.0, d(o, "tilt.pitch"), 0.05); assertEquals(2.0, d(o, "tilt.angle"), 0.1)
+        drv.handle("clear_zero", args("{}"))
+        assertEquals(5.0, d(data(drv.handle("get_orientation", args("{}"))), "tilt.pitch"), 0.05)
+        val tele = drv.readTelemetry()!!
+        assertEquals(80.0, tele["battery.level"]!!.jsonPrimitive.double)
+        assertTrue("heading" in tele && "light" in tele)
+    }
+
+    @Test fun recordingAMovement() = runBlocking<Unit> {
+        val src = Manual()
+        val drv = SensorsDriver("level", cfg(), src)
+        drv.handle("record_start", args("""{"rate_hz": 50}"""))
+        assertEquals(50.0, src.rate)
+        assertFailsWith<ActionException> { drv.handle("record_start", args("{}")) }
+        // a 2 s swing from 0 to 20° pitch, read at 100 Hz: the recording keeps 50 per second
+        val t0 = System.nanoTime()
+        for (i in 0..200) drv.onReading(SensorKind.ACCEL, t0 + i * 10_000_000L, g(i / 10.0, 0.0))
+        val rec = data(drv.handle("record_stop", args("""{"max_points": 20}""")))
+        assertEquals(SensorsDriver.IDLE_RATE_HZ, src.rate)
+        val samples = rec["samples"]!!.jsonPrimitive.int
+        assertTrue(samples in 95..105, "samples $samples")
+        assertEquals(rec["t_s"]!!.jsonArray.size, rec["channels"]!!.jsonObject["pitch"]!!.jsonArray.size)
+        assertTrue(rec["t_s"]!!.jsonArray.size <= 20)
+        val pitch = rec["summary"]!!.jsonObject["pitch"]!!.jsonObject
+        assertTrue(d(pitch, "max") > 15 && d(pitch, "min") < 1, pitch.toString())
+        assertFailsWith<ActionException> { drv.handle("record_stop", args("{}")) }
+    }
+
+    @Test fun aWatchReportsLeavingAndReturning() = runBlocking<Unit> {
+        val drv = SensorsDriver("level", cfg(), Manual())
+        drv.handle("set_watch", args("""{"channel": "tilt.angle", "max": 2}"""))
+        assertFailsWith<ActionException> { drv.handle("set_watch", args("""{"channel": "nope", "max": 2}""")) }
+        var t = 0L
+        fun feed(p: Double, n: Int) { repeat(n) { t += 50_000_000L; drv.onReading(SensorKind.ACCEL, t, g(p, 0.0)) } }
+        feed(1.0, 20)
+        assertTrue(drv.takeEvents().isEmpty())
+        feed(4.0, 40)
+        val out = drv.takeEvents()
+        assertEquals(listOf("out_of_range"), out.map { it.str("name") })
+        assertEquals("warning", out[0].str("level"))
+        feed(0.5, 40)
+        val back = drv.takeEvents()
+        assertEquals(listOf("in_range"), back.map { it.str("name") })
+        assertEquals("out_of_range", back[0]["clears"]!!.jsonArray[0].jsonPrimitive.content)
+    }
+
+    @Test fun manifestFollowsWhatThePhoneHas() {
+        val names = { drv: SensorsDriver -> drv.manifest()["actions"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content } }
+        val full = SensorsDriver("level", cfg(), Manual())
+        assertTrue(listOf("get_orientation", "zero", "record", "record_start", "record_stop", "set_watch").all { it in names(full) })
+        assertTrue("get_location" !in names(full))
+        val channels = full.manifest()["telemetry"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertTrue("tilt.pitch" in channels && "heading" in channels && "pressure" in channels)
+        // a device with only a light sensor: no tilt, no recording
+        val dim = SensorsDriver("level", cfg(), Manual(setOf(SensorKind.LIGHT)))
+        assertTrue("record" !in names(dim) && "get_orientation" !in names(dim))
+        assertEquals(listOf("light", "battery.level", "battery.temp"), dim.manifest()["telemetry"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content })
+    }
+
+    @Test fun theSimulatedSensorsRock() = runBlocking<Unit> {
+        val drv = Drivers.create(DeviceConfig("level", "k", "sensors", buildJsonObject { put("options", buildJsonObject { put("backend", "sim") }) }))
+        drv.start()
+        try {
+            var tele: JsonObject? = null
+            for (i in 0..100) { tele = drv.readTelemetry(); if (tele != null) break; kotlinx.coroutines.delay(20) }
+            val pitch = tele!!["tilt.pitch"]!!.jsonPrimitive.double
+            assertTrue(pitch in -2.5..2.5, "pitch $pitch")
+            val rec = data(drv.handle("record", args("""{"seconds": 0.5, "rate_hz": 50}""")))
+            assertTrue(rec["samples"]!!.jsonPrimitive.int >= 10, rec.toString().take(200))
+        } finally {
+            drv.close()
+        }
+    }
+}

@@ -618,6 +618,20 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     }), scr);
     check("browser: the remote screen refuses a connection without the CSRF token", refused);
   }
+  // a spirit level for a device with tilt channels (simulated phone sensors, rocking around 3° / -1.5°)
+  const lvl = process.env.BENCHLINK_LEVEL_DEVICE;
+  if (lvl) {
+    const wait = async (fn, ms = 15000) => { for (let t = 0; t < ms; t += 250) { if (await fn()) return true; await page.waitForTimeout(250); } return false; };
+    await page.goto(`${HUB}/app/devices/${lvl}`);
+    const panel = page.locator('[data-panel="level"]');
+    const pitch = async () => parseFloat(((await panel.locator(".ro b").first().textContent().catch(() => "")) || "").replace(/[^0-9.+-]/g, ""));
+    check("browser: a device with tilt channels shows a spirit level with live angles", await wait(async () => (await panel.count()) === 1 && Number.isFinite(await pitch())), await panel.textContent().catch(() => ""));
+    check("browser: ...whose bubble sits off-centre on a tilted surface", await wait(async () => Math.abs(parseFloat((await panel.locator(".lv-bubble").getAttribute("cy")) || "0")) > 3));
+    await panel.locator("button", { hasText: "Zero here" }).click();
+    check("browser: Zero here takes the current position as 0°", await wait(async () => (await panel.locator(".pmsg").textContent()).includes("now 0°")) && await wait(async () => Math.abs(await pitch()) < 1.5, 20000), String(await pitch()));
+    await panel.locator("button", { hasText: "True level" }).click();
+    check("browser: True level shows the absolute tilt again", await wait(async () => Math.abs(await pitch()) > 0.9, 20000), String(await pitch()));
+  }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 
   await browser.close();
