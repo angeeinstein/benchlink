@@ -102,6 +102,17 @@ def wait_for(cond, seconds: float) -> bool:
     return False
 
 
+def strings(value) -> list[str]:
+    """Every string inside a decoded JSON value (answers compared as text, not as escaped JSON)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return [t for v in value for t in strings(v)]
+    return []
+
+
 def call(action: str, args: dict | None = None) -> dict:
     st, _, body = b.request("POST", e2e.HUB + "/dashboard/api/call", json.dumps({"device_id": DEVICE, "action": action, "args": args or {}}), api_h)
     return json.loads(body) if st == 200 else {"ok": False, "error": f"HTTP {st}: {body[:200]!r}"}
@@ -168,7 +179,7 @@ try:
     load = out.get("load_with", "").replace("<n>", "1")
     res = call("scpi", {"command": load})
     err = call("scpi", {"command": ":SYSTem:ERRor?"})
-    check("the load command from the result is accepted (no instrument error)", res.get("ok") is True and '0,"No error"' in json.dumps(err), f"{load} {json.dumps(err)[:200]}")
+    check("the load command from the result is accepted (no instrument error)", res.get("ok") is True and any('0,"No error"' in t for t in strings(err)), f"{load} {json.dumps(err)[:200]}")
 
     # generator limits from the config: refused before anything is sent
     limited = cfg + ".limits"
