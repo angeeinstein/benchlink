@@ -285,6 +285,11 @@ try:
         v = data(res)
         check("app_update: a newer release is offered", res.get("ok") is True and v.get("newer") is True
               and v.get("latest", {}).get("version_code") == UPDATE_CODE, json.dumps(res)[:300])
+        adb("shell", "settings", "put", "secure", "install_non_market_apps", "0")
+        res = call("app_update", timeout_ms=180_000)
+        check("app_update: with unknown sources blocked it says so (nothing downloaded, nothing on the screen)",
+              res.get("ok") is False and "unknown sources" in json.dumps(res), json.dumps(res)[:300])
+        adb("shell", "settings", "put", "secure", "install_non_market_apps", "1")  # as on the MHO934
         release("0" * 64)
         res = call("app_update", timeout_ms=180_000)
         check("app_update: a damaged download (SHA-256) is refused", res.get("ok") is False and "SHA-256" in json.dumps(res), json.dumps(res)[:300])

@@ -128,6 +128,14 @@ object AppUpdate {
         if (!install) return@withContext Protocol.jsonContent(info)
         // Android refuses a lower version code; the same one is a reinstall: only ever offer newer ones
         if (!newer) throw ActionException("no newer version: installed ${BuildConfig.VERSION_NAME} (${installed}), newest ${rel.name} (${rel.code})")
+        // without it Android only shows "installation blocked" on the screen: say so here, before downloading
+        if (!installsAllowed(ctx)) {
+            throw ActionException(
+                "Android does not allow this app to install updates: allow installs from unknown sources on the instrument " +
+                    "(Android 7: Settings, Security, Unknown sources; or over ADB: adb shell settings put secure install_non_market_apps 1; " +
+                    "Android 8+: allow Install unknown apps for benchlink), or update with the setup script",
+            )
+        }
         // one update at a time for the whole app: its devices share the download and the installer
         if (!busy.tryLock()) throw ActionException("an update of the app is already in progress (from another of its devices or page)")
         val status = try {
@@ -183,6 +191,11 @@ object AppUpdate {
             throw ActionException("download failed: ${e.message ?: e.javaClass.simpleName}")
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun installsAllowed(ctx: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= 26) ctx.packageManager.canRequestPackageInstalls()
+        else android.provider.Settings.Secure.getInt(ctx.contentResolver, android.provider.Settings.Secure.INSTALL_NON_MARKET_APPS, 0) == 1
 
     /** Hands the APK to Android's installer; returns once Android asks for the user's confirmation. */
     private suspend fun installApk(ctx: Context, apk: File): String {
