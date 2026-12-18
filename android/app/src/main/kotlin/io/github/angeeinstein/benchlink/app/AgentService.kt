@@ -54,9 +54,8 @@ class AgentService : Service() {
         super.onCreate()
         // Android 11+: the camera is usable from the background only if the service was started while
         // the app was on the screen; the app restarts the service once when it was not (MainActivity)
-        val camera = cameraAllowedNow()
-        goForeground("starting", camera)
-        AgentState.cameraReady = camera
+        AgentState.cameraReady = false
+        goForeground("starting", camera = cameraAllowedNow()) // sets cameraReady only if Android allowed it
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "benchlink:link")
             .apply { setReferenceCounted(false); acquire() }
