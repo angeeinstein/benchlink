@@ -201,7 +201,9 @@ class MainActivity : Activity() {
         // built again when the devices or a permission changed (also when allowed in Android's settings)
         val battery = Build.VERSION.SDK_INT >= 23 && service<android.os.PowerManager>(POWER_SERVICE)?.isIgnoringBatteryOptimizations(packageName) == false
         val mics = Settings.microphoneDevices(this)
-        val shown: List<Any> = listOf(hasPermission(Manifest.permission.CAMERA), battery, PhoneSensors.hasLocationPermission(this), PhoneMicrophone.hasPermission(this), phone, loc, mics)
+        val serial = Settings.serialDevices(this)
+        val usbAsk = if (serial.isEmpty()) emptyList() else UsbSerialTransport.withoutPermission(this)
+        val shown: List<Any> = listOf(hasPermission(Manifest.permission.CAMERA), battery, PhoneSensors.hasLocationPermission(this), PhoneMicrophone.hasPermission(this), phone, loc, mics, serial, usbAsk.map { it.deviceName })
         if (devices == cameraFor && shown == cameraStateShown) return
         cameraFor = devices
         cameraStateShown = shown
@@ -218,6 +220,13 @@ class MainActivity : Activity() {
             cameraBox.addView(Button(this).apply {
                 text = "Allow location"
                 setOnClickListener { askForLocation() }
+            })
+        }
+        for (d in usbAsk) {
+            cameraBox.addView(text("USB: the adapter ${UsbSerialTransport.hex(d.vendorId)}:${UsbSerialTransport.hex(d.productId)}${d.productName?.let { " ($it)" } ?: ""} is connected, but benchlink may not use it yet.", 14f, bold = true))
+            cameraBox.addView(Button(this).apply {
+                text = "Allow USB device"
+                setOnClickListener { UsbSerialTransport.requestPermission(this@MainActivity, d) }
             })
         }
         if (mics.isNotEmpty() && !PhoneMicrophone.hasPermission(this)) {

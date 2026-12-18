@@ -145,8 +145,13 @@ object Settings {
         d.driver == "microphone" && ((d.raw["options"] as? kotlinx.serialization.json.JsonObject)?.get("backend") as? kotlinx.serialization.json.JsonPrimitive)?.content != "sim"
     }
 
-    /** Devices that make this a phone (a camera, sensors or a microphone): the app shows phone settings for them. */
-    fun phoneDevices(ctx: Context): List<String> = devicesWith(ctx) { it.driver == "camera" || it.driver == "sensors" || it.driver == "microphone" }
+    /** The configuration's serial devices on a USB adapter (not the simulated one). */
+    fun serialDevices(ctx: Context): List<String> = devicesWith(ctx) { d ->
+        d.driver == "serial" && ((d.raw["options"] as? kotlinx.serialization.json.JsonObject)?.get("backend") as? kotlinx.serialization.json.JsonPrimitive)?.content != "sim"
+    }
+
+    /** Devices that make this a phone (a camera, sensors, a microphone or a USB serial adapter): the app shows phone settings for them. */
+    fun phoneDevices(ctx: Context): List<String> = devicesWith(ctx) { it.driver == "camera" || it.driver == "sensors" || it.driver == "microphone" || it.driver == "serial" }
 
     private fun devicesWith(ctx: Context, f: (io.github.angeeinstein.benchlink.core.DeviceConfig) -> Boolean): List<String> = try {
         if (hasConfig(ctx)) load(ctx).devices.filter(f).map { it.id } else emptyList()
@@ -229,6 +234,8 @@ class BenchlinkApp : Application() {
         Drivers.sensorSource = { dev -> PhoneSensors(this, dev) }
         // microphone devices use the phone's microphone
         Drivers.audioSource = { _ -> PhoneMicrophone(this) }
+        // serial devices use a USB serial adapter on the phone's USB port
+        Drivers.serialPort = { _, settings -> UsbSerialTransport(this, settings) }
         val previous = Log.sink
         Log.sink = { level, tag, msg ->
             val prio = when (level) {

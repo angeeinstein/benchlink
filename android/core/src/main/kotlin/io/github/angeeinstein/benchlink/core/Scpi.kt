@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicInteger
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -15,7 +16,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import kotlin.coroutines.coroutineContext
 
-/** SCPI over a raw TCP socket: a port of agent/benchlink_agent/scpi.py. */
+/** SCPI over a raw TCP socket or a serial port: a port of agent/benchlink_agent/scpi.py. */
 open class ScpiException(message: String) : IOException(message)
 
 class ScpiTimeoutException(message: String) : ScpiException(message)
@@ -36,6 +37,8 @@ sealed interface Answer {
 class ResponseParser(
     private val maxBlockBytes: Int = 64 * 1024 * 1024,
     private val maxLineBytes: Int = 16 * 1024 * 1024,
+    /** false: every answer is a text line, also one that starts with '#' (devices that do not speak SCPI). */
+    private val blocks: Boolean = true,
 ) {
     private var buf = ByteArray(4096)
     private var len = 0
@@ -60,7 +63,26 @@ class ResponseParser(
             }
         }
         if (len == 0) return null
-        return if (buf[0] == '#'.code.toByte()) parseBlock() else parseLine()
+        return if (blocks && buf[0] == '#'.code.toByte()) parseBlock() else parseLine()
+    }
+
+    /**
+     * Plain text lines (no blocks), for devices that print by themselves; [emit] gets each complete
+     * line and returns false to stop: the lines after it stay buffered for the next call.
+     */
+    fun feedLines(data: ByteArray, count: Int, emit: (String) -> Boolean) {
+        if (count > 0) append(data, count)
+        while (true) {
+            var nl = -1
+            for (i in 0 until len) if (buf[i] == '\n'.code.toByte()) { nl = i; break }
+            if (nl < 0) {
+                if (len > maxLineBytes) throw ScpiException("line longer than $maxLineBytes bytes")
+                return
+            }
+            val more = emit(String(buf, 0, nl, Charsets.UTF_8).trimEnd('\r'))
+            consume(nl + 1)
+            if (!more) return
+        }
     }
 
     private fun append(data: ByteArray, count: Int) {
@@ -197,119 +219,212 @@ interface ScpiSession {
         }
 }
 
-/** One instrument, one TCP connection, one command at a time. */
-class ScpiClient(
-    val host: String,
-    val port: Int = 5555,
-    val timeoutS: Double = 5.0,
-    val connectTimeoutS: Double = 3.0,
-    maxBlockBytes: Int = 64 * 1024 * 1024,
-    private val log: (String) -> Unit = {},
-) : ScpiSession {
-    private val lock = Mutex()
+/**
+ * How bytes reach an instrument: a TCP socket (the default), or a serial port (a USB adapter on a
+ * phone, see SerialDriver). One at a time; [ScpiClient] holds the lock.
+ */
+interface ByteTransport {
+    /** For messages, e.g. "192.0.2.10:5555" or "USB serial CP2102". */
+    val name: String
+    val isOpen: Boolean
+    /** Opens it; throws [ScpiException] with a message that says what to check. */
+    suspend fun open()
+    /** Bytes read into [buf]: 0 when none came within [timeoutMs], -1 when the other side closed. */
+    suspend fun read(buf: ByteArray, timeoutMs: Int): Int
+    suspend fun write(data: ByteArray)
+    /** Closes it without sending anything. */
+    fun close()
+}
+
+/** A raw TCP socket (SCPI on port 5555, as most LAN instruments offer). */
+class TcpTransport(val host: String, val port: Int, private val connectTimeoutS: Double = 3.0) : ByteTransport {
     private var socket: Socket? = null
     private var input: InputStream? = null
     private var output: OutputStream? = null
-    private val parser = ResponseParser(maxBlockBytes = maxBlockBytes)
-    private val readBuf = ByteArray(262144)
+    override val name get() = "$host:$port"
+    override val isOpen get() = socket?.let { it.isConnected && !it.isClosed } == true
 
-    private inner class Locked : ScpiSession {
-        override suspend fun write(command: String) = writeUnlocked(command)
-        override suspend fun query(command: String, timeoutS: Double?) = queryUnlocked(command, timeoutS)
+    override suspend fun open() = withContext(Dispatchers.IO) {
+        val s = Socket()
+        try {
+            s.tcpNoDelay = true
+            s.connect(InetSocketAddress(host, port), (connectTimeoutS * 1000).toInt())
+        } catch (e: IOException) {
+            try { s.close() } catch (_: IOException) {}
+            throw ScpiException("cannot reach the instrument at $host:$port (${ScpiClient.reason(e)}): is it switched on, on this network, and is the address right?")
+        }
+        socket = s; input = s.getInputStream(); output = s.getOutputStream()
+    }
+
+    override suspend fun read(buf: ByteArray, timeoutMs: Int): Int = withContext(Dispatchers.IO) {
+        val s = socket ?: throw IOException("not connected")
+        s.soTimeout = timeoutMs.coerceAtLeast(1)
+        try { input!!.read(buf) } catch (_: SocketTimeoutException) { 0 }
+    }
+
+    override suspend fun write(data: ByteArray) = withContext(Dispatchers.IO) {
+        val out = output ?: throw IOException("not connected")
+        out.write(data)
+        out.flush()
+    }
+
+    override fun close() {
+        val s = socket
+        socket = null; input = null; output = null
+        try { s?.close() } catch (_: IOException) {}
+    }
+}
+
+/** One instrument, one connection (TCP or serial), one command at a time. */
+class ScpiClient(
+    private val transport: ByteTransport,
+    val timeoutS: Double = 5.0,
+    maxBlockBytes: Int = 64 * 1024 * 1024,
+    private val log: (String) -> Unit = {},
+    /** false: answers are text lines only (a serial device that does not speak SCPI). */
+    blocks: Boolean = true,
+) : ScpiSession {
+    constructor(
+        host: String,
+        port: Int = 5555,
+        timeoutS: Double = 5.0,
+        connectTimeoutS: Double = 3.0,
+        maxBlockBytes: Int = 64 * 1024 * 1024,
+        log: (String) -> Unit = {},
+    ) : this(TcpTransport(host, port, connectTimeoutS), timeoutS, maxBlockBytes, log)
+
+    private val lock = Mutex()
+    private val parser = ResponseParser(maxBlockBytes = maxBlockBytes, blocks = blocks)
+    private val readBuf = ByteArray(262144)
+    /** Counts [interrupting] calls: an operation started before the latest one gives up at its next read. */
+    private val interrupts = AtomicInteger()
+
+    private inner class Locked(val gen: Int) : ScpiSession {
+        override suspend fun write(command: String) = writeUnlocked(command, gen)
+        override suspend fun query(command: String, timeoutS: Double?) = queryUnlocked(command, timeoutS, gen)
+    }
+
+    /** Hold the instrument lock for [block]; [gen] is taken before waiting, so an interrupt also ends a waiting call. */
+    private suspend fun <T> withPort(block: suspend (gen: Int) -> T): T {
+        val gen = interrupts.get()
+        return lock.withLock {
+            checkInterrupt(gen)
+            block(gen)
+        }
     }
 
     /** Run several commands while holding the instrument lock (nothing interleaves). */
-    suspend fun <T> locked(block: suspend ScpiSession.() -> T): T = lock.withLock { Locked().block() }
+    suspend fun <T> locked(block: suspend ScpiSession.() -> T): T = withPort { Locked(it).block() }
 
-    override suspend fun write(command: String) = lock.withLock { writeUnlocked(command) }
+    /**
+     * Like [locked], but first makes whatever holds or waits for the lock give up (within about
+     * 0.2 s, its answer is lost and the connection dropped): for an emergency stop on a shared port.
+     */
+    suspend fun <T> interrupting(block: suspend ScpiSession.() -> T): T {
+        interrupts.incrementAndGet()
+        return withPort { Locked(it).block() }
+    }
 
-    override suspend fun query(command: String, timeoutS: Double?): Answer = lock.withLock { queryUnlocked(command, timeoutS) }
+    override suspend fun write(command: String) = withPort { writeUnlocked(command, it) }
+
+    override suspend fun query(command: String, timeoutS: Double?): Answer = withPort { queryUnlocked(command, timeoutS, it) }
 
     /** Send any command; read an answer only if the command contains a query. */
     suspend fun execute(command: String, timeoutS: Double? = null): Answer? {
         val c = ScpiText.validateCommand(command)
-        return lock.withLock {
-            if (ScpiText.expectsAnswer(c)) queryUnlocked(c, timeoutS) else { writeUnlocked(c); null }
+        return withPort { gen ->
+            if (ScpiText.expectsAnswer(c)) queryUnlocked(c, timeoutS, gen) else { writeUnlocked(c, gen); null }
         }
     }
 
-    /** Close the socket without sending anything to the instrument. */
-    fun close() {
-        val s = socket
-        socket = null; input = null; output = null
-        parser.reset()
-        try { s?.close() } catch (_: IOException) {}
+    /** Lines (or nothing) that arrive within [seconds], without sending anything: for devices that talk by themselves. */
+    suspend fun readLines(seconds: Double, maxLines: Int = 1000): List<String> = withPort { gen ->
+        ensureConnected()
+        val out = mutableListOf<String>()
+        val take: (String) -> Boolean = { out += it; out.size < maxLines }
+        parser.feedLines(readBuf, 0, take) // lines left over from the last call
+        val deadline = System.nanoTime() + (seconds * 1e9).toLong()
+        while (out.size < maxLines) {
+            coroutineContext.ensureActive()
+            checkInterrupt(gen)
+            val left = (deadline - System.nanoTime()) / 1_000_000
+            if (left <= 0) break
+            val n = try { transport.read(readBuf, left.coerceIn(1, 200).toInt()) } catch (e: IOException) {
+                close(); throw ScpiException("read failed: ${reason(e)}")
+            }
+            if (n < 0) { close(); throw ScpiException("instrument closed the connection") }
+            if (n == 0) continue
+            parser.feedLines(readBuf, n, take)
+        }
+        out
     }
 
-    private fun connected() = socket?.let { it.isConnected && !it.isClosed } == true
+    private fun checkInterrupt(gen: Int) {
+        if (interrupts.get() != gen) {
+            close()
+            throw ScpiException("interrupted by an emergency stop")
+        }
+    }
+
+    /** Close the connection without sending anything to the instrument. */
+    fun close() {
+        parser.reset()
+        transport.close()
+    }
 
     private suspend fun ensureConnected() {
-        if (connected()) return
-        withContext(Dispatchers.IO) {
-            val s = Socket()
-            try {
-                s.tcpNoDelay = true
-                s.connect(InetSocketAddress(host, port), (connectTimeoutS * 1000).toInt())
-            } catch (e: IOException) {
-                try { s.close() } catch (_: IOException) {}
-                throw ScpiException("cannot reach the instrument at $host:$port (${reason(e)}): is it switched on, on this network, and is the address right?")
-            }
-            socket = s; input = s.getInputStream(); output = s.getOutputStream()
-        }
+        if (transport.isOpen) return
+        transport.open()
         parser.reset()
     }
 
-    /** Drop late answers from earlier commands (e.g. after a timeout) before a new command. */
+    /**
+     * Drop late answers from earlier commands (e.g. after a timeout) before a new command. Bounded
+     * (0.1 s, 64 KiB): a serial device may print without pause, and the command must still go out.
+     */
     private suspend fun discardStale() {
         var stale = parser.buffered
         parser.reset()
-        val s = socket ?: return
-        val inp = input ?: return
-        withContext(Dispatchers.IO) {
-            s.soTimeout = 1
-            while (true) {
-                val n = try { inp.read(readBuf) } catch (_: SocketTimeoutException) { break } catch (e: IOException) {
-                    close(); throw ScpiException("read failed: ${reason(e)}")
-                }
-                if (n < 0) { close(); throw ScpiException("instrument closed the connection") }
-                stale += n
+        if (!transport.isOpen) return
+        val deadline = System.nanoTime() + 100_000_000L
+        while (stale < 65536 && System.nanoTime() < deadline) {
+            coroutineContext.ensureActive()
+            val n = try { transport.read(readBuf, 1) } catch (e: IOException) {
+                close(); throw ScpiException("read failed: ${reason(e)}")
             }
+            if (n < 0) { close(); throw ScpiException("instrument closed the connection") }
+            if (n == 0) break
+            stale += n
         }
-        if (stale > 0) log("discarded $stale stale bytes from $host")
+        if (stale > 0) log("discarded $stale stale bytes from ${transport.name}")
     }
 
-    private suspend fun writeUnlocked(command: String) {
+    private suspend fun writeUnlocked(command: String, gen: Int) {
         val c = ScpiText.validateCommand(command)
+        checkInterrupt(gen)
         ensureConnected()
         discardStale()
-        val out = output ?: throw ScpiException("not connected")
-        withContext(Dispatchers.IO) {
-            try {
-                out.write((c + "\n").toByteArray(Charsets.UTF_8))
-                out.flush()
-            } catch (e: IOException) {
-                close(); throw ScpiException("write failed: ${reason(e)}")
-            }
+        try {
+            transport.write((c + "\n").toByteArray(Charsets.UTF_8))
+        } catch (e: IOException) {
+            close(); throw ScpiException("write failed: ${reason(e)}")
         }
     }
 
-    private suspend fun readUnlocked(timeoutS: Double): Answer {
-        val s = socket ?: throw ScpiException("not connected")
-        val inp = input!!
+    private suspend fun readUnlocked(timeoutS: Double, gen: Int): Answer {
+        if (!transport.isOpen) throw ScpiException("not connected")
         val deadline = System.nanoTime() + (timeoutS * 1e9).toLong()
         var answer = parser.feed()
         while (answer == null) {
             coroutineContext.ensureActive()
+            checkInterrupt(gen)
             val remainingMs = (deadline - System.nanoTime()) / 1_000_000
             if (remainingMs <= 0) {
                 close(); throw ScpiTimeoutException("no complete answer within ${"%.1f".format(timeoutS)} s")
             }
             // Short read slices so a cancelled caller is noticed quickly.
-            val n = withContext(Dispatchers.IO) {
-                s.soTimeout = remainingMs.coerceIn(1, 200).toInt()
-                try { inp.read(readBuf) } catch (_: SocketTimeoutException) { 0 } catch (e: IOException) {
-                    close(); throw ScpiException("read failed: ${reason(e)}")
-                }
+            val n = try { transport.read(readBuf, remainingMs.coerceIn(1, 200).toInt()) } catch (e: IOException) {
+                close(); throw ScpiException("read failed: ${reason(e)}")
             }
             if (n < 0) { close(); throw ScpiException("instrument closed the connection") }
             if (n == 0) continue
@@ -318,10 +433,10 @@ class ScpiClient(
         return answer
     }
 
-    private suspend fun queryUnlocked(command: String, timeoutS: Double?): Answer {
+    private suspend fun queryUnlocked(command: String, timeoutS: Double?, gen: Int): Answer {
         try {
-            writeUnlocked(command)
-            return readUnlocked(timeoutS ?: this.timeoutS)
+            writeUnlocked(command, gen)
+            return readUnlocked(timeoutS ?: this.timeoutS, gen)
         } catch (e: CancellationException) {
             // The answer may still be arriving: drop the connection so it is never taken for the
             // answer to the next command.
