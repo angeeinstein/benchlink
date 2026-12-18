@@ -261,9 +261,16 @@ class MainActivity : Activity() {
         if (requestCode != PICK_CONFIG || resultCode != RESULT_OK || uri == null) return
         val text = try {
             contentResolver.openInputStream(uri)?.use { inp ->
-                val bytes = inp.readBytes()
-                if (bytes.size > MAX_CONFIG_BYTES) throw java.io.IOException("the file is larger than ${MAX_CONFIG_BYTES / 1024} KB: not an agent config")
-                String(bytes, Charsets.UTF_8)
+                // at most one byte more than allowed is read: a wrong, large file is refused without loading it
+                val buf = ByteArray(MAX_CONFIG_BYTES + 1)
+                var n = 0
+                while (n < buf.size) {
+                    val k = inp.read(buf, n, buf.size - n)
+                    if (k < 0) break
+                    n += k
+                }
+                if (n > MAX_CONFIG_BYTES) throw java.io.IOException("the file is larger than ${MAX_CONFIG_BYTES / 1024} KB: not an agent config")
+                String(buf, 0, n, Charsets.UTF_8)
             } ?: throw java.io.IOException("cannot open the file")
         } catch (e: Exception) {
             importResult("Not imported: ${e.message}", ok = false)
