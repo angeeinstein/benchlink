@@ -7,7 +7,9 @@ if not exist .venv\Scripts\python.exe (
     .venv\Scripts\python.exe -m pip install -r requirements.txt
 )
 if not exist agent.toml (
-    echo agent.toml not found. Copy agent.example.toml to agent.toml and edit it.
+    echo agent.toml not found. Save the agent config downloaded from the dashboard here as agent.toml
+    rem no parentheses in these messages: inside the if block a ")" would end it
+    echo - in the dashboard: Devices, + Add device, Download configuration file - or copy agent.example.toml and edit it.
     pause
     exit /b 1
 )

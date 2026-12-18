@@ -3,8 +3,8 @@
 > **Status (2026-12-16):** sections A–D were run on the MHO934 (firmware 00.01.00) using the
 > built-in generator on CH1 instead of the probe compensation output. Everything passed; results
 > and two instrument quirks are in [RIGOL_MHO900.md](RIGOL_MHO900.md#verified-on-the-mho934-firmware-000100-2026-12-16).
-> Still open: RAW reads with large memory depths (step 11). Use this list again for a new
-> firmware or another MHO900 model.
+> RAW reads with large memory depths were checked later (1,000,000 points, see RIGOL_MHO900.md).
+> Use this list again for a new firmware or another MHO900 model.
 
 benchlink was built and tested against a simulated scope. These checks confirm the details that only
 the real instrument can confirm. Run them with the agent's `local` command (no hub needed) from a
@@ -39,7 +39,8 @@ manual), or to a known DC voltage.
 5. **[export]** `get_waveform '{"channel": "CHAN1"}'`
    - `summary.vpp_v`, `min_v`, `max_v` must match the screen, and `frequency_hz` should be about 1000.
    - `preamble.format` must be `WORD`.
-6. **[read]** `measure '{"item": "VPP", "source": "CHAN1"}'` and
+6. **[CHANGES STATE]** (adds the item to the measurement panel and switches its source on, see
+   RIGOL_MHO900.md; needs `--allow-mutating`) `measure '{"item": "VPP", "source": "CHAN1"}'` and
    `measure '{"item": "VAVG", "source": "CHAN1"}'`: these must agree with step 5 within a few percent.
 7. **Byte order:** if step 5 shows nonsense, for example values jumping between huge positive and
    negative numbers, set `word_byteorder = "big"` in `[device.options]` and repeat step 5. Report

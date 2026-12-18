@@ -61,7 +61,9 @@ class AgentService : Service() {
         scope.launch {
             while (isActive) {
                 CrashReport.report(AgentState.links) // an earlier crash, once a device is connected
-                val text = AgentState.summary()
+                // Android 11+ after a restart: pictures work only once the app was opened (MainActivity)
+                val cameraPaused = Build.VERSION.SDK_INT >= 30 && !AgentState.cameraReady && Settings.cameraDevices(this@AgentService).isNotEmpty()
+                val text = AgentState.summary() + if (cameraPaused) "\nCamera paused after the restart: tap to open benchlink once" else ""
                 if (text != lastText) {
                     lastText = text
                     showStatus(text)

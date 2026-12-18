@@ -337,7 +337,6 @@ The dashboard has grown to the point where a client-side app is worth it: see it
   login, for trying features before they reach production.
 - **Open-source readiness** (licence, contributing guide, generic example configs, device list):
   later, once the owner has chosen a licence.
-- **Large RAW reads**: check memory depths above 10k on the MHO934 (`HARDWARE_CHECKS.md`, step 11).
 
 ## Open questions
 

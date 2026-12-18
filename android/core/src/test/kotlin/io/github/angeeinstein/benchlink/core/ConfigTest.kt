@@ -66,9 +66,17 @@ class ConfigTest {
         assertFailsWith<ConfigException> { Config.parse(e, dir, env = { null }) }
     }
 
+    @Test fun hubUrlTakesTheDashboardAddressToo() {
+        assertEquals("wss://bench.example/device/connect", Config.hubUrl("https://bench.example"))
+        assertEquals("ws://127.0.0.1:8787/device/connect", Config.hubUrl(" http://127.0.0.1:8787/ "))
+        assertEquals("wss://bench.example/device/connect", Config.hubUrl("wss://bench.example/device/connect"))
+        for (bad in listOf(null, "", "wss://", "https:///x", "bench.example")) assertFailsWith<ConfigException>(bad.toString()) { Config.hubUrl(bad) }
+    }
+
     @Test fun rejectsBadConfigs() {
         val bad = listOf(
-            base.replace("wss://bench.example/", "https://bench.example/"),
+            base.replace("wss://bench.example/", "ftp://bench.example/"),
+            base.replace("wss://bench.example/", "wss://"),
             base.replace("id = \"scope\"", "id = \"Scope!\""),
             base.replace("id = \"off\"", "id = \"scope\""),
             base.replace("key = \" k1 \"", ""),
@@ -78,5 +86,8 @@ class ConfigTest {
         )
         for (t in bad) assertFailsWith<ConfigException>(t) { Config.parse(t) }
         assertFailsWith<ConfigException> { Drivers.create(Config.parse(base.replace("driver = \"scpi_raw\"\nkey", "driver = \"nope\"\nkey")).devices[0]) }
+        // the PC agent's simulators are not in the app: refused with a reason instead of polling 127.0.0.1
+        val sim = assertFailsWith<ConfigException> { Drivers.create(Config.parse(base.replace("driver = \"scpi_raw\"\nkey", "driver = \"scpi_raw\"\nsimulate = true\nkey")).devices[0]) }
+        assertTrue("only in the PC agent" in sim.message.orEmpty(), sim.message)
     }
 }

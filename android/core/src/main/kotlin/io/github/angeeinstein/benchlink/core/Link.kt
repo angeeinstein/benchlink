@@ -74,6 +74,9 @@ class DeviceLink(
         data class Failed(val error: Throwable, val httpStatus: Int?) : Incoming
     }
 
+    /** Why the hub refused the last hello (shown in the status). */
+    @Volatile private var hubError = ""
+
     private class Session(val ws: WebSocket, val incoming: Channel<Incoming>) {
         @Volatile var closeCode: Int? = null
         @Volatile var closeReason = ""
@@ -171,7 +174,7 @@ class DeviceLink(
             }
             when (welcome) {
                 is Incoming.Failed -> return failure(welcome)
-                is Incoming.Closed -> return Triple(welcome.code, false, "")
+                is Incoming.Closed -> return Triple(welcome.code, false, hubError.also { hubError = "" })
                 is Incoming.Text -> {}
             }
             applyWelcome(Protocol.parse(welcome.text))
@@ -190,10 +193,11 @@ class DeviceLink(
         val status = f.httpStatus
         if (status != null && status != 101) {
             Log.w(tag, "hub refused the WebSocket upgrade: HTTP $status")
-            return Triple(if (status == 401 || status == 403) Protocol.CLOSE_UNAUTHORIZED else null, false, "hub refused: HTTP $status")
+            val auth = status == 401 || status == 403
+            return Triple(if (auth) Protocol.CLOSE_UNAUTHORIZED else null, false, if (auth) KEY_REJECTED else "hub refused: HTTP $status")
         }
         Log.w(tag, "connection failed: ${ScpiClient.reason(f.error)}")
-        return Triple(null, false, "connection failed: ${ScpiClient.reason(f.error)}")
+        return Triple(null, false, connectFailure(f.error, cfg.hubUrl))
     }
 
     /** The welcome message as Text, or the Closed/Failed that ended the connection first. */
@@ -206,6 +210,7 @@ class DeviceLink(
                 "welcome" -> return m
                 "error" -> {
                     Log.e(tag, "hub rejected hello: ${msg.str("code")}: ${msg.str("message")}")
+                    hubError = helloRefused(msg.str("code") ?: "", msg.str("message") ?: "", dev.id)
                     // the hub closes the connection next; wait for it briefly
                     withTimeoutOrNull(5000) {
                         while (true) {
@@ -441,6 +446,26 @@ class DeviceLink(
         const val DEFAULT_TELEMETRY_INTERVAL_S = 5.0
         const val MAX_TELEMETRY_BATCH = 200
         const val SEND_QUEUE_BYTES = 1L shl 20
+
+        const val KEY_REJECTED = "key rejected: wrong or revoked key, or the device was deleted. Create a new key on the device page " +
+            "(Manage → New key) and import the new agent config"
+
+        /** The hub's own reason for refusing a device, with what to do where it is clear. */
+        fun helloRefused(code: String, message: String, deviceId: String): String = when {
+            "does not match" in message -> "the device id '$deviceId' does not match the key: use exactly the id shown in the dashboard"
+            code == "unauthorized" || "key" in message -> KEY_REJECTED
+            else -> "hub refused the device: " + message.ifEmpty { code.ifEmpty { "no reason given" } }
+        }
+
+        /** Why the hub could not be reached, in words that say where to look. */
+        fun connectFailure(t: Throwable, hubUrl: String): String {
+            val host = hubUrl.substringAfter("://").substringBefore('/').substringBefore(':')
+            return when (t) {
+                is java.net.UnknownHostException -> "cannot find the hub '$host': check the hub URL and the internet connection"
+                is javax.net.ssl.SSLHandshakeException -> "TLS certificate check of '$host' failed (a proxy or antivirus that inspects HTTPS?): ${ScpiClient.reason(t)}"
+                else -> "connection failed: ${ScpiClient.reason(t)}"
+            }
+        }
 
         /** Applied to [defaultClient] when it is first used (the Android app: certificate roots on old Android). */
         @Volatile var configureClient: (OkHttpClient.Builder) -> OkHttpClient.Builder = { it }

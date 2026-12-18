@@ -35,13 +35,30 @@ def setup_logging(level: str, log_file: str | None) -> None:
     h.setFormatter(fmt)
     root.addHandler(h)
     if log_file:
-        fh = logging.handlers.RotatingFileHandler(log_file, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
-        fh.setFormatter(fmt)
-        root.addHandler(fh)
+        try:
+            fh = logging.handlers.RotatingFileHandler(log_file, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+        except OSError as exc:  # e.g. a service user that may not write the folder: the console log stays
+            logging.getLogger("benchlink").warning("no log file (%s): %s", log_file, exc)
+        else:
+            fh.setFormatter(fmt)
+            root.addHandler(fh)
     logging.getLogger("websockets").setLevel(logging.WARNING)
 
 
 SIMULATED_DRIVERS = ("rigol_mho", "scpi_raw")
+
+
+def validate(cfg: config.Config) -> config.Config:
+    """The checks the drivers would otherwise fail on at start, with what to do about them."""
+    from .drivers import DRIVERS
+
+    for d in cfg.devices:
+        if d.driver not in DRIVERS:
+            raise config.ConfigError(f"device '{d.id}': unknown driver '{d.driver}' (known: {', '.join(sorted(DRIVERS))})")
+        if d.driver in SIMULATED_DRIVERS and not d.raw.get("simulate") and not str(d.raw.get("host") or "").strip():
+            raise config.ConfigError(f"device '{d.id}': no instrument address: set host = the instrument's IP address "
+                                     "(in the agent window: Instrument IP address), or simulate = true for the built-in simulator")
+    return cfg
 
 
 async def start_simulators(cfg: config.Config) -> list:
@@ -193,12 +210,13 @@ def main(argv: list[str] | None = None) -> int:
         try:
             from .gui import run_gui
         except ImportError as exc:  # Python without Tk
-            print(f"the window needs Tkinter, which this Python lacks ({exc}). Use the command line instead.", file=sys.stderr)
+            print(f"the window needs Tkinter, which this Python lacks ({exc}). On Debian/Ubuntu: sudo apt install python3-tk; "
+                  "or use the command line instead (python benchlink-agent.pyzw run -c agent.toml).", file=sys.stderr)
             return 2
         return run_gui(ns.config, autostart=ns.autostart, selftest_s=ns.selftest, expect_connected=ns.expect_connected)
 
     try:
-        cfg = config.load(ns.config or "agent.toml")
+        cfg = validate(config.load(ns.config or "agent.toml"))
     except config.ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return 2

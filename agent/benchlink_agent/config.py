@@ -141,12 +141,28 @@ def save_data(path: str | os.PathLike, data: dict) -> None:
         raise
 
 
+def hub_url(url: object) -> str:
+    """The hub's device address from what a person enters: the dashboard address (https://) works too."""
+    u = str(url or "").strip()
+    if u.startswith("https://"):
+        u = "wss://" + u[len("https://"):]
+    elif u.startswith("http://"):
+        u = "ws://" + u[len("http://"):]
+    host = u.split("://", 1)[1].split("/", 1)[0] if "://" in u else ""
+    if not u.startswith(("ws://", "wss://")) or not host:
+        raise ConfigError("[hub] url: enter your benchlink address, e.g. wss://benchlink.example.com "
+                          "(the dashboard address https://... works too; ws:// only for local tests)")
+    u = u.rstrip("/")
+    return u if u.endswith("/device/connect") else u + "/device/connect"
+
+
 def load(path: str | os.PathLike) -> Config:
     path = Path(path)
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise ConfigError(f"config file not found: {path} (copy agent.example.toml)") from None
+        raise ConfigError(f"config file not found: {path}. Save the agent config downloaded from the dashboard there "
+                          "(Devices → + Add device → Download configuration file), or copy agent.example.toml and edit it") from None
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: {exc}") from None
     return from_dict(data, path.parent)
@@ -154,11 +170,7 @@ def load(path: str | os.PathLike) -> Config:
 
 def from_dict(data: dict, base: Path = Path(".")) -> Config:
     hub = data.get("hub", {})
-    url = hub.get("url")
-    if not url or not str(url).startswith(("ws://", "wss://")):
-        raise ConfigError("[hub] url must be set and start with wss:// (or ws:// for local tests)")
-    if not str(url).rstrip("/").endswith("/device/connect"):
-        url = str(url).rstrip("/") + "/device/connect"
+    url = hub_url(hub.get("url"))
     logging_cfg = data.get("logging", {})
     cfg = Config(
         hub_url=url,

@@ -22,6 +22,32 @@ DEFAULT_TELEMETRY_INTERVAL_S = 5.0
 MAX_TELEMETRY_BATCH = 200  # samples per message, keeps frames well below max_frame_bytes
 
 
+KEY_REJECTED = ("key rejected: wrong or revoked key, or the device was deleted. Create a new key on the device page "
+                "(Manage → New key) and import the new agent config")
+
+
+def hello_refused(code: str, message: str, device_id: str) -> str:
+    """The hub's own reason for refusing a device, with what to do where it is clear."""
+    if "does not match" in message:
+        return f"the device id '{device_id}' does not match the key: use exactly the id shown in the dashboard"
+    if code == "unauthorized" or "key" in message:
+        return KEY_REJECTED
+    return "hub refused the device: " + (message or code or "no reason given")
+
+
+def connect_failure(exc: BaseException, hub_url: str) -> str:
+    """Why the hub could not be reached, in words that say where to look."""
+    import socket
+    import ssl
+
+    host = urlparse(hub_url).hostname or hub_url
+    if isinstance(exc, socket.gaierror):
+        return f"cannot find the hub '{host}': check the hub URL and the internet connection"
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return f"TLS certificate check of '{host}' failed (a proxy or antivirus that inspects HTTPS?): {_reason(exc)}"
+    return f"connection failed: {_reason(exc)}"
+
+
 class DeviceLink:
     def __init__(self, cfg: Config, dev: DeviceConfig, driver: Driver):
         self.cfg = cfg
@@ -36,6 +62,7 @@ class DeviceLink:
         self.ping_interval_s = protocol.DEFAULT_PING_INTERVAL_S
         self.offline_after_s = protocol.DEFAULT_OFFLINE_AFTER_S
         self.features: set[str] = set()
+        self._hub_error: str | None = None  # why the hub refused the last hello (shown in the status)
         self.telemetry_interval_s = DEFAULT_TELEMETRY_INTERVAL_S
         self.last_close_code: int | None = None
         #: Human-readable state for user interfaces (the GUI's device list); set by run().
@@ -55,13 +82,13 @@ class DeviceLink:
             except InvalidStatus as exc:
                 status = exc.response.status_code
                 self.log.warning("hub refused the WebSocket upgrade: HTTP %s", status)
-                reason = f"hub refused: HTTP {status}"
+                reason = KEY_REJECTED if status in (401, 403) else f"hub refused: HTTP {status}"
                 welcomed = False
                 if status in (401, 403):
                     close_code = protocol.CLOSE_UNAUTHORIZED
             except (OSError, InvalidHandshake, asyncio.TimeoutError, ConnectionClosed) as exc:
                 self.log.warning("connection failed: %s", _reason(exc))
-                reason = f"connection failed: {_reason(exc)}"
+                reason = connect_failure(exc, self.cfg.hub_url)
                 welcomed = False
             self.connected.clear()
             self.last_close_code = close_code
@@ -71,7 +98,8 @@ class DeviceLink:
                 attempt = 0
             delay = protocol.backoff_delay(attempt, close_code)
             attempt += 1
-            why = reason or protocol.CLOSE_TEXT.get(close_code or 0, f"closed ({close_code})" if close_code else "disconnected")
+            why = reason or self._hub_error or protocol.CLOSE_TEXT.get(close_code or 0, f"closed ({close_code})" if close_code else "disconnected")
+            self._hub_error = None
             self.status = f"offline: {why}; retry in {delay:.0f} s"
             self.log.info("reconnecting in %.1f s (close code %s)", delay, close_code)
             try:
@@ -147,6 +175,7 @@ class DeviceLink:
                 return msg
             if msg["type"] == "error":
                 self.log.error("hub rejected hello: %s: %s", msg.get("code"), msg.get("message"))
+                self._hub_error = hello_refused(str(msg.get("code") or ""), str(msg.get("message") or ""), self.dev.id)
                 return None
 
     async def _wait_closed(self, ws) -> None:

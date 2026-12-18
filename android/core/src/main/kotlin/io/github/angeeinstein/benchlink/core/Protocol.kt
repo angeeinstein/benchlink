@@ -47,7 +47,7 @@ object Protocol {
     val CLOSE_TEXT = mapOf(
         CLOSE_NORMAL to "disconnected",
         CLOSE_PROTOCOL to "protocol error",
-        CLOSE_UNAUTHORIZED to "key rejected (wrong key, or it belongs to another device)",
+        CLOSE_UNAUTHORIZED to "key rejected: wrong or revoked key, or the device was deleted (dashboard: Manage → New key)",
         CLOSE_REVOKED to "key revoked",
         CLOSE_TIMEOUT to "timed out",
         CLOSE_REPLACED to "replaced by another connection with the same device id",

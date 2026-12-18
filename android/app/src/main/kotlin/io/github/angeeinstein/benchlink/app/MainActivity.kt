@@ -41,8 +41,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Status screen: the configuration in short, each device's connection, start/stop and the log.
- * Settings come over ADB (ConfigReceiver), so this screen needs no keyboard.
+ * Status screen: the configuration in short, each device's connection, start/stop, Import
+ * configuration… (the file from the dashboard) and the log; on phones the Camera section. The
+ * configuration can also come over ADB (ConfigReceiver), so an instrument needs no keyboard.
  */
 class MainActivity : Activity() {
     private lateinit var config: TextView
@@ -52,6 +53,7 @@ class MainActivity : Activity() {
 
     private lateinit var cameraBox: LinearLayout
     private var cameraFor: List<String>? = null
+    private var cameraStateShown: List<Boolean>? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val tick = object : Runnable {
         override fun run() {
@@ -76,7 +78,13 @@ class MainActivity : Activity() {
             gravity = Gravity.START
             addView(Button(this@MainActivity).apply {
                 text = getString(R.string.start)
-                setOnClickListener { Settings.setEnabled(this@MainActivity, true); AgentService.send(this@MainActivity, AgentService.ACTION_RESTART) }
+                setOnClickListener {
+                    if (!Settings.hasConfig(this@MainActivity)) {
+                        android.widget.Toast.makeText(this@MainActivity, "No configuration yet: tap Import configuration… first.", android.widget.Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
+                    Settings.setEnabled(this@MainActivity, true); AgentService.send(this@MainActivity, AgentService.ACTION_RESTART)
+                }
             })
             addView(Button(this@MainActivity).apply {
                 text = getString(R.string.import_config)
@@ -112,6 +120,7 @@ class MainActivity : Activity() {
         super.onResume()
         AgentState.screenVisible = true
         buildCameraSection()
+        askForNotifications()
         if (Settings.enabled(this) && Settings.hasConfig(this) && !AgentState.running) {
             if (AgentService.send(this)) AgentState.startPending = true // started while visible
         }
@@ -147,9 +156,23 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != ASK_CAMERA) return
         cameraFor = null
         buildCameraSection()
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) ensureCameraAccess()
+    }
+
+    private fun askForCamera() {
+        if (Build.VERSION.SDK_INT >= 23 && !hasPermission(Manifest.permission.CAMERA)) requestPermissions(arrayOf(Manifest.permission.CAMERA), ASK_CAMERA)
+    }
+
+    /** Android 13+: the status notification (connection, camera state) needs a permission; asked once, on phones. */
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || hasPermission(Manifest.permission.POST_NOTIFICATIONS)) return
+        val prefs = getSharedPreferences("benchlink", MODE_PRIVATE)
+        if (prefs.getBoolean("asked_notifications", false) || !Settings.hasConfig(this)) return
+        prefs.edit().putBoolean("asked_notifications", true).apply()
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), ASK_NOTIFICATIONS)
     }
 
     /**
@@ -158,8 +181,12 @@ class MainActivity : Activity() {
      */
     private fun buildCameraSection() {
         val devices = Settings.cameraDevices(this)
-        if (devices == cameraFor) return
+        // built again when the devices or the permission changed (also when allowed in Android's settings)
+        val battery = Build.VERSION.SDK_INT >= 23 && service<android.os.PowerManager>(POWER_SERVICE)?.isIgnoringBatteryOptimizations(packageName) == false
+        val shown = listOf(hasPermission(Manifest.permission.CAMERA), battery)
+        if (devices == cameraFor && shown == cameraStateShown) return
         cameraFor = devices
+        cameraStateShown = shown
         cameraBox.removeAllViews()
         if (devices.isEmpty()) return
         val pad = (8 * resources.displayMetrics.density).toInt()
@@ -172,7 +199,18 @@ class MainActivity : Activity() {
             cameraBox.addView(text("Camera: benchlink may not use the camera yet.", 14f, bold = true))
             cameraBox.addView(Button(this).apply {
                 text = "Allow camera"
-                setOnClickListener { if (Build.VERSION.SDK_INT >= 23) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1) }
+                setOnClickListener { askForCamera() }
+            })
+        }
+        // phones: battery savers (Samsung, Xiaomi, ...) may end the service, and pictures with it
+        if (battery) {
+            cameraBox.addView(text("Keep benchlink running: set its battery use to \"Unrestricted\" (or \"Don't optimize\"), so the phone does not stop it."))
+            cameraBox.addView(Button(this).apply {
+                text = "Battery settings"
+                setOnClickListener {
+                    try { startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                    catch (e: Exception) { android.widget.Toast.makeText(this@MainActivity, "Open Android's settings → Apps → benchlink → Battery.", android.widget.Toast.LENGTH_LONG).show() }
+                }
             })
         }
         for (dev in devices) {
@@ -300,7 +338,9 @@ class MainActivity : Activity() {
                 importResult("Imported: ${Settings.describe(Settings.install(this, text))}", ok = true)
                 cameraFor = null
                 buildCameraSection()
-                // a configuration that now has a camera device: the service may need camera access (Android 11+)
+                // a configuration that now has a camera device: ask for the camera right away, and the
+                // service may need camera access (Android 11+)
+                if (Settings.cameraDevices(this).isNotEmpty()) askForCamera()
                 ensureCameraAccess()
             } catch (e: ConfigException) {
                 importResult("Not imported: ${e.message}", ok = false)
@@ -349,6 +389,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK_CONFIG = 7
+        private const val ASK_CAMERA = 1
+        private const val ASK_NOTIFICATIONS = 2
         private const val MAX_CONFIG_BYTES = 64 * 1024
     }
 }

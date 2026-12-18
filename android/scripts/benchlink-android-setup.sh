@@ -6,11 +6,12 @@
 #
 #   -s   the instrument: an ADB serial, or HOST:PORT for ADB over the network (adb connect)
 #   -a   the APK; default: download the latest release from GitHub
-#   benchlink-<id>.toml   the device file from the dashboard (Devices > the device > new key >
-#                Download agent config, type "Rigol MHO900, benchlink app on the scope itself");
+#   benchlink-<id>.toml   the device file from the dashboard (Devices > + Add device, or the device >
+#                Manage > New key; type "Rigol MHO900 oscilloscope, benchlink app on the scope itself",
+#                then Download configuration file);
 #                without it, the app is installed or updated and keeps its settings
 #
-# Other commands:  ./benchlink-android-setup.sh [-s ...] status|start|stop|uninstall
+# Other commands:  ./benchlink-android-setup.sh [-s ...] status|start|stop|restart|uninstall
 set -eu
 
 PKG=io.github.angeeinstein.benchlink
@@ -22,16 +23,26 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -s) SERIAL="$2"; shift 2 ;;
     -a) APK="$2"; shift 2 ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     status|start|stop|restart|uninstall) CMD="$1"; shift ;;
     *) CONFIG="$1"; shift ;;
   esac
 done
 
 command -v adb >/dev/null 2>&1 || { echo "adb not found: install Android platform-tools first" >&2; exit 2; }
-case "$SERIAL" in *:*) adb connect "$SERIAL" >/dev/null ;; esac
+case "$SERIAL" in *:*) echo "Connecting to $SERIAL ..."; adb connect "$SERIAL" || true ;; esac
 ADB="adb"; [ -n "$SERIAL" ] && ADB="adb -s $SERIAL"
-$ADB wait-for-device
+# not "adb wait-for-device": it waits forever when the instrument cannot be reached
+i=0
+until [ "$($ADB get-state 2>/dev/null | tr -d '\r')" = "device" ]; do
+  i=$((i + 1))
+  if [ "$i" -gt 30 ]; then
+    echo "The instrument does not answer over ADB: check that ADB is switched on in its settings, that this" >&2
+    echo "computer may use it (allow the prompt on its screen, if one appears), and the address (adb connect <ip>:5555)." >&2
+    exit 3
+  fi
+  sleep 1
+done
 
 # A broadcast only the ADB shell may send (the receiver requires android.permission.DUMP).
 # -f 0x20 (FLAG_INCLUDE_STOPPED_PACKAGES): reaches the app even before it was ever started.

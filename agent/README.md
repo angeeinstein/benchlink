@@ -21,13 +21,13 @@ The easiest way to run the agent: one file, no installation besides Python.
 In the window:
 
 - **Hub**: the URL of your benchlink (`wss://...`).
-- **Import device file…**: when you create a device (or a new key) in the dashboard, pick the
-  device type next to the key and click **Download agent config**. Importing that file adds the
+- **Import device file…**: when you create a device (or a new key) in the dashboard, pick its
+  type and click **Download configuration file**. Importing that file adds the
   device with its key, driver and the hub URL (for a device that already exists, only the key
   is replaced). Delete the downloaded file afterwards: it holds the key.
 - **Devices**: or add one per instrument by hand. Device id and key come from the dashboard
   (*Add device*, or *New key* on the device page). Pick the driver; for a scope enter its IP address, or tick
-  **Built-in simulated scope** to test without hardware (no second program needed). The
+  **Use the built-in simulated scope** to test without hardware (no second program needed). The
   simulated power supply (`sim_psu`) needs no instrument at all. **Remote screen in the
   dashboard** relays the scope's own screen (its web control: only the screen stream and taps) to
   the dashboard's **Remote screen** page; the simulated scope has a stand-in for it.
@@ -56,7 +56,8 @@ cp agent.example.toml agent.toml      # edit: hub url, device id, key, instrumen
 ```
 
 Windows: `start_agent.cmd`. Linux service: `deploy/benchlink-agent.service`.
-Termux (phase 2): `deploy/termux-boot-benchlink.sh`.
+On the scope itself: the benchlink Android app (`android/README.md`) replaces the earlier Termux
+way (`deploy/termux-boot-benchlink.sh`, kept for reference).
 
 ## Talking to an instrument without the hub
 
@@ -71,8 +72,8 @@ python -m benchlink_agent -c agent.toml local mho934 screenshot          # write
 python -m benchlink_agent -c agent.toml local mho934 scpi '{"command": ":WAV:PRE?"}'
 ```
 
-Actions that can change the instrument (`run`, `stop`, `single`, `emergency_stop`, non-query
-`scpi`) are refused unless `--allow-mutating` is given.
+Actions that can change the instrument (`run`, `stop`, `single`, `measure`, `emergency_stop`,
+`upload_arb`, non-query `scpi`) are refused unless `--allow-mutating` is given.
 
 ## Testing a device against the protocol
 
@@ -94,7 +95,7 @@ run the agent with it. All checks and options: [`docs/DEVICE_SDK.md`](../docs/DE
 | Driver | Actions |
 |---|---|
 | `scpi_raw` | `scpi` (reserved), `identify`, `emergency_stop` (configurable command list) |
-| `rigol_mho` | the above plus `screenshot`, `get_settings`, `get_waveform`, `measure`, `run`, `stop`, `single` |
+| `rigol_mho` | the above plus `screenshot`, `get_settings`, `get_waveform`, `measure`, `run`, `stop`, `single`; `upload_arb` when switched on (`arb_upload = true`) |
 | `sim_psu` | simulated power supply, nothing real connected: `get_status`, `set_output`, `get_limits`, `set_limits` (access `explicit`), `reset_protection` (`dashboard`), `calibrate` (`none`), `set_load`, `emergency_stop`; telemetry and events |
 | `camera` | trait `camera/1`: `capture` (a picture; access `explicit`, the dashboard can switch it to free mode), `get_info`. Backends: `ffmpeg` (webcams on Windows, Linux, macOS), `rpicam` (Raspberry Pi camera), `command` (any program that prints a JPEG or PNG), `sim` (test picture) |
 
@@ -118,8 +119,8 @@ can look at a screen while it debugs something.
 1. Install the capture tool: **ffmpeg** for webcams (Windows: `winget install ffmpeg`; Linux:
    `apt install ffmpeg`; macOS: `brew install ffmpeg`), or nothing on a Raspberry Pi with a camera
    module (`rpicam-still` is preinstalled).
-2. `benchlink-agent cameras` (or `python benchlink-agent.pyzw cameras`) lists the cameras and the
-   `device` value for each.
+2. `python benchlink-agent.pyzw cameras` (from a checkout: `python -m benchlink_agent cameras`)
+   lists the cameras and the `device` value for each.
 3. In the dashboard create a device (e.g. `cam1`), choose *Camera* for the device file, or add:
 
    ```toml
@@ -135,7 +136,7 @@ can look at a screen while it debugs something.
    quality = 80
    ```
 
-   In the agent window, *Test* takes one picture without the hub.
+   In the agent window, *Test instrument* takes one picture without the hub (the log shows its size).
 
 **Picture mode.** Claude may take a picture only when you ask for one ("take a picture of the
 screen"), until you switch the camera to **Free** on its device page in the dashboard, e.g. for a

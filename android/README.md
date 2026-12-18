@@ -1,12 +1,15 @@
 # benchlink for Android instruments and phones
 
 The benchlink agent as an Android app, for instruments that run Android themselves (for example the
-Rigol MHO900 oscilloscopes), and for phones used as a bench camera. Installed once over ADB, it
-connects the instrument or phone to your benchlink hub without a PC. One app for all of them: the
+Rigol MHO900 oscilloscopes), and for phones used as a bench camera. Installed once (over ADB on an
+instrument, like any downloaded app on a phone), it connects the instrument or phone to your
+benchlink hub without a PC. One app for all of them: the
 configuration decides what it runs. Design and limits: [`docs/ANDROID_AGENT.md`](../docs/ANDROID_AGENT.md).
 
 It is an ordinary app: no root, nothing changed on the instrument's system, and `adb uninstall`
-removes it with all its settings. It relays SCPI to the instrument (and nothing else).
+removes it with all its settings. On an instrument it relays SCPI and, where switched on, the remote
+screen and `upload_arb`; on a phone it takes pictures. Nothing else of the device is reachable
+through it.
 
 **Drivers:** `rigol_mho` (the MHO900 actions of the Python driver: `screenshot`, `get_waveform`,
 `measure`, `get_settings`, `run`/`stop`/`single`, `emergency_stop`, raw `scpi`; tested against the
@@ -122,10 +125,11 @@ Other commands (same `-s` / `-Serial`):
 
 Updates: run the script again without a config file; the app keeps its settings.
 
-The configuration can only be handed over through ADB: the app accepts it only from the ADB shell
-(its receiver requires a permission ordinary apps cannot get). It is kept in the app's private
-storage. The app's own screen (in the instrument's app list) shows the state and the log, with
-Start and Stop.
+The configuration comes either through ADB (the setup script; the app's receiver accepts it only from
+the ADB shell, through a permission ordinary apps cannot get) or from the file itself with **Import
+configuration…** on the app's screen (a phone, or an instrument with a touchscreen). It is kept in
+the app's private storage. The app's own screen (in the app list) shows the state and the log, with
+Start, Import configuration… and Stop, and on phones the Camera section.
 
 If the app ever crashes, it notes why and shows it once in its own log at the next start; the
 devices of the app also report it to the dashboard as a warning event `app_crashed` (with the

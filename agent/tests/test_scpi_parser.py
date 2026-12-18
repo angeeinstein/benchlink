@@ -121,7 +121,8 @@ class ErrorMessageTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch("asyncio.open_connection", never_connects):
             with self.assertRaises(ScpiError) as cm:
                 await client.query_text("*IDN?")
-        self.assertTrue(str(cm.exception).endswith("timed out"), str(cm.exception))
+        self.assertIn("(timed out)", str(cm.exception))
+        self.assertIn("is the address right?", str(cm.exception))
 
     async def test_connect_refused_keeps_os_reason(self):
         from benchlink_agent.scpi import ScpiClient

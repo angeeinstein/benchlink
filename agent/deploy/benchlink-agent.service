@@ -3,7 +3,8 @@
 #   sudo useradd --system --home /opt/benchlink-agent --shell /usr/sbin/nologin benchlink
 #   sudo cp -r agent /opt/benchlink-agent && cd /opt/benchlink-agent
 #   sudo python3 -m venv .venv && sudo .venv/bin/pip install -r requirements.txt
-#   sudo cp agent.example.toml agent.toml && sudo nano agent.toml
+#   sudo cp agent.example.toml agent.toml && sudo nano agent.toml   # or the config downloaded from the dashboard
+#   sudo chown -R benchlink /opt/benchlink-agent   # the service user writes its log file there
 #   sudo install -m 600 -o benchlink /dev/null /etc/benchlink-agent.env   # BENCHLINK_KEY_MHO934=...
 #   sudo cp deploy/benchlink-agent.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now benchlink-agent

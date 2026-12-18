@@ -68,13 +68,23 @@ data class Config(
             else -> JsonPrimitive(v.toString()) // dates and times
         }
 
+        /** The hub's device address from what a person enters: the dashboard address (https://) works too. */
+        fun hubUrl(raw: String?): String {
+            var u = raw?.trim().orEmpty()
+            if (u.startsWith("https://")) u = "wss://" + u.removePrefix("https://")
+            else if (u.startsWith("http://")) u = "ws://" + u.removePrefix("http://")
+            val host = if ("://" in u) u.substringAfter("://").substringBefore('/') else ""
+            if (!(u.startsWith("ws://") || u.startsWith("wss://")) || host.isEmpty()) {
+                throw ConfigException("[hub] url: enter your benchlink address, e.g. wss://benchlink.example.com " +
+                    "(the dashboard address https://... works too; ws:// only for local tests)")
+            }
+            u = u.trimEnd('/')
+            return if (u.endsWith("/device/connect")) u else "$u/device/connect"
+        }
+
         fun fromJson(data: JsonObject, base: File = File("."), env: (String) -> String? = System::getenv, defaultHost: String? = null): Config {
             val hub = data["hub"] as? JsonObject ?: JsonObject(emptyMap())
-            var url = hub.strOrNull("url")
-            if (url == null || !(url.startsWith("ws://") || url.startsWith("wss://"))) {
-                throw ConfigException("[hub] url must be set and start with wss:// (or ws:// for local tests)")
-            }
-            if (!url.trimEnd('/').endsWith("/device/connect")) url = url.trimEnd('/') + "/device/connect"
+            val url = hubUrl(hub.strOrNull("url"))
             val logging = data["logging"] as? JsonObject ?: JsonObject(emptyMap())
             val devices = data["device"] as? JsonArray
             if (devices == null || devices.isEmpty()) throw ConfigException("at least one [[device]] section is required")
