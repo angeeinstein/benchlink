@@ -14,7 +14,8 @@ The easiest way to run the agent: one file, no installation besides Python.
    (the window toolkit) and opens `.pyzw` files with a double-click.
 2. Download
    [`benchlink-agent.pyzw`](https://github.com/angeeinstein/benchlink/releases/download/agent-latest/benchlink-agent.pyzw)
-   (release `agent-latest`, rebuilt on every change to `main`).
+   (release `agent-latest`, the newest version; every version that changed the agent also has its
+   own release `agent-v0.1.<N>` with its changes, and reports that version to the hub).
 3. Double-click it. If Windows does not know the file type: `pyw benchlink-agent.pyzw`.
 
 In the window:

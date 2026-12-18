@@ -331,27 +331,49 @@ jobs:
         run: tail -n 80 wrangler-android.log
 
   publish-android:
-    # One fixed download link for the newest app, next to its setup scripts:
-    # https://github.com/<owner>/<repo>/releases/download/android-latest/benchlink-agent.apk
+    # Every app version gets its own release, android-v0.1.<run number>, never changed afterwards;
+    # its notes list the changes under android/ since the version before. A new version is only made
+    # when something under android/ changed. android-latest is the moving pointer with the same
+    # files: the download links in the docs and the app's self-update (through the hub) use it. It
+    # is brought in line with the newest version on every run, so a re-run repairs a run that
+    # stopped half-way (.github/scripts/sync-latest-release.sh).
     # Signed with the key in the repository secrets ANDROID_KEYSTORE_BASE64 and
     # ANDROID_KEYSTORE_PASSWORD (docs/ANDROID_AGENT.md, "Signing and releases"); without them
     # nothing is published.
-    name: Publish the Android app (release android-latest)
+    name: Publish the Android app (release android-v0.1.N and android-latest)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [android, android-emulator]
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-android
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
       KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       BENCHLINK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      VERSION: 0.1.${{ github.run_number }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Signing key present?
+        with:
+          fetch-depth: 0 # tags and history: what changed since the last version
+      - name: Signing key present, new app version?
         id: key
         run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$BENCHLINK_KEYSTORE_PASSWORD" ]; then echo "ok=1" >> "$GITHUB_OUTPUT"
-          else echo "::notice::No Android signing key in the repository secrets: the app is not published (see docs/ANDROID_AGENT.md)."; fi
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$BENCHLINK_KEYSTORE_PASSWORD" ]; then
+            echo "::notice::No Android signing key in the repository secrets: the app is not published (see docs/ANDROID_AGENT.md)."; exit 0
+          fi
+          echo "key=1" >> "$GITHUB_OUTPUT"
+          prev=$(git tag -l 'android-v*' --sort=-v:refname | head -1)
+          echo "prev=$prev" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/android-v$VERSION" > /dev/null; then
+            echo "::notice::android-v$VERSION exists already (a re-run): only android-latest is brought in line."
+          elif [ -n "$prev" ] && git diff --quiet "$prev" "$GITHUB_SHA" -- android/; then
+            echo "::notice::Nothing changed under android/ since $prev: no new app version."
+          else
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-java@v4
         if: steps.key.outputs.ok
         with:
@@ -366,56 +388,115 @@ jobs:
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/benchlink.jks"
           export BENCHLINK_KEYSTORE="$RUNNER_TEMP/benchlink.jks"
           export BENCHLINK_VERSION_CODE=$GITHUB_RUN_NUMBER
-          export BENCHLINK_VERSION_NAME="0.1.$GITHUB_RUN_NUMBER"
+          export BENCHLINK_VERSION_NAME="$VERSION"
           ./gradlew --no-daemon :app:assembleRelease
           rm -f "$BENCHLINK_KEYSTORE"
           cp app/build/outputs/apk/release/app-release.apk benchlink-agent.apk
           "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs benchlink-agent.apk | head -3
           # what the app's self-update checks (docs/ANDROID_AGENT.md, "Updates")
-          printf '{"version_code": %d, "version_name": "0.1.%d", "sha256": "%s", "size": %d}\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_NUMBER" \
+          printf '{"version_code": %d, "version_name": "%s", "sha256": "%s", "size": %d}\n' "$GITHUB_RUN_NUMBER" "$VERSION" \
             "$(sha256sum benchlink-agent.apk | cut -d' ' -f1)" "$(stat -c %s benchlink-agent.apk)" > benchlink-agent.json
           cat benchlink-agent.json
-      - name: Update the android-latest release
+      - name: Release android-v${{ env.VERSION }}
         if: steps.key.outputs.ok
         env:
-          GH_TOKEN: ${{ github.token }}
+          PREV: ${{ steps.key.outputs.prev }}
         run: |
-          notes="benchlink app for Android instruments (e.g. the Rigol MHO900). Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d), version 0.1.$GITHUB_RUN_NUMBER.
-          Install and configure it over ADB with the setup script for your computer (Linux/macOS: .sh, Windows: .cmd, which runs the .ps1). See android/README.md."
-          if gh release view android-latest > /dev/null 2>&1; then
-            gh release edit android-latest --notes "$notes"
+          tag="android-v$VERSION"
+          if [ -n "$PREV" ]; then
+            changes=$(git log --no-merges --format='- %s (%h)' "$PREV..$GITHUB_SHA" -- android/ | head -50)
+            since="Changes in android/ since $PREV:"
           else
-            gh release create android-latest --title "benchlink Android app (latest)" --notes "$notes" --target "$GITHUB_SHA"
+            changes="- the first release with its own version"; since="Changes:"
           fi
-          gh release upload android-latest android/benchlink-agent.apk android/scripts/benchlink-android-setup.sh android/scripts/benchlink-android-setup.ps1 android/scripts/benchlink-android-setup.cmd --clobber
-          # the release information last, so it never names an APK that is not there yet
-          gh release upload android-latest android/benchlink-agent.json --clobber
+          notes="benchlink app $VERSION for Android instruments (e.g. the Rigol MHO900), built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d).
+          Install and configure it over ADB with the setup script for your computer (Linux/macOS: .sh, Windows: .cmd, which runs the .ps1), or update an installed app from the dashboard (App update). See android/README.md.
+
+          $since
+          $changes"
+          # a draft until all files are there (no tag yet); a draft left by an earlier, failed run is replaced
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then gh release delete "$tag" --yes; fi
+          gh release create "$tag" --draft --title "benchlink Android app $VERSION" --notes "$notes" --target "$GITHUB_SHA" \
+            android/benchlink-agent.apk android/benchlink-agent.json \
+            android/scripts/benchlink-android-setup.sh android/scripts/benchlink-android-setup.ps1 android/scripts/benchlink-android-setup.cmd
+          gh release edit "$tag" --draft=false --latest=false
+          git fetch -q --tags --force
+      - name: Bring android-latest in line with the newest version
+        if: steps.key.outputs.key
+        run: |
+          newest=$(git tag -l 'android-v*' --sort=-v:refname | head -1)
+          if [ -z "$newest" ]; then echo "no android-v* release yet"; exit 0; fi
+          v=${newest#android-v}
+          notes="The newest benchlink app for Android instruments: version $v ($newest, with its changes), built from $(git rev-parse --short "$newest^{commit}").
+          Install and configure it over ADB with the setup script for your computer (Linux/macOS: .sh, Windows: .cmd, which runs the .ps1). See android/README.md. Every version: the android-v* releases."
+          .github/scripts/sync-latest-release.sh android-latest "$newest" "benchlink Android app (latest)" "$notes" benchlink-agent.json
 
   publish-agent:
-    # One fixed download link for the newest single-file agent:
-    # https://github.com/<owner>/<repo>/releases/download/agent-latest/benchlink-agent.pyzw
-    name: Publish the single-file agent (release agent-latest)
+    # Like the app: agent-v0.1.<run number> for every version that changed something under agent/
+    # (the version is built into the file and reported to the hub), and agent-latest, the moving
+    # pointer: https://github.com/<owner>/<repo>/releases/download/agent-latest/benchlink-agent.pyzw
+    name: Publish the single-file agent (release agent-v0.1.N and agent-latest)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [agent, e2e]
     runs-on: ubuntu-latest
+    concurrency:
+      group: publish-agent
+      cancel-in-progress: false
     permissions:
       contents: write
+    env:
+      VERSION: 0.1.${{ github.run_number }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: New agent version?
+        id: changed
+        run: |
+          prev=$(git tag -l 'agent-v*' --sort=-v:refname | head -1)
+          echo "prev=$prev" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/agent-v$VERSION" > /dev/null; then
+            echo "::notice::agent-v$VERSION exists already (a re-run): only agent-latest is brought in line."
+          elif [ -n "$prev" ] && git diff --quiet "$prev" "$GITHUB_SHA" -- agent/; then
+            echo "::notice::Nothing changed under agent/ since $prev: no new agent version."
+          else
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
+        if: steps.changed.outputs.ok
         with:
           python-version: "3.13"
-      - run: python agent/tools/build_single_file.py
-      - name: Update the agent-latest release
+      - if: steps.changed.outputs.ok
+        run: python agent/tools/build_single_file.py --version "$VERSION"
+      - name: Release agent-v${{ env.VERSION }}
+        if: steps.changed.outputs.ok
         env:
-          GH_TOKEN: ${{ github.token }}
+          PREV: ${{ steps.changed.outputs.prev }}
         run: |
-          notes="benchlink agent as one file, with its window. Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d).
-          Needs Python 3.10 or newer (on Windows from python.org, which includes Tk and opens .pyzw files with a double-click).
-          See agent/README.md, section \"Single file with a window\"."
-          if gh release view agent-latest > /dev/null 2>&1; then
-            gh release edit agent-latest --notes "$notes"
+          tag="agent-v$VERSION"
+          if [ -n "$PREV" ]; then
+            changes=$(git log --no-merges --format='- %s (%h)' "$PREV..$GITHUB_SHA" -- agent/ | head -50)
+            since="Changes in agent/ since $PREV:"
           else
-            gh release create agent-latest --title "benchlink agent (latest)" --notes "$notes" --target "$GITHUB_SHA"
+            changes="- the first release with its own version"; since="Changes:"
           fi
-          gh release upload agent-latest agent/dist/benchlink-agent.pyzw --clobber
+          notes="benchlink agent $VERSION as one file, with its window, built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d).
+          Needs Python 3.10 or newer (on Windows from python.org, which includes Tk and opens .pyzw files with a double-click).
+          See agent/README.md, section \"Single file with a window\".
+
+          $since
+          $changes"
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = "true" ]; then gh release delete "$tag" --yes; fi
+          gh release create "$tag" --draft --title "benchlink agent $VERSION" --notes "$notes" --target "$GITHUB_SHA" agent/dist/benchlink-agent.pyzw
+          gh release edit "$tag" --draft=false --latest=false
+          git fetch -q --tags --force
+      - name: Bring agent-latest in line with the newest version
+        run: |
+          newest=$(git tag -l 'agent-v*' --sort=-v:refname | head -1)
+          if [ -z "$newest" ]; then echo "no agent-v* release yet"; exit 0; fi
+          v=${newest#agent-v}
+          notes="The newest benchlink agent as one file, with its window: version $v ($newest, with its changes), built from $(git rev-parse --short "$newest^{commit}").
+          Needs Python 3.10 or newer (on Windows from python.org, which includes Tk and opens .pyzw files with a double-click).
+          See agent/README.md, section \"Single file with a window\". Every version: the agent-v* releases."
+          .github/scripts/sync-latest-release.sh agent-latest "$newest" "benchlink agent (latest)" "$notes"
