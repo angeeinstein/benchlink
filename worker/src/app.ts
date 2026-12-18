@@ -293,6 +293,17 @@ app.post("/dashboard/api/device/:id/readonly", async (c) => {
   return noStoreJson({ ok: true, read_only: body.read_only });
 });
 
+/** Dismisses the device's current alert (and older ones); the events stay in Activity. */
+app.post("/dashboard/api/device/:id/alerts/ack", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const id = c.req.param("id");
+  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return noStoreJson({ ok: false, error: `unknown device '${id}'` }, 404);
+  await hub(c.env, id).acknowledgeAlerts();
+  await db.writeAudit(c.env.DB, { caller: `dashboard:${s.login}`, tool: "dashboard", device_id: id, action: "acknowledge_alerts", args: "{}", ok: true, error: null, duration_ms: 0 });
+  return noStoreJson({ ok: true });
+});
+
 /** Deletes a device, its keys and its measurement history (the audit log is kept). */
 app.post("/dashboard/api/device/:id/delete", async (c) => {
   const s = await jsonPost(c);

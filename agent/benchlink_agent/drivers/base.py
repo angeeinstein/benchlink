@@ -160,10 +160,11 @@ class Driver:
                 self.remote_screen_url = urls[0]
 
     # -- events and telemetry -------------------------------------------------------------
-    def emit_event(self, name: str, data: Any = None, level: str = "info") -> None:
+    def emit_event(self, name: str, data: Any = None, level: str = "info", clears: list[str] | None = None) -> None:
         """Queue an event for the hub (sent as soon as connected; the oldest are dropped when
-        more than MAX_PENDING_EVENTS wait). level: "info", "warning" or "alarm"."""
-        self._events.append(protocol.event(name, data, level))
+        more than MAX_PENDING_EVENTS wait). level: "info", "warning" or "alarm". clears: names of
+        earlier events this one resolves, so the dashboard no longer shows them as the device's alert."""
+        self._events.append(protocol.event(name, data, level, clears))
         del self._events[: -self.MAX_PENDING_EVENTS]
         if self._event_signal is not None:
             self._event_signal.set()

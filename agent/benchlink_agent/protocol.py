@@ -107,11 +107,15 @@ def hello(device_id: str, agent_version: str, manifest: dict, key: str | None = 
 EVENT_LEVELS = ("info", "warning", "alarm")
 
 
-def event(name: str, data: Any = None, level: str = "info") -> dict:
-    """An event message (PROTOCOL.md section 3.9). Hubs without levels ignore the field."""
+def event(name: str, data: Any = None, level: str = "info", clears: list[str] | None = None) -> dict:
+    """An event message (PROTOCOL.md section 3.9). Hubs without levels ignore the field. clears:
+    names of earlier events this one resolves (e.g. protection_reset clears protection_tripped)."""
     if level not in EVENT_LEVELS:
         raise ValueError(f"event level must be one of {EVENT_LEVELS}")
-    return {"type": "event", "name": name, "data": data, "level": level}
+    msg = {"type": "event", "name": name, "data": data, "level": level}
+    if clears:
+        msg["clears"] = list(clears)
+    return msg
 
 
 def telemetry(samples: list[tuple[float, dict]]) -> dict:

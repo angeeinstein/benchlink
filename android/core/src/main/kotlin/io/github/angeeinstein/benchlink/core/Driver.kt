@@ -185,9 +185,9 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
     val eventSignal = Channel<Unit>(Channel.CONFLATED)
 
     /** Queue an event for the hub; the oldest are dropped beyond [MAX_PENDING_EVENTS]. */
-    fun emitEvent(name: String, data: JsonElement = JsonNull, level: String = "info") {
+    fun emitEvent(name: String, data: JsonElement = JsonNull, level: String = "info", clears: List<String> = emptyList()) {
         synchronized(eventLock) {
-            events.addLast(Protocol.event(name, data, level))
+            events.addLast(Protocol.event(name, data, level, clears))
             while (events.size > MAX_PENDING_EVENTS) events.removeFirst()
         }
         eventSignal.trySend(Unit)

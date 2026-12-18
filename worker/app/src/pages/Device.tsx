@@ -6,6 +6,7 @@ import { Manage } from "./DeviceManage";
 import BLP, { type PanelDev } from "virtual:panels";
 import { api, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
 import { ContentItems, Result, Zoomable } from "../components/Content";
+import { AlertBanner } from "../components/AlertBanner";
 import { PanelMount } from "../components/PanelMount";
 import { TeleChart, type Pt } from "../components/TeleChart";
 import { ago, every, fmtChannel, isOnOff } from "../util";
@@ -80,7 +81,7 @@ export function DevicePage({ id }: { id: string }) {
               {(m?.traits ?? []).map((t) => <span class="badge" title="a shared convention this device follows">{t}</span>)}
             </div>
             {m?.description && <p class="mut desc">{m.description}</p>}
-            {alert && <div class={"alert" + (alert.level === "alarm" ? " alarm" : "")}>{alert.level}: {alert.name} · {ago(alert.ts)}</div>}
+            <AlertBanner id={id} alert={alert} onDismissed={() => { poll(); load(); }} />
           </div>
           <div class="headbtns">
             <button class="stop big" onClick={stop}>STOP</button>
@@ -336,8 +337,10 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
     try {
       const res = await run(id, a, args);
       if (res.cancelled) return;
-      // a readout shows its answer in place; the history still learns of a new reading
-      if (a.ui?.widget === "readout") { setInline(res); onRun(a, args, res, true); } else onRun(a, args, res);
+      // the answer shows next to the button (e.g. whether a reset worked); a readout only there, the
+      // others also in Output; the history still learns of a new reading
+      setInline(res);
+      onRun(a, args, res, a.ui?.widget === "readout");
     } finally { setBusy(false); }
   }
   const set = (n: string, v: string | boolean | undefined) => setVals((x) => ({ ...x, [n]: v }));

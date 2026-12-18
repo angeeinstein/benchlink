@@ -343,9 +343,14 @@ Liveness:
 
 `name`: string, max 64 characters. `data`: any JSON value, max 8 KiB serialized; a `message`
 string in `data` is shown in the dashboard. `level` (optional): `"info"` (default), `"warning"` or
-`"alarm"`; hubs that do not know levels ignore it. The hub stores the last 100 events per device,
-shows them in the dashboard (the newest warning or alarm on the device card) and returns them with
-the MCP tool `get_events`.
+`"alarm"`; hubs that do not know levels ignore it. `clears` (optional): names of earlier events this
+one resolves, e.g. `{"name": "protection_reset", "clears": ["protection_tripped"]}`. The hub stores
+the last 100 events per device and returns them with the MCP tool `get_events`.
+
+The dashboard shows a device's current alert on its card and page, not just its newest event: the
+newest alarm that no later event has cleared, else the newest such warning of the last hour. A person
+can dismiss it there (everything up to then); the events stay in Activity either way. So a device
+that resolves a condition (a protection reset, a fault gone) should send an event with `clears`.
 
 Typical uses: a setpoint refused by a hard limit (`warning`), a protection trip (`alarm`), a
 sequence finished (`info`).

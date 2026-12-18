@@ -103,9 +103,13 @@ object Protocol {
 
     val EVENT_LEVELS = listOf("info", "warning", "alarm")
 
-    fun event(name: String, data: JsonElement = JsonNull, level: String = "info"): JsonObject {
+    /** [clears]: names of earlier events this one resolves (e.g. protection_reset clears protection_tripped). */
+    fun event(name: String, data: JsonElement = JsonNull, level: String = "info", clears: List<String> = emptyList()): JsonObject {
         require(level in EVENT_LEVELS) { "event level must be one of $EVENT_LEVELS" }
-        return buildJsonObject { put("type", "event"); put("name", name); put("data", data); put("level", level) }
+        return buildJsonObject {
+            put("type", "event"); put("name", name); put("data", data); put("level", level)
+            if (clears.isNotEmpty()) put("clears", JsonArray(clears.map { JsonPrimitive(it) }))
+        }
     }
 
     fun error(code: String, message: String, id: String? = null) = buildJsonObject {

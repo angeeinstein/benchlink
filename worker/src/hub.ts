@@ -1,6 +1,7 @@
 // DeviceHub: one Durable Object per device. Holds the device's WebSocket (hibernation API),
 // stores its manifest and last_seen, queues requests (one at a time) and matches responses.
 
+import { activeAlert, parseClears } from "./alerts";
 import { DurableObject } from "cloudflare:workers";
 import * as db from "./db";
 import type { Env } from "./env";
@@ -137,6 +138,8 @@ export interface StoredEvent {
   data: JsonValue;
   /** Missing in events stored before levels existed: treat as "info". */
   level?: EventLevel;
+  /** Earlier events this one resolves (src/alerts.ts). */
+  clears?: string[];
 }
 
 function fail(error: string): Omit<DeviceResult, "duration_ms"> {
@@ -463,13 +466,19 @@ export class DeviceHub extends DurableObject<Env> {
     if (!name) throw new ProtocolError("bad_message", "event needs a name");
     let data = (msg.data ?? null) as JsonValue;
     if (JSON.stringify(data).length > MAX_EVENT_BYTES) data = { truncated: true };
-    await this.storeEvent(name, data, normalizeLevel(msg.level));
+    await this.storeEvent(name, data, normalizeLevel(msg.level), parseClears(msg.clears));
   }
 
-  private async storeEvent(name: string, data: JsonValue, level: StoredEvent["level"]): Promise<void> {
+  private async storeEvent(name: string, data: JsonValue, level: StoredEvent["level"], clears?: string[]): Promise<void> {
     const events = ((await this.ctx.storage.get<StoredEvent[]>("events")) ?? []).slice(-(MAX_EVENTS - 1));
-    events.push({ ts: new Date().toISOString(), name, data, level });
+    events.push({ ts: new Date().toISOString(), name, data, level, ...(clears ? { clears } : {}) });
     await this.ctx.storage.put("events", events);
+  }
+
+  /** A person dismissed the device's alerts in the dashboard: everything up to now is no longer shown
+   *  as the device's alert (the events themselves stay). */
+  async acknowledgeAlerts(): Promise<void> {
+    await this.ctx.storage.put("alerts_ack", new Date().toISOString());
   }
 
   private handleTelemetry(msg: Record<string, unknown>): void {
@@ -505,7 +514,7 @@ export class DeviceHub extends DurableObject<Env> {
       busy: this.busy,
       last_image_id: this.lastImageId(),
       telemetry_latest: this.latestTelemetry(),
-      last_alert: (((await this.ctx.storage.get<StoredEvent[]>("events")) ?? []).filter((e) => e.level === "warning" || e.level === "alarm").pop() ?? null),
+      last_alert: activeAlert((await this.ctx.storage.get<StoredEvent[]>("events")) ?? [], (await this.ctx.storage.get<string>("alerts_ack")) ?? null),
     };
   }
 

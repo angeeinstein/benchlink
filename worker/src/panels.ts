@@ -511,6 +511,12 @@ const BLP = (() => {
       const res = await run(dev, "reset_protection", {}, { what: "reset_protection" });
       if (res.cancelled) return;
       if (!res.ok) { m.error = res.error; if (log) log("reset_protection", {}, res); }
+      else {
+        // what the device says, next to the panel for a while: reset, nothing to reset, still a short, ...
+        const d = jsonOf(res);
+        m.note = (d && typeof d.message === "string" && d.message) || "protection reset";
+        m.noteUntil = Date.now() + 20000;
+      }
       await m.refresh();
     };
     m.canReset = () => !!(A.reset_protection && (A.reset_protection.access || "normal") !== "none");
@@ -573,6 +579,10 @@ const BLP = (() => {
     }
     return { sw, mode, update };
   }
+  /** The panel's message line: an error, else the device's last answer worth showing (for a while). */
+  function panelMsg(m) {
+    return m.error || (m.note && Date.now() < (m.noteUntil || 0) ? m.note : "");
+  }
   function protectionNode(m, log) {
     const box = el("span", { class: "prot" });
     return { node: box, update: () => {
@@ -615,7 +625,7 @@ const BLP = (() => {
         for (const id of m.ids()) block(id).update();
         prot.update();
         box.classList.toggle("off", !!m.lock());
-        msg.textContent = m.error || ""; msg.className = "pmsg " + (m.error ? "bad" : "mut");
+        msg.textContent = panelMsg(m); msg.className = "pmsg " + (m.error ? "bad" : "mut");
         age.textContent = ageText(m.lastSample);
       }, box);
       return box;
@@ -633,7 +643,7 @@ const BLP = (() => {
       const m = powerModel(dev), s = switchFor(m, p.key, ctx.log), prot = protectionNode(m, ctx.log);
       const msg = el("div", { class: "pmsg bad" });
       const box = el("div", { class: "panel pwsw", "data-panel": "power_switch" }, el("div", { class: "pw-top" }, s.sw.node, s.mode), prot.node, msg);
-      m.subscribe(() => { s.update(); prot.update(); msg.textContent = m.error || ""; }, box);
+      m.subscribe(() => { s.update(); prot.update(); msg.textContent = panelMsg(m); }, box);
       return box;
     },
   });
@@ -660,7 +670,7 @@ const BLP = (() => {
       // errors (a refused setpoint, a failed status read) as on the switch and the combined panel
       const msg = el("div", { class: "pmsg bad" });
       const box = el("div", { class: "panel pwsp", "data-panel": "power_setpoint" }, q.sp.node, msg);
-      m.subscribe(() => { q.update(); msg.textContent = m.error || ""; }, box);
+      m.subscribe(() => { q.update(); msg.textContent = panelMsg(m); }, box);
       return box;
     },
   });

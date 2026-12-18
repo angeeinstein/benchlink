@@ -476,6 +476,21 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     let cleared = false;
     for (let i = 0; i < 20 && !cleared; i++) { await devPage.waitForTimeout(300); cleared = !(await devPanel.textContent()).includes("protection tripped"); }
     check("browser: Reset protection in the panel clears it", cleared && (await api("get_status")).content[0].data.protection === null);
+    check("browser: ...and the panel says what the device answered", await until(async () => (await devPanel.textContent()).includes("SCP protection reset"), 5000), (await devPanel.textContent()).slice(0, 300));
+    // the alarm banner follows the state: protection_reset clears protection_tripped (home page and device page)
+    check("browser: the reset clears the alarm banner on the device page and the home page",
+      await until(async () => (await devAlert.count()) === 0 && (await alert.count()) === 0, 10000));
+    // a reset with nothing tripped (e.g. after an agent restart) still reports, next to the action's button
+    const resetForm = devPage.locator('form[data-action="reset_protection"]');
+    await resetForm.locator("button[type=submit]").click(); // confirm dialog accepted
+    check("browser: Reset protection in Actions shows the result next to its button", await until(async () => (await resetForm.textContent()).includes("nothing to reset"), 10000), (await resetForm.textContent()).slice(0, 300));
+    // a warning (a refused setpoint) is shown, and a person can dismiss it; it stays in the activity
+    await api("set_output", { voltage_v: 30 }); // above the hard limit (25 V): refused, a warning
+    const warn = devPage.locator(".devhead .alert:not(.alarm)");
+    check("browser: a warning shows in the banner", await until(async () => (await warn.count()) === 1 && (await warn.textContent()).includes("setpoint_refused"), 10000));
+    await warn.locator("[data-dismiss]").click();
+    check("browser: Dismiss hides it", await until(async () => (await warn.count()) === 0, 10000));
+    check("browser: ...and it stays in the device's activity", (await devPage.locator("#recent").textContent()).includes("setpoint_refused"));
     await devPage.close();
   }
   // App update card: a stand-in for the Android app's dashboard-only app_update (e2e/update_standin.py)
