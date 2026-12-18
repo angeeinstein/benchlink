@@ -158,6 +158,12 @@ class SensorsDriverTest {
         drv.handle("record_start", args("""{"rate_hz": 50}""")) // not "a recording is running already"
         drv.handle("record_stop", args("{}"))
         assertEquals(SensorsDriver.IDLE_RATE_HZ, src.rate)
+        // an emergency stop ends a recording and the fast rate with it
+        drv.handle("record_start", args("""{"rate_hz": 150}"""))
+        assertEquals(150.0, src.rate)
+        assertTrue(drv.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content.startsWith("the recording was stopped"))
+        assertEquals(SensorsDriver.IDLE_RATE_HZ, src.rate)
+        assertFailsWith<ActionException> { drv.handle("record_stop", args("{}")) }
     }
 
     @Test fun anImpossibleHeadingIsNoValueNotAnInvalidNumber() = runBlocking<Unit> {

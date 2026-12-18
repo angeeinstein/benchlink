@@ -258,8 +258,10 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
             }
         }
         action(ActionSpec("emergency_stop", "Nothing to switch off on sensors; stops a recording.", mutating = true)) {
-            synchronized(lock) { rec = null }
-            "nothing to switch off: the sensors only measure"
+            val r = synchronized(lock) { rec }
+            if (r == null) return@action "nothing to switch off: the sensors only measure"
+            discardRecording(r) // the idle rate again
+            "the recording was stopped; nothing else to switch off: the sensors only measure"
         }
     }
 
