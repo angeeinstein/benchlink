@@ -213,10 +213,14 @@ function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKep
     })();
     return () => { stop = true; };
   }, [auto, cam]);
+  // the light of the camera chosen above where it has one, else the first camera with a light (named)
+  const lightCams = (light?.input_schema?.properties?.camera?.enum as string[] | undefined) ?? [];
+  const lightCam = lightCams.includes(cam) ? cam : lightCams[0] ?? "";
   async function switchLight(on: boolean) {
     setLightState(on ? "switching on…" : "switching off…");
-    const res = await api.call(id, "set_light", { on }, { history: false });
-    setLightState(res.ok ? (on ? "light on" : "light off") : "Error: " + (res.error ?? "unknown error"));
+    const res = await api.call(id, "set_light", lightCam ? { on, camera: lightCam } : { on }, { history: false });
+    const which = lightCams.length > 1 || (cams.length > 1 && lightCam !== cam) ? ` (${lightCam})` : "";
+    setLightState(res.ok ? (on ? "light on" : "light off") + which : "Error: " + (res.error ?? "unknown error"));
   }
   async function setMode(a: Access) {
     const r = await api.setAccess(id, spec.name, a === (spec.access_default ?? access) ? null : a);
@@ -250,7 +254,7 @@ function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKep
         <div class="row bar" data-light>
           {canLight && <label class="small"><input type="checkbox" checked={withLight} onChange={(e) => setWithLight((e.target as HTMLInputElement).checked)} /> with light</label>}
           {light && <>
-            <button disabled={!online || readOnly} onClick={() => switchLight(true)}>Light on</button>
+            <button disabled={!online || readOnly} onClick={() => switchLight(true)} title={lightCam ? "the light of " + lightCam : undefined}>Light on</button>
             <button disabled={!online || readOnly} onClick={() => switchLight(false)}>Light off</button>
             <span class="mut small">{lightState || (readOnly ? "read-only: the light cannot be switched" : "")}</span>
           </>}

@@ -53,6 +53,9 @@ interface CameraSource {
 
     /** Switches the camera's light on or off and keeps it so (a phone's torch); only where [hasLight]. */
     suspend fun setLight(camera: CameraInfo, on: Boolean): Unit = throw UnsupportedOperationException("this camera has no light")
+
+    /** Whether the light is on now, also when an earlier driver switched it on (the agent restarted in the same app). */
+    fun isLightOn(camera: CameraInfo): Boolean = false
 }
 
 /**
@@ -179,7 +182,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             )) { a -> setLight(a) }
         }
         action(ActionSpec("emergency_stop", if (lit.isEmpty()) "Nothing to switch off on a camera; answers ok." else "Switches the camera's light off.", mutating = true)) {
-            val on = lights.filterValues { it }.keys
+            val on = lightsOn()
             if (on.isEmpty()) return@action if (lit.isEmpty()) "nothing to switch off: the camera only takes pictures" else "the light is off"
             val failed = mutableListOf<String>()
             for (n in on) {
@@ -187,6 +190,16 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             }
             if (failed.isNotEmpty()) throw ActionException("could not switch the light off (${failed.joinToString("; ")})")
             "light switched off"
+        }
+    }
+
+    /** Cameras whose light is on: switched on here, or (the source knows) by an earlier driver of this app. */
+    private fun lightsOn(): List<String> = lit.filter { lights[it] == true || source.isLightOn(cameras.getValue(it)) }
+
+    /** The agent stops or restarts: no light stays on without a driver that can switch it off. */
+    override suspend fun close() {
+        for (n in lightsOn()) {
+            try { lock.withLock { source.setLight(cameras.getValue(n), false) }; lights[n] = false } catch (e: Exception) { Log.w(tag, "could not switch the light of $n off: ${e.message}") }
         }
     }
 

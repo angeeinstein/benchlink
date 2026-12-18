@@ -54,6 +54,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray =
         take(camera, maxW, maxH, quality, warmupS, rotation, false)
 
+    override fun isLightOn(camera: CameraInfo): Boolean = torch[camera.id] == true
+
     /** Android 6+: a camera with a flash LED can light the picture ([light]) and be switched on as a torch. */
     override fun hasLight(camera: CameraInfo): Boolean = Build.VERSION.SDK_INT >= 23 && try {
         mgr.getCameraCharacteristics(camera.id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true

@@ -48,7 +48,9 @@ class CameraDriverTest {
         val calls = mutableListOf<String>()
         override fun cameras() = listOf(CameraInfo("0", "back"), CameraInfo("1", "front"))
         override fun hasLight(camera: CameraInfo) = camera.id == "0"
-        override suspend fun setLight(camera: CameraInfo, on: Boolean) { calls += "light ${camera.id} $on" }
+        val on = mutableMapOf<String, Boolean>() // the phone's torch state: outlives a driver, as PhoneCamera's
+        override suspend fun setLight(camera: CameraInfo, on: Boolean) { calls += "light ${camera.id} $on"; this.on[camera.id] = on }
+        override fun isLightOn(camera: CameraInfo) = on[camera.id] == true
         override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray {
             calls += "take ${camera.id}"
             return jpeg(64, 48)
@@ -80,6 +82,19 @@ class CameraDriverTest {
         assertEquals("light switched off", d.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
         assertEquals("the light is off", d.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
         assertEquals(listOf("take 0 light=true", "take 1", "light 0 true", "light 0 false"), phone.calls)
+    }
+
+    @Test fun aLightLeftOnByAnEarlierDriverIsSwitchedOff() = runBlocking<Unit> {
+        // the agent restarts in the same app: a new driver, the torch still on
+        val phone = LitPhone()
+        CameraDriver("cam", cfg(), phone).handle("set_light", args("""{"on": true}"""))
+        val d2 = CameraDriver("cam", cfg(), phone)
+        assertEquals("light switched off", d2.handle("emergency_stop", args("{}"))[0]["text"]!!.jsonPrimitive.content)
+        assertEquals(false, phone.on["0"])
+        // and a driver that stops switches its light off
+        d2.handle("set_light", args("""{"on": true}"""))
+        d2.close()
+        assertEquals(false, phone.on["0"])
     }
 
     @Test fun aCameraWithoutALightHasNoLightAction() {
