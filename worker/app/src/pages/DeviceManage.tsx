@@ -4,14 +4,9 @@ import { api, type Access, type ActionSpec, type DeviceDetail } from "../api";
 import { NewKey, type NewKeyInfo } from "../components/NewKey";
 import { navigate } from "../router";
 import { ago } from "../util";
+import { ACCESS_LABEL as LABEL, human } from "../labels";
 
 const ORDER: Access[] = ["normal", "explicit", "dashboard", "none"];
-const LABEL: Record<Access, string> = {
-  normal: "Claude freely",
-  explicit: "Claude only when you ask",
-  dashboard: "only you, in the dashboard",
-  none: "nobody (off)",
-};
 
 export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: boolean; onChange: () => void }) {
   const id = d.device.id;
@@ -30,7 +25,7 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
     setBusy(true);
     try {
       const r = await api.newKey(id);
-      if (r.ok && "key" in r) { setNewKey({ device_id: r.device_id, key: r.key, label: r.label, hub_url: r.hub_url }); setMsg(null); onChange(); }
+      if (r.ok && "key" in r) { setNewKey({ device_id: r.device_id, key: r.key, label: r.label, hub_url: r.hub_url, existing: true }); setMsg(null); onChange(); }
       else setMsg({ text: r.error ?? "failed", err: true });
     } finally { setBusy(false); }
   }
@@ -61,7 +56,7 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
 
       {actions.length > 0 && (
         <details class="group">
-          <summary>Who may run what <span class="mut">({actions.filter((a) => a.access_default).length || "none"} changed)</span></summary>
+          <summary>Who may run what <span class="mut">({actions.filter((a) => a.access_default).length ? actions.filter((a) => a.access_default).length + " changed by you" : "all at the device's defaults"})</span></summary>
           <p class="mut small">Stricter than the device's own level is always possible; looser only as far as the device allows (e.g. a camera's free mode). Changes are in the audit log. The emergency stop is always allowed.</p>
           <div class="acctable">{actions.map((a) => <AccessRow id={id} a={a} onDone={done} />)}</div>
         </details>
@@ -99,11 +94,11 @@ function AccessRow({ id, a, onDone }: { id: string; a: ActionSpec; onDone: (r: {
   const options = ORDER.filter((x) => ORDER.indexOf(x) >= ORDER.indexOf(floor));
   async function set(v: Access) {
     const r = await api.setAccess(id, a.name, v === declared ? null : v);
-    onDone(r, `'${a.name}': ${LABEL[("access" in r && r.access) || v]}.`);
+    onDone(r, `${a.ui?.label ?? human(a.name)}: ${LABEL[("access" in r && r.access) || v]}.`);
   }
   return (
     <label class="accrow" data-access={a.name}>
-      <span class="mono" title={a.name}>{a.name}{a.access_default && <span class="badge">your setting</span>}</span>
+      <span class="accname" title={a.name}>{a.ui?.label ?? human(a.name)} <span class="mono mut small">{a.name}</span>{a.access_default && <span class="badge">your setting</span>}</span>
       <select value={current} onChange={(e) => set((e.target as HTMLSelectElement).value as Access)}>
         {options.map((x) => <option value={x}>{LABEL[x]}{x === declared ? " (device default)" : ""}</option>)}
       </select>

@@ -1,7 +1,9 @@
 // Shell: top bar (brand, page title, emergency stop for everything), the pages, and the bottom
 // navigation on phones (in the top bar on wide screens).
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, NotLoggedIn, onConnection, type Me } from "./api";
+import { api, loginUrl, NotLoggedIn, onConnection, onSignedOut, type Me } from "./api";
+import { errText } from "./util";
+import { stopSummary } from "./labels";
 import { useRoute } from "./router";
 import { ActivityPage } from "./pages/Activity";
 import { BenchPage } from "./pages/Bench";
@@ -27,7 +29,10 @@ export function App() {
   const [error, setError] = useState("");
   const [stopMsg, setStopMsg] = useState("");
   const [offline, setOffline] = useState(false);
+  const [signedOut, setSignedOut] = useState(false);
+  const [stopping, setStopping] = useState(false);
   useEffect(() => onConnection((ok) => setOffline(!ok)), []);
+  useEffect(() => onSignedOut(() => setSignedOut(true)), []);
   // while there is no connection, ask every 5 s (pages that do not poll would not notice it is back)
   useEffect(() => {
     if (!offline) return;
@@ -37,20 +42,21 @@ export function App() {
   }, [offline]);
   useEffect(() => {
     api.me().then(setMe, (err) => {
-      if (err instanceof NotLoggedIn) location.href = "/";
-      else setError(String(err));
+      if (err instanceof NotLoggedIn) location.href = loginUrl();
+      else setError(errText(err));
     });
   }, []);
   const tab = TABS.find((t) => path === t.path || path.startsWith(t.path + "/")) ?? (path === "/" ? TABS[0] : null);
 
   async function stopAll() {
-    if (!confirm("Emergency stop ALL devices?")) return;
+    if (stopping || !confirm("Emergency stop ALL devices?")) return;
+    setStopping(true);
     setStopMsg("Stopping all devices…");
-    const r = await api.estop("all");
-    if (!r.ok && !("results" in r && r.results)) { setStopMsg("Emergency stop failed: " + (r.error ?? "unknown error")); return; }
-    const res = ("results" in r && r.results) || {};
-    const failed = Object.entries(res).filter(([, x]) => !x.ok);
-    setStopMsg(failed.length ? "Emergency stop FAILED for " + failed.map(([id, x]) => id + " (" + x.error + ")").join(", ") : "Emergency stop sent to " + (Object.keys(res).length || "no") + " devices.");
+    try {
+      const r = await api.estop("all");
+      if (!r.ok && !("results" in r && r.results)) { setStopMsg("Emergency stop FAILED: " + (r.error ?? "unknown error")); return; }
+      setStopMsg(stopSummary(("results" in r && r.results) || {}));
+    } finally { setStopping(false); }
   }
 
   let page;
@@ -70,12 +76,13 @@ export function App() {
         <a class="brand" href="/app/devices" aria-label="benchlink: all devices"><img src="/app/icon.svg" alt="" width="28" height="28" />benchlink</a>
         <nav aria-label="Main">{TABS.map((t) => <a href={"/app" + t.path} class={tab === t ? "cur" : ""}>{t.label}</a>)}</nav>
         <span class="grow" />
-        <button class="stop stopall" onClick={stopAll} title="Emergency stop for every device">STOP ALL</button>
+        <button class="stop stopall" onClick={stopAll} disabled={stopping} title="Emergency stop for every device">STOP ALL</button>
         {me && <UserMenu me={me} />}
       </header>
       {offline && <div class="offline" role="alert">No connection to benchlink. Values on this page may be old; it reconnects by itself.</div>}
+      {signedOut && <div class="offline" role="alert" data-signed-out>Your sign-in has expired, so this page no longer updates. <a href={loginUrl()}>Sign in again</a></div>}
       <main>
-        {stopMsg && <div class={"notice" + (stopMsg.includes("FAILED") || stopMsg.includes("failed") ? " err" : "")} role="status">{stopMsg} <button onClick={() => setStopMsg("")} style="min-height:28px;padding:2px 8px">✕</button></div>}
+        {stopMsg && <div class={"notice stopmsg" + (stopMsg.includes("FAILED") ? " err" : "")} role="status"><span>{stopMsg}</span> <button class="x" onClick={() => setStopMsg("")} aria-label="Close">✕</button></div>}
         {page}
       </main>
       <nav class="tabs" aria-label="Main">

@@ -1,6 +1,22 @@
 // What an action returned: text, images, JSON; waveforms and other series are also plotted.
 import { useEffect, useState } from "preact/hooks";
 import type { CallResult, ContentItem } from "../api";
+import { human, valueText } from "../labels";
+
+/** A result object as label/value rows (one nested level, e.g. "Out1 · voltage"); null where a table
+ *  would not help (not an object, too many entries, deeper nesting): then the JSON is shown. */
+export function tableRows(d: unknown): [string, string][] | null {
+  if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+  const rows: [string, string][] = [];
+  const simple = (v: unknown) => v === null || typeof v !== "object" || (Array.isArray(v) && v.length <= 8 && v.every((x) => x === null || typeof x !== "object"));
+  for (const [k, v] of Object.entries(d as Record<string, unknown>)) {
+    if (simple(v)) rows.push([human(k), valueText(v)]);
+    else if (!Array.isArray(v) && Object.values(v as object).every(simple)) for (const [k2, v2] of Object.entries(v as Record<string, unknown>)) rows.push([human(k) + " · " + k2.replace(/_/g, " "), valueText(v2)]);
+    else if (Array.isArray(v)) rows.push([human(k), `${v.length} values`]);
+    else return null;
+  }
+  return rows.length && rows.length <= 40 ? rows : null;
+}
 
 type Series = { t_s: number[]; v: (number | null)[]; v_lo?: (number | null)[] };
 const num = (x: unknown): x is number => typeof x === "number";
@@ -82,10 +98,16 @@ export function ContentItems({ items }: { items: ContentItem[] }) {
         if (c.type === "image") return <Zoomable src={`data:${c.mime_type};base64,${c.data}`} alt="image from the device" />;
         const series = findSeries(c.data);
         const txt = JSON.stringify(c.data, null, 2);
+        const rows = tableRows(c.data);
         return (
           <>
             {series && <SeriesPlot s={series} />}
-            {txt.length > 1500 ? <details><summary class="mut">JSON ({txt.length} characters)</summary><pre class="mono">{txt}</pre></details> : <pre class="mono">{txt}</pre>}
+            {rows ? (
+              <>
+                <table class="kv"><tbody>{rows.map(([k, v]) => <tr><th>{k}</th><td>{v}</td></tr>)}</tbody></table>
+                <details><summary class="mut small">Raw data</summary><pre class="mono">{txt}</pre></details>
+              </>
+            ) : txt.length > 1500 ? <details><summary class="mut">Data ({txt.length} characters)</summary><pre class="mono">{txt}</pre></details> : <pre class="mono">{txt}</pre>}
           </>
         );
       })}

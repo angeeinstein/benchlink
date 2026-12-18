@@ -470,7 +470,9 @@ def bench_check(admin: "Browser", csrf: str) -> None:
 def app_check(admin: "Browser", csrf: str) -> None:
     """The dashboard app under /app (worker/app) and the JSON API it uses."""
     st, hdrs, _ = Browser().request("GET", HUB + "/app/devices")
-    check("app: without a login /app sends you to the login", st == 302 and hdrs.get("Location", "").endswith("/login"), str(st))
+    # ... and back to the page that was asked for after it (nextpath.ts)
+    check("app: without a login /app sends you to the login", st == 302 and hdrs.get("Location", "").endswith("/login?next=%2Fapp%2Fdevices"),
+          f"{st} {hdrs.get('Location')}")
     st, hdrs, body = admin.request("GET", HUB + "/app/devices")
     page = body.decode()
     asset = re.search(r'src="(/app/assets/[^"]+\.js)"', page)

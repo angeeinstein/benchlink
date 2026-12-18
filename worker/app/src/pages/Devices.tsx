@@ -2,20 +2,23 @@
 import { AlertBanner } from "../components/AlertBanner";
 import { useEffect, useState } from "preact/hooks";
 import { api, imageUrl, type DeviceSummary } from "../api";
-import { NewKey, type NewKeyInfo } from "../components/NewKey";
-import { ago, every, fmtChannel, isOnOff } from "../util";
+import { DeviceTypeSelect, guessType, NewKey, type DeviceType, type NewKeyInfo } from "../components/NewKey";
+import { ago, errText, every, fmtChannel, isOnOff } from "../util";
 
 export function DevicesPage() {
   const [devices, setDevices] = useState<DeviceSummary[] | null>(null);
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState<Record<string, string>>({});
-  useEffect(() => every(3000, () => api.devices().then((d) => { setDevices(d); setErr(""); }, (e) => setErr(String(e)))), []);
+  useEffect(() => every(3000, () => api.devices().then((d) => { setDevices(d); setErr(""); }, (e) => setErr(errText(e)))), []);
 
   async function stop(id: string) {
     setMsg((m) => ({ ...m, [id]: "stopping…" }));
     const r = await api.estop(id);
     const res = "results" in r && r.results ? r.results[id] : r;
-    setMsg((m) => ({ ...m, [id]: res && res.ok ? "stopped" : "stop FAILED: " + (res?.error ?? "unknown error") }));
+    const text = res && res.ok ? "Stopped ✓ " + new Date().toLocaleTimeString()
+      : /offline/i.test(res?.error ?? "") ? "Offline: benchlink cannot reach it, check it on the bench."
+      : "Stop FAILED: " + (res?.error ?? "unknown error");
+    setMsg((m) => ({ ...m, [id]: text }));
   }
 
   const [newKey, setNewKey] = useState<NewKeyInfo | null>(null);
@@ -28,7 +31,16 @@ export function DevicesPage() {
       {err && <div class="notice err">{err}</div>}
       {newKey && <NewKey info={newKey} onClose={() => setNewKey(null)} />}
       {adding && <AddDevice onAdded={(k) => { setNewKey(k); setAdding(false); api.devices().then(setDevices, () => {}); }} onCancel={() => setAdding(false)} />}
-      {!devices.length && !adding && !newKey && <div class="empty">No devices yet. <button type="button" class="primary" onClick={() => setAdding(true)}>Add your first device</button></div>}
+      {!devices.length && !adding && !newKey && (
+        <div class="empty firstrun">
+          <p><b>No devices yet.</b> Two steps to get started:</p>
+          <ol>
+            <li>Add a device here and download its configuration file. Open it in the benchlink agent on a PC, or in the benchlink app on the instrument or phone.</li>
+            <li>Add benchlink to Claude as a connector with this address: <code>{location.origin + "/mcp"}</code></li>
+          </ol>
+          <button type="button" class="primary" onClick={() => setAdding(true)}>Add your first device</button>
+        </div>
+      )}
       <div class="cards">
         {devices.map((d) => {
           const chans = d.telemetry_channels.length ? d.telemetry_channels : Object.keys(d.telemetry_latest?.values ?? {}).map((name) => ({ name }));
@@ -36,11 +48,12 @@ export function DevicesPage() {
             <section class="card dev" data-device={d.id}>
               <div class="head">
                 <span class={"dot" + (d.online ? " on" : "")} title={d.online ? "online" : "offline"} />
-                <a href={"/app/devices/" + encodeURIComponent(d.id)}>{d.id}</a>
+                {/* the label (a person's name for it) is the title; the id (Claude's name for it) below */}
+                <a href={"/app/devices/" + encodeURIComponent(d.id)}>{d.label || d.id}</a>
                 {d.read_only && <span class="mut" style="font-size:12px">read-only</span>}
               </div>
-              <div class="meta mut">{[d.label, d.vendor && d.model ? d.vendor + " " + d.model : d.model].filter(Boolean).join(" · ") || "never connected"}
-                {" · "}{d.online ? <span class="ok">online</span> : <>offline, seen {ago(d.last_seen)}</>}</div>
+              <div class="meta mut">{d.label && <span class="mono">{d.id}</span>}{d.label && " · "}{[d.vendor && d.model ? d.vendor + " " + d.model : d.model].filter(Boolean).join(" · ")}
+                {d.model && " · "}{d.online ? <span class="ok">online</span> : d.last_seen ? <>offline, seen {ago(d.last_seen)}</> : <>waiting for its first connection</>}</div>
               {d.last_image_id != null && <img class="thumb" src={imageUrl(d.id, d.last_image_id)} alt={"last picture of " + d.id} loading="lazy" />}
               {d.telemetry_latest && (
                 <div class="ros">
@@ -50,7 +63,7 @@ export function DevicesPage() {
                 </div>
               )}
               <AlertBanner id={d.id} alert={d.last_alert} onDismissed={() => api.devices().then(setDevices, () => {})} />
-              {msg[d.id] && <div class={msg[d.id].includes("FAILED") ? "bad" : "mut"} role="status">{msg[d.id]}</div>}
+              {msg[d.id] && <div class={msg[d.id].includes("FAILED") ? "bad" : msg[d.id].startsWith("Stopped") ? "ok" : "mut"} role="status">{msg[d.id]}</div>}
               <div class="actions">
                 <a class="btn" href={"/app/devices/" + encodeURIComponent(d.id)}>Open</a>
                 <button class="stop" onClick={() => stop(d.id)}>STOP</button>
@@ -66,6 +79,7 @@ export function DevicesPage() {
 function AddDevice({ onAdded, onCancel }: { onAdded: (k: NewKeyInfo) => void; onCancel: () => void }) {
   const [id, setId] = useState("");
   const [label, setLabel] = useState("");
+  const [type, setType] = useState<DeviceType | "">("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(ev: Event) {
@@ -73,7 +87,7 @@ function AddDevice({ onAdded, onCancel }: { onAdded: (k: NewKeyInfo) => void; on
     setBusy(true);
     try {
       const r = await api.addDevice(id.trim(), label.trim());
-      if (r.ok && "key" in r) onAdded({ device_id: r.device_id, key: r.key, label: r.label, hub_url: r.hub_url });
+      if (r.ok && "key" in r) onAdded({ device_id: r.device_id, key: r.key, label: r.label, hub_url: r.hub_url, type: type || guessType(r.device_id) });
       else setErr(r.error ?? "failed");
     } finally { setBusy(false); }
   }
@@ -81,11 +95,12 @@ function AddDevice({ onAdded, onCancel }: { onAdded: (k: NewKeyInfo) => void; on
     <section class="card adddev">
       <h2>Add a device</h2>
       <form onSubmit={submit}>
+        <label>What is it? <DeviceTypeSelect value={type || guessType(id)} onChange={setType} /></label>
         <label>Device id <input type="text" value={id} onInput={(e) => setId((e.target as HTMLInputElement).value.toLowerCase())} placeholder="e.g. mho934" pattern="[a-z0-9][a-z0-9_\-]{0,63}" required autoFocus autocapitalize="off" autocorrect="off" spellcheck={false} /></label>
         <label>Label (optional) <input type="text" value={label} onInput={(e) => setLabel((e.target as HTMLInputElement).value)} placeholder="e.g. scope on the left bench" maxLength={100} /></label>
         {err && <div class="bad" role="alert">{err}</div>}
-        <div class="row"><button class="primary" disabled={busy}>Add device and create key</button><button type="button" onClick={onCancel}>Cancel</button></div>
-        <span class="mut small">Lowercase letters, digits, '-' and '_'. The key is shown once; the device connects with it.</span>
+        <span class="mut small">The id is the device's name in benchlink and for Claude: lowercase letters, digits, '-' and '_'.</span>
+        <div class="row"><button class="primary" disabled={busy}>Add device</button><button type="button" onClick={onCancel}>Cancel</button></div>
       </form>
     </section>
   );

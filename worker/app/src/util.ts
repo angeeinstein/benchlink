@@ -8,3 +8,9 @@ export function every(ms: number, fn: () => void): () => void {
   document.addEventListener("visibilitychange", v);
   return () => { clearInterval(t); document.removeEventListener("visibilitychange", v); };
 }
+
+/** An error for display: its message, without "Error:"; no answer at all reads as no connection. */
+export function errText(e: unknown): string {
+  if (e instanceof TypeError) return "No connection to benchlink. It retries by itself.";
+  return e instanceof Error ? e.message : String(e);
+}

@@ -52,7 +52,25 @@ export interface BenchDetail {
   limits: { columns: number; max_tiles: number; max_tile_rows: number; max_rows: number; max_frames: number };
 }
 
-export class NotLoggedIn extends Error {}
+export class NotLoggedIn extends Error { constructor() { super("Your sign-in has expired."); } }
+/** An answer other than 2xx; status 404: the device or bench does not exist (any more). */
+export class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
+
+// -- sign-in: a 401 from any request (the session lasts 12 h) shows one notice to sign in again --
+let signedOut = false;
+const outListeners = new Set<() => void>();
+function setSignedOut() {
+  if (signedOut) return;
+  signedOut = true;
+  for (const l of outListeners) l();
+}
+/** Calls fn once the sign-in has expired; returns the unsubscribe. */
+export function onSignedOut(fn: () => void): () => void { outListeners.add(fn); if (signedOut) fn(); return () => { outListeners.delete(fn); }; }
+/** The login that leads back to this page. */
+export const loginUrl = () => {
+  const l = (globalThis as { location?: { pathname: string; search: string } }).location;
+  return "/login?next=" + encodeURIComponent(l ? l.pathname + l.search : "/app/devices");
+};
 
 // -- connection: whether the last request reached benchlink (the app shows a notice when not) --
 let reachable = true;
@@ -78,8 +96,8 @@ async function tracked(input: string, init?: RequestInit): Promise<Response> {
 
 async function get<T>(path: string): Promise<T> {
   const r = await tracked(path, { headers: { Accept: "application/json" } });
-  if (r.status === 401) throw new NotLoggedIn();
-  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  if (r.status === 401) { setSignedOut(); throw new NotLoggedIn(); }
+  if (!r.ok) throw new HttpError(r.status, r.status === 404 ? "not found" : `benchlink answered with an error (HTTP ${r.status}). Try again in a moment.`);
   return (await r.json()) as T;
 }
 
@@ -87,16 +105,19 @@ let csrf = "";
 async function post<T>(path: string, body: unknown): Promise<T | CallResult> {
   try {
     const r = await tracked(path, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify(body) });
-    if (r.status === 401) return { ok: false, auth: true, error: "not logged in: reload the page" };
+    if (r.status === 401) { setSignedOut(); return { ok: false, auth: true, error: "Your sign-in has expired: sign in again." }; }
     return (await r.json()) as T;
   } catch (err) {
-    return { ok: false, error: "network error: " + String(err) };
+    // the request may have arrived although its answer did not: never claim that nothing happened
+    return { ok: false, error: "No answer from benchlink (connection lost?): it may or may not have been carried out. Check the device's state or Activity before trying again." };
   }
 }
 
 export const api = {
   async me(): Promise<Me> { const m = await get<Me>("/dashboard/api/me"); csrf = m.csrf; return m; },
   devices: () => get<DeviceSummary[]>("/dashboard/api/devices"),
+  /** One device's card data (state, newest values, alert): the device page polls it. */
+  deviceSummary: (id: string) => get<DeviceSummary[]>("/dashboard/api/devices?id=" + encodeURIComponent(id)).then((x) => x[0] ?? null),
   activity: (q: { device?: string; caller?: string; errors?: boolean; source?: string; limit?: number }) => {
     const p = new URLSearchParams();
     if (q.source) p.set("source", q.source);
