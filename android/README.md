@@ -123,8 +123,12 @@ USB serial adapter and an OTG cable, Android 5 or later): a device with `driver 
   WCH CH340/CH341 and FTDI. Prolific PL2303 is not supported. The chip set-ups follow the published
   protocols but have not been tried with every adapter yet: if one does not work, say which.
 - With `scpi = true`: the `scpi` action and `identify`, as for a LAN instrument. Always: `send_line`,
-  `query_line` (a line out, the answer back), `read_lines` (what the device prints by itself, up to
-  30 s) and `get_info`. Lines end with `\n`; answers may end with `\r\n`.
+  `query_line` (a line out, the answer back; up to 25 s), `read_lines` (what the device prints by
+  itself, up to 25 s) and `get_info`. Lines end with `\n`; answers may end with `\r\n`. Without
+  `scpi`, every answer is a text line (no IEEE 488.2 blocks), also one that starts with `#`.
+- `emergency_stop` sends `emergency_stop_commands` without waiting for what runs on the port: a
+  running `read_lines` or query ends with an error. Before a command, what a device prints by itself
+  is skipped for at most 0.1 s, so a device that prints without pause can still be told to stop.
 - When the adapter is connected, Android asks whether benchlink may use it (or tap *Allow USB device*
   in the app); after that the device works in the background.
 

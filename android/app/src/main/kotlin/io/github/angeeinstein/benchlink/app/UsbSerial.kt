@@ -31,7 +31,7 @@ class UsbSerialTransport(private val ctx: Context, private val settings: SerialS
     private var inEp: UsbEndpoint? = null
     private var outEp: UsbEndpoint? = null
     private var chip = Chip.CDC
-    private val raw = ByteArray(16 * 1024)
+    private val raw = ByteArray(1024) // one packet (at most 512 bytes at high speed)
 
     override val name: String get() = device?.let { "USB serial ${chip.label} ${hex(it.vendorId)}:${hex(it.productId)}" } ?: "USB serial"
     override val isOpen: Boolean get() = conn != null && device?.let { d -> usb?.deviceList?.values?.any { it.deviceName == d.deviceName } } == true
@@ -59,22 +59,25 @@ class UsbSerialTransport(private val ctx: Context, private val settings: SerialS
     override suspend fun read(buf: ByteArray, timeoutMs: Int): Int = withContext(Dispatchers.IO) {
         val c = conn ?: throw IOException("not connected")
         val ep = inEp!!
-        if (!isOpen) return@withContext -1
-        val want = if (chip == Chip.FTDI) minOf(raw.size, buf.size + buf.size / ep.maxPacketSize * 2 + 2) else minOf(raw.size, buf.size)
-        val n = c.bulkTransfer(ep, raw, want, timeoutMs.coerceAtLeast(1))
-        if (n <= 0) return@withContext if (isOpen) 0 else -1
-        if (chip != Chip.FTDI) {
-            System.arraycopy(raw, 0, buf, 0, n)
-            return@withContext n
-        }
-        // FTDI: every packet starts with two status bytes
+        val mps = ep.maxPacketSize
+        require(buf.size >= mps) { "read buffer smaller than a USB packet" }
+        // One packet per transfer: a transfer of several packets that times out returns -1 and loses
+        // the packets it already had. After the first packet, the ones right behind it (1 ms).
+        val skip = if (chip == Chip.FTDI) 2 else 0 // FTDI: every packet starts with two status bytes
+        val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(1) * 1_000_000L
         var out = 0
-        var i = 0
-        while (i < n) {
-            val end = minOf(n, i + ep.maxPacketSize)
-            val len = end - i - 2
-            if (len > 0) { System.arraycopy(raw, i + 2, buf, out, len); out += len }
-            i = end
+        while (buf.size - out >= mps) {
+            val wait = if (out > 0) 1 else ((deadline - System.nanoTime()) / 1_000_000).toInt()
+            if (wait <= 0) break
+            val n = c.bulkTransfer(ep, raw, mps, wait)
+            if (n < 0) {
+                // a timeout, or the adapter is gone (unplugged)
+                if (out == 0 && !isOpen) return@withContext -1
+                break
+            }
+            val len = n - skip
+            if (len > 0) { System.arraycopy(raw, skip, buf, out, len); out += len }
+            if (n < mps && out > 0) break // a short packet ends what the adapter has now
         }
         out
     }
@@ -174,14 +177,15 @@ class UsbSerialTransport(private val ctx: Context, private val settings: SerialS
         out(0xa1, 0, 0)
         ch34xBaud(c)
         inp(0x95, 0x2518)
+        out(0x9a, 0x2518, 0x80 or 0x40 or 0x03) // 8N1 while setting up
         var lcr = 0x80 or 0x40 or (settings.dataBits - 5)
         lcr = lcr or when (settings.parity) { "odd" -> 0x08; "even" -> 0x18; "mark" -> 0x28; "space" -> 0x38; else -> 0 }
         if (settings.stopBits == 2) lcr = lcr or 0x04
-        out(0x9a, 0x2518, lcr)
         inp(0x95, 0x0706)
         out(0xa1, 0x501f, 0xd90a)
         ch34xBaud(c)
-        out(0xa4, ((1 shl 5) or (1 shl 6)).inv() and 0xff, 0) // DTR and RTS on (active low)
+        out(0x9a, 0x2518, lcr) // after the init requests, as usb-serial-for-android does
+        out(0xa4, ((1 shl 5) or (1 shl 6)).inv() and 0xffff, 0) // DTR and RTS on (active low)
     }
 
     private fun ch34xBaud(c: UsbDeviceConnection) {
@@ -239,7 +243,12 @@ class UsbSerialTransport(private val ctx: Context, private val settings: SerialS
 
         fun hex(v: Int) = String.format(java.util.Locale.ROOT, "%04x", v)
 
-        private fun hasCdcData(d: UsbDevice) = (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_CDC_DATA }
+        /** A CDC data interface, and no CDC control interface other than ACM (not a USB network adapter, CDC-ECM/NCM). */
+        private fun hasCdcData(d: UsbDevice): Boolean {
+            val ifaces = (0 until d.interfaceCount).map { d.getInterface(it) }
+            return ifaces.any { it.interfaceClass == UsbConstants.USB_CLASS_CDC_DATA } &&
+                ifaces.none { it.interfaceClass == UsbConstants.USB_CLASS_COMM && it.interfaceSubclass != 2 }
+        }
 
         fun chipOf(d: UsbDevice): Chip = if (hasCdcData(d)) Chip.CDC else VENDOR_CHIPS[d.vendorId] ?: Chip.CDC
 

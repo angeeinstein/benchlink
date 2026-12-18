@@ -1,6 +1,9 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -50,6 +53,34 @@ class SerialDriverTest {
         assertTrue(lines.size >= 3 && lines.all { it.startsWith("tick ") }, "lines: $lines")
         assertEquals(lines.size, r["count"]!!.jsonPrimitive.int)
         d.handle("send_line", args("""{"text": "STREAM OFF"}"""))
+        d.close()
+    }
+
+    @Test fun emergencyStopDoesNotWaitForALongRead() = runBlocking<Unit> {
+        val d = Drivers.create(dev("emergency_stop_commands" to listOf("OUTP OFF")))
+        d.handle("scpi", args("""{"command": "VOLT 5"}"""))
+        val reading = async { runCatching { d.handle("read_lines", args("""{"seconds": 20}""")) } }
+        delay(300)
+        val t0 = System.nanoTime()
+        d.handle("emergency_stop", null)
+        assertTrue(System.nanoTime() - t0 < 2_000_000_000L, "the stop waited for read_lines")
+        val e = withTimeout(2000) { reading.await() }.exceptionOrNull()
+        assertTrue(e is ActionException && "emergency stop" in e.message!!, "read_lines: $e")
+        assertEquals("0.0", text(d.handle("query_line", args("""{"text": "VOLT?"}"""))))
+        d.close()
+    }
+
+    @Test fun aDeviceThatPrintsWithoutPauseCanStillBeTold() = runBlocking<Unit> {
+        val d = Drivers.create(dev("scpi" to false))
+        d.handle("send_line", args("""{"text": "STREAM FAST"}"""))
+        withTimeout(5000) { d.handle("send_line", args("""{"text": "STREAM OFF"}""")) }
+        d.close()
+    }
+
+    @Test fun withoutScpiAHashIsJustText() = runBlocking<Unit> {
+        val d = Drivers.create(dev("scpi" to false))
+        assertEquals("#ERR", text(d.handle("query_line", args("""{"text": "#ERR?"}"""))))
+        assertEquals("#12 ready", text(d.handle("query_line", args("""{"text": "#12 ready?"}"""))))
         d.close()
     }
 
