@@ -23,16 +23,19 @@ class AppUpdateStandIn(Driver):
     async def emergency_stop(self):
         return protocol.text("nothing to stop")
 
-    @action("app_update", "Update the benchlink app (stand-in).",
-            {"type": "object", "properties": {"install": {"type": "boolean", "default": False}}, "additionalProperties": False},
-            mutating=True, access="dashboard", ui={"group": "App"})
-    async def app_update(self, install: bool = False):
-        info = {"installed": {"version_code": 154, "version_name": "0.1.154"}, "latest": {"version_code": 160, "version_name": "0.1.160"}, "newer": True}
-        if install:
-            info.update(status="waiting for Install to be tapped on the instrument",
-                        note="Android's installer is open on the instrument's screen: tap Install there or in the remote screen.")
-        return protocol.json_content(info)
+    def _info(self) -> dict:
+        return {"installed": {"version_code": 154, "version_name": "0.1.154"}, "latest": {"version_code": 160, "version_name": "0.1.160"}, "newer": True}
 
+    @action("app_update_check", "Compare the app's versions (stand-in).", access="dashboard", ui={"group": "App"})
+    async def app_update_check(self):
+        return protocol.json_content(self._info())
+
+    @action("app_update", "Update the benchlink app (stand-in).", mutating=True, access="dashboard", ui={"group": "App"})
+    async def app_update(self):
+        info = self._info()
+        info.update(status="waiting for Install to be tapped on the instrument",
+                    note="Android's installer is open on the instrument's screen: tap Install there or in the remote screen.")
+        return protocol.json_content(info)
 
 DRIVERS["app_update_standin"] = AppUpdateStandIn
 sys.argv = [sys.argv[0], "-c", sys.argv[1]]

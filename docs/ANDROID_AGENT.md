@@ -121,7 +121,7 @@ The app checks a configuration before saving it (a broken one is refused, the ol
 answers in the broadcast result. The scripts are `android/scripts/benchlink-android-setup.sh` and
 `.ps1`; how to use them: `android/README.md`.
 
-Updates: the same script with the new APK (`adb install -r` keeps the settings). Removal:
+Updates: from the dashboard (section Updates below), or the same script with the new APK (`adb install -r` keeps the settings). Removal:
 `adb uninstall`.
 
 ## Signing and releases
@@ -135,8 +135,9 @@ and size of the APK).
 
 ## Updates
 
-The action `app_update` (added by the app to each of its devices, access `dashboard`: never MCP)
-checks `/device/connect/app-update/android.json` on its hub and, with `install = true`, downloads
+Two actions the app adds to each of its devices, both access `dashboard` (never MCP):
+`app_update_check` (not mutating, so it works while the device is read-only) reads
+`/device/connect/app-update/android.json` on its hub; `app_update` (mutating) also downloads
 `/device/connect/app-update/android.apk` (both with the device's key; the Worker passes on only
 these two files of the release in `ANDROID_RELEASE_URL`, because Android 7 lacks the root
 certificates of GitHub's download servers). It checks size, SHA-256, package name and a version code

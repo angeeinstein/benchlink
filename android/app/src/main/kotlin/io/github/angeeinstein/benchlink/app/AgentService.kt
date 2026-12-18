@@ -96,7 +96,7 @@ class AgentService : Service() {
             waitForNetwork()
             while (isActive) {
                 try {
-                    Agent(cfg, agentVersion = VERSION, onLinks = { AgentState.links = it }, agentActions = { d -> listOf(AppUpdate.actionFor(this@AgentService, cfg, d)) }).run()
+                    Agent(cfg, agentVersion = VERSION, onLinks = { AgentState.links = it }, agentActions = { d -> AppUpdate.actionsFor(this@AgentService, cfg, d) }).run()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {

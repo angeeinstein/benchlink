@@ -21,14 +21,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
 import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
@@ -47,17 +45,22 @@ object AppUpdate {
     private const val MAX_APK_BYTES = 100L shl 20
     private val HEX64 = Regex("^[0-9a-f]{64}$")
 
+    const val CHECK = "app_update_check"
+
+    /** Compares versions only: not mutating, so it also works while the device is read-only. */
+    val checkSpec = ActionSpec(
+        CHECK,
+        "Compare the installed version of the benchlink app on this instrument with the newest release (and show " +
+            "the outcome of the last update).",
+        access = "dashboard",
+        ui = buildJsonObject { put("group", "App") },
+    )
+
     val spec = ActionSpec(
         ACTION,
-        "Update the benchlink app on this instrument to the newest release. Without install: compare the " +
-            "installed and the newest version. With install = true: download the newer version and open Android's " +
-            "installer on the instrument's screen; tap Install there (or in the remote screen). The connection drops " +
-            "while Android replaces the app and comes back a few seconds later.",
-        buildJsonObject {
-            put("type", "object")
-            putJsonObject("properties") { putJsonObject("install") { put("type", "boolean"); put("default", false) } }
-            put("additionalProperties", false)
-        },
+        "Update the benchlink app on this instrument to the newest release: download the newer version and open " +
+            "Android's installer on the instrument's screen; tap Install there (or in the remote screen). The " +
+            "connection drops while Android replaces the app and comes back a few seconds later.",
         mutating = true,
         access = "dashboard",
         ui = buildJsonObject { put("group", "App") },
@@ -69,8 +72,10 @@ object AppUpdate {
     /** The outcome of the last installer session (the status receiver; kept across the update). */
     @Volatile private var waiting: CompletableDeferred<Pair<Int, String?>>? = null
 
-    fun actionFor(ctx: Context, cfg: Config, dev: DeviceConfig): Pair<ActionSpec, suspend (JsonObject) -> Any?> =
-        spec to { args -> run(ctx.applicationContext, cfg, dev, args["install"]?.jsonPrimitive?.boolean == true) }
+    fun actionsFor(ctx: Context, cfg: Config, dev: DeviceConfig): List<Pair<ActionSpec, suspend (JsonObject) -> Any?>> = listOf(
+        checkSpec to { _ -> run(ctx.applicationContext, cfg, dev, install = false) },
+        spec to { _ -> run(ctx.applicationContext, cfg, dev, install = true) },
+    )
 
     /** https://host/device/connect/app-update/<file>: under the device endpoint, which Access lets devices reach. */
     fun releaseUrl(hubUrl: String, file: String): String {

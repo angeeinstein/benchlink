@@ -495,6 +495,17 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await inst.click();
     check("browser: Install asks first and says the connection drops and comes back", await wait(async () => asked.includes("drops") && asked.includes("0.1.160")), asked);
     check("browser: ...then tells where to tap Install", await wait(async () => (await card.textContent()).includes("tap Install")), await card.textContent());
+    // read-only: checking still works (app_update_check is not mutating), installing does not
+    const ro = (on) => page.evaluate(async ([id, on]) => {
+      const { csrf } = await (await fetch("/dashboard/api/me")).json();
+      return (await fetch(`/dashboard/api/device/${id}/readonly`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ read_only: on }) })).json();
+    }, [upd, on]);
+    await ro(true);
+    await page.goto(`${HUB}/app/devices/${upd}`);
+    await card.getByRole("button", { name: "Check for update" }).click();
+    check("browser: a read-only device can still check for an update", await wait(async () => (await card.textContent()).includes("newest: 0.1.160")), await card.textContent());
+    check("browser: ...but Install is disabled and says why", await inst.isDisabled() && (await card.textContent()).includes("read-only"));
+    await ro(false);
   }
   // remote screen (PROTOCOL.md section 3.11): a simulated scope whose agent relays the stand-in web control
   const scr = process.env.BENCHLINK_SCREEN_DEVICE;

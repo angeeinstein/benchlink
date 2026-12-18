@@ -281,17 +281,17 @@ try:
             return next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
 
         release(hashlib.sha256(apk).hexdigest())
-        res = call("app_update")
+        res = call("app_update_check")
         v = data(res)
         check("app_update: a newer release is offered", res.get("ok") is True and v.get("newer") is True
               and v.get("latest", {}).get("version_code") == UPDATE_CODE, json.dumps(res)[:300])
         release("0" * 64)
-        res = call("app_update", {"install": True}, timeout_ms=180_000)
+        res = call("app_update", timeout_ms=180_000)
         check("app_update: a damaged download (SHA-256) is refused", res.get("ok") is False and "SHA-256" in json.dumps(res), json.dumps(res)[:300])
         release(hashlib.sha256(apk).hexdigest())
         adb("shell", "input", "keyevent", "224")  # wake the screen and drop the lock screen: the installer shows there
         adb("shell", "input", "keyevent", "82")
-        res = call("app_update", {"install": True}, timeout_ms=180_000)
+        res = call("app_update", timeout_ms=180_000)
         check("app_update: download checked, Android's installer opens", res.get("ok") is True and "Install" in json.dumps(res), json.dumps(res)[:400])
 
         def tap_install() -> bool:
@@ -320,11 +320,11 @@ try:
               back, f"{time.time() - t0:.0f} s")
         jobs = adb("shell", "dumpsys", "jobscheduler")
         check("the watchdog job survives the update", "io.github.angeeinstein.benchlink/.app.WatchdogJob" in jobs, jobs[-600:])
-        res = call("app_update")
+        res = call("app_update_check")
         v = data(res)
         check("app_update afterwards: up to date", res.get("ok") is True and v.get("newer") is False
               and v.get("installed", {}).get("version_code") == UPDATE_CODE, json.dumps(res)[:300])
-        res = call("app_update", {"install": True})
+        res = call("app_update")
         check("...and nothing older or equal is installed", res.get("ok") is False and "no newer version" in json.dumps(res), json.dumps(res)[:300])
         check("identify works after the update", call("identify").get("ok") is True)
 finally:
