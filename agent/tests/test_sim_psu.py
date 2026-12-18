@@ -1,6 +1,7 @@
 """Simulated power supply driver, and telemetry/events over the link."""
 
 import asyncio
+import json
 import time
 import unittest
 
@@ -136,6 +137,30 @@ class TelemetryLinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(s["t"], time.time(), delta=2)
         self.assertEqual(set(s["values"]), {"out1.v", "out1.i", "out1.p", "out1.on", "out1.v_set", "out1.i_set"})
 
+    async def test_live_values_while_a_page_watches(self):
+        await self.start({"features": ["telemetry", "telemetry_live"], "telemetry_interval_s": 5})
+        self.assertEqual(self.hub.hellos[0].get("features"), ["telemetry_live"])
+        await self.hub.conn.send(json.dumps({"type": "telemetry_live", "on": True, "period_s": 0.1, "for_s": 60}))
+        # each sample on its own, not one batch per 5 s (the first message takes the samples so far)
+        await self.next_of("telemetry", 2)
+        msgs = [await self.next_of("telemetry", 2) for _ in range(4)]
+        self.assertTrue(all("values" in m for m in msgs), msgs)
+        await self.hub.conn.send(json.dumps({"type": "telemetry_live", "on": False}))
+        await asyncio.sleep(0.3)
+        while not self.hub.inbox.empty():
+            self.hub.inbox.get_nowait()
+        await asyncio.sleep(1)
+        self.assertFalse([m for m in _drain_inbox(self.hub) if m["type"] == "telemetry"])  # back to one batch per 5 s
+
+    async def test_live_values_end_without_renewal(self):
+        await self.start({"features": ["telemetry", "telemetry_live"], "telemetry_interval_s": 5})
+        await self.hub.conn.send(json.dumps({"type": "telemetry_live", "on": True, "period_s": 0.1, "for_s": 1}))
+        await self.next_of("telemetry", 2)
+        await asyncio.sleep(1.3)
+        _drain_inbox(self.hub)
+        await asyncio.sleep(1)
+        self.assertFalse([m for m in _drain_inbox(self.hub) if m["type"] == "telemetry"])
+
     async def test_no_telemetry_for_hubs_without_the_feature(self):
         await self.start({})
         await self.hub.request("r1", "get_status")
@@ -153,6 +178,13 @@ class TelemetryLinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(r["ok"])
         ev = await self.next_of("event")
         self.assertEqual((ev["name"], ev["level"]), ("setpoint_refused", "warning"))
+
+
+def _drain_inbox(hub) -> list[dict]:
+    out = []
+    while not hub.inbox.empty():
+        out.append(hub.inbox.get_nowait())
+    return out
 
 
 class ProtocolHelpersTest(unittest.TestCase):

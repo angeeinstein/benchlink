@@ -175,25 +175,86 @@ const BLP = (() => {
       const r = await fetch("/dashboard/api/devices" + (ids.length === 1 ? "?id=" + encodeURIComponent(ids[0]) : ""));
       if (!r.ok) return;
       for (const d of await r.json()) {
+        lastSeen.set(d.id, d);
         for (const s of [...(subs.get(d.id) || [])]) {
           // a subscription tied to an element ends once the element has left the page
-          if (s.owner && !s.owner.isConnected) { subs.get(d.id).delete(s); continue; }
+          if (s.owner && !s.owner.isConnected) { subs.get(d.id).delete(s); if (s.unstream) s.unstream(); continue; }
           try { s.cb(d); } catch (err) { console.error(err); }
         }
         if (subs.get(d.id) && !subs.get(d.id).size) subs.delete(d.id);
       }
     } catch {}
   }
-  // cb(device summary) every 2 s while the tab is visible; owner: an element whose removal ends it
-  function live(id, cb, owner) {
+  // cb(device summary) every 2 s while the tab is visible; owner: an element whose removal ends it.
+  // With dev (a panel that shows the device's values): also on every new sample (live values).
+  const lastSeen = new Map(); // device id -> newest summary from the poll
+  function live(id, cb, owner, dev) {
     if (!subs.has(id)) subs.set(id, new Set());
-    const s = { cb, owner };
+    const s = { cb, owner, unstream: null };
     subs.get(id).add(s);
     if (!pollTimer) {
       pollTimer = setInterval(poll, 2000);
       document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") poll(); });
     }
-    return () => { if (subs.has(id)) subs.get(id).delete(s); };
+    const end = () => { if (subs.has(id)) subs.get(id).delete(s); if (s.unstream) { s.unstream(); s.unstream = null; } };
+    if (dev) s.unstream = stream(dev, (t) => {
+      if (owner && !owner.isConnected) { end(); return; }
+      const d = lastSeen.get(id);
+      if (!d) return; // the first poll brings the rest (online, alerts, ...)
+      d.telemetry_latest = t;
+      cb(d);
+    });
+    return end;
+  }
+
+  // -- live values (PROTOCOL.md section 3.12): while something on the page shows a device's values, one
+  // WebSocket per device brings each new sample, and the device sends 4 a second. Only while the tab is
+  // visible; the poll above goes on and covers the rest (and everything if the socket cannot open).
+  const streams = new Map(); // device id -> { ws, cbs, csrf, retry, timer }
+  function stream(dev, cb) {
+    let st = streams.get(dev.id);
+    if (!st) { st = { ws: null, cbs: new Set(), csrf: dev.csrf, retry: 0, timer: null }; streams.set(dev.id, st); }
+    if (dev.csrf) st.csrf = dev.csrf;
+    st.cbs.add(cb);
+    if (!streamVisListener) { streamVisListener = true; document.addEventListener("visibilitychange", onStreamVisibility); }
+    openStream(dev.id, st);
+    return () => {
+      st.cbs.delete(cb);
+      if (!st.cbs.size) { endStream(st); if (streams.get(dev.id) === st) streams.delete(dev.id); }
+    };
+  }
+  function openStream(id, st) {
+    if (st.ws || st.timer || !st.cbs.size || !st.csrf || document.visibilityState !== "visible" || typeof WebSocket === "undefined") return;
+    let ws;
+    try {
+      ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/dashboard/api/device/" + encodeURIComponent(id) + "/live?csrf=" + encodeURIComponent(st.csrf));
+    } catch { return; }
+    st.ws = ws;
+    ws.onmessage = (e) => {
+      let m = null;
+      try { m = JSON.parse(e.data); } catch {}
+      if (!m || m.type !== "telemetry" || !m.values) return;
+      st.retry = 0;
+      for (const cb of [...st.cbs]) { try { cb({ t: m.t, values: m.values }); } catch (err) { console.error(err); } }
+    };
+    ws.onclose = () => {
+      if (st.ws !== ws) return;
+      st.ws = null;
+      if (!st.cbs.size || document.visibilityState !== "visible") return;
+      // again a little later (signed out, the hub restarted, ...); the poll goes on meanwhile
+      st.timer = setTimeout(() => { st.timer = null; openStream(id, st); }, Math.min(60000, 2000 * 2 ** st.retry++));
+    };
+  }
+  function endStream(st) {
+    if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+    const ws = st.ws;
+    st.ws = null;
+    if (ws) { try { ws.close(1000, "bye"); } catch {} }
+  }
+  // a hidden tab watches nothing: the device goes back to its normal rate
+  let streamVisListener = false;
+  function onStreamVisibility() {
+    for (const [id, st] of streams) { if (document.visibilityState === "visible") openStream(id, st); else endStream(st); }
   }
 
   // -- widgets ----------------------------------------------------------------------------------
@@ -546,7 +607,7 @@ const BLP = (() => {
       if ((d.online && !was) || (alertKey !== undefined && k !== alertKey)) m.refresh();
       alertKey = k;
       emit();
-    });
+    }, null, dev); // live values while the panel shows
     powerModels.set(dev.id, m);
     m.refresh();
     return m;
@@ -804,7 +865,7 @@ const BLP = (() => {
         svg.setAttribute("aria-label", "pitch " + pitch + "°, roll " + roll + "°");
       };
       show(dev.telemetry_latest);
-      live(dev.id, (d) => show(d.telemetry_latest), box);
+      live(dev.id, (d) => show(d.telemetry_latest), box, dev);
       return box;
     },
   });
@@ -828,7 +889,7 @@ const BLP = (() => {
         age.textContent = "newest sample " + new Date(latest.t).toLocaleTimeString();
       };
       show(dev.telemetry_latest);
-      live(dev.id, (d) => show(d.telemetry_latest), box);
+      live(dev.id, (d) => show(d.telemetry_latest), box, dev);
       return box;
     },
   });
@@ -851,7 +912,7 @@ const BLP = (() => {
         last = latest.t; r.set(latest.values[p.key]); age.textContent = new Date(latest.t).toLocaleTimeString();
       };
       show(dev.telemetry_latest);
-      live(dev.id, (d) => show(d.telemetry_latest), box);
+      live(dev.id, (d) => show(d.telemetry_latest), box, dev);
       return box;
     },
   });
@@ -942,6 +1003,6 @@ const BLP = (() => {
     },
   });
 
-  return { register, panelsFor, render, preview, covers, call, run, live, powerModel, isPower, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap };
+  return { register, panelsFor, render, preview, covers, call, run, live, stream, powerModel, isPower, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap };
 })();
 `;

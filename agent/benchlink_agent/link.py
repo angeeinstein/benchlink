@@ -64,6 +64,9 @@ class DeviceLink:
         self.features: set[str] = set()
         self._hub_error: str | None = None  # why the hub refused the last hello (shown in the status)
         self.telemetry_interval_s = DEFAULT_TELEMETRY_INTERVAL_S
+        self.live_until = 0.0  # monotonic time until which live values were asked for
+        self.live_period_s = 0.25
+        self._live_wake = asyncio.Event()
         self.last_close_code: int | None = None
         #: Human-readable state for user interfaces (the GUI's device list); set by run().
         self.status = "starting"
@@ -149,7 +152,9 @@ class DeviceLink:
             self._ws = ws
             try:
                 key = self.dev.key if self.cfg.key_in_hello else None
-                await ws.send(protocol.dumps(protocol.hello(self.dev.id, AGENT_VERSION, manifest, key)))
+                # live values (PROTOCOL.md 3.12) for devices with telemetry
+                features = ["telemetry_live"] if self.driver.telemetry_channels else None
+                await ws.send(protocol.dumps(protocol.hello(self.dev.id, AGENT_VERSION, manifest, key, features)))
                 welcome = await self._await_welcome(ws)
                 if welcome is None:
                     await self._wait_closed(ws)
@@ -192,6 +197,26 @@ class DeviceLink:
         features = w.get("features")
         self.features = {f for f in features if isinstance(f, str)} if isinstance(features, list) else set()
         self.telemetry_interval_s = max(0.5, float(w.get("telemetry_interval_s") or DEFAULT_TELEMETRY_INTERVAL_S))
+        self.live_until = 0.0  # a new connection starts at the normal rate
+
+    def _set_live(self, msg: dict) -> None:
+        """telemetry_live from the hub (PROTOCOL.md 3.12): a page watches, sample faster and send each
+        sample at once, until the hub says off or stops renewing (for_s)."""
+        if msg.get("on") is True:
+            period, for_s = msg.get("period_s"), msg.get("for_s")
+            self.live_period_s = min(5.0, max(0.1, float(period))) if isinstance(period, (int, float)) and not isinstance(period, bool) else 0.25
+            lease = min(600.0, max(1.0, float(for_s))) if isinstance(for_s, (int, float)) and not isinstance(for_s, bool) else 60.0
+            if time.monotonic() >= self.live_until:
+                self.log.info("live values on (a dashboard page watches): every %.2f s", self.live_period_s)
+            self.live_until = time.monotonic() + lease
+        else:
+            if time.monotonic() < self.live_until:
+                self.log.info("live values off")
+            self.live_until = 0.0
+        self._live_wake.set()
+
+    def live(self) -> bool:
+        return time.monotonic() < self.live_until
 
     async def _serve(self, ws) -> None:
         queue: asyncio.Queue = asyncio.Queue()
@@ -240,11 +265,13 @@ class DeviceLink:
         async def telemetry_sender():
             # Sample every telemetry_period_s, send the samples in one message per interval the hub
             # asked for (one stored row per message on the hub; PROTOCOL.md section 3.10).
-            period = self.driver.telemetry_period_s
+            # While a dashboard page watches (live, PROTOCOL.md 3.12): faster, and each sample at once.
             batch: list[tuple[float, dict]] = []
             last_send = time.monotonic()
             while True:
                 t0 = time.monotonic()
+                live = self.live()
+                period = min(self.driver.telemetry_period_s, self.live_period_s) if live else self.driver.telemetry_period_s
                 try:
                     values = await asyncio.wait_for(self.driver.read_telemetry(), max(1.0, period * 2))
                 except asyncio.CancelledError:
@@ -254,7 +281,7 @@ class DeviceLink:
                     values = None
                 if values:
                     batch.append((self.driver.now(), values))
-                if batch and (time.monotonic() - last_send >= self.telemetry_interval_s or len(batch) >= MAX_TELEMETRY_BATCH):
+                if batch and (live or time.monotonic() - last_send >= self.telemetry_interval_s or len(batch) >= MAX_TELEMETRY_BATCH):
                     try:
                         frames = protocol.telemetry_frames(batch, self.max_frame_bytes * 3 // 4)
                     except ValueError as exc:
@@ -264,7 +291,12 @@ class DeviceLink:
                         await ws.send(frame)
                     batch = []
                     last_send = time.monotonic()
-                await asyncio.sleep(max(0.0, period - (time.monotonic() - t0)))
+                # wait for the next sample, or less if live values start meanwhile
+                try:
+                    await asyncio.wait_for(self._live_wake.wait(), max(0.0, period - (time.monotonic() - t0)))
+                except asyncio.TimeoutError:
+                    pass
+                self._live_wake.clear()
 
         # the remote screen, if the owner switched it on and the hub understands it (PROTOCOL.md 3.11)
         relay = None
@@ -323,6 +355,8 @@ class DeviceLink:
                         x, y = msg.get("x"), msg.get("y")
                         if isinstance(x, (int, float)) and isinstance(y, (int, float)):
                             relay.input(sid, str(msg.get("event")), x, y)
+                elif t == "telemetry_live":
+                    self._set_live(msg)
                 elif t == "ping":
                     await ws.send(protocol.PONG_FRAME)
                 elif t in ("pong", "welcome"):

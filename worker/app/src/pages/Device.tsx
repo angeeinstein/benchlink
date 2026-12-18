@@ -40,6 +40,10 @@ export function DevicePage({ id }: { id: string }) {
   const poll = () => api.deviceSummary(id).then((x) => { if (x) setLive(x); }, () => {});
   const [stopState, setStopState] = useState<{ text: string; cls: string } | null>(null);
   useEffect(() => every(3000, poll), [id]);
+  // live values (PROTOCOL.md 3.12): every new sample while the page shows a device with telemetry
+  const [streamed, setStreamed] = useState<DeviceSummary["telemetry_latest"]>(null);
+  const hasTelemetry = !!(d?.manifest?.telemetry?.length || d?.telemetry_latest);
+  useEffect(() => { setStreamed(null); return hasTelemetry ? BLP.stream({ id, csrf: api.csrf() }, setStreamed) : undefined; }, [id, hasTelemetry]);
   // the manifest can change when the device (re)connects, e.g. the first time: load the details again
   const wasOnline = useRef<boolean | undefined>(undefined);
   useEffect(() => {
@@ -114,7 +118,7 @@ export function DevicePage({ id }: { id: string }) {
               <div class="panels">{panels.map((p) => <PanelMount panel={p} dev={dev} log={(a, args, res) => addLog(a, args, res as CallResult)} />)}</div>
             </section>
           )}
-          {(m?.telemetry?.length || d.telemetry_latest) ? <Telemetry id={id} channels={m?.telemetry ?? []} latest={live?.telemetry_latest ?? d.telemetry_latest} /> : null}
+          {(m?.telemetry?.length || d.telemetry_latest) ? <Telemetry id={id} channels={m?.telemetry ?? []} latest={newest(streamed, live?.telemetry_latest ?? d.telemetry_latest)} /> : null}
           {log.length > 0 && (
             <section class="card">
               <h2>Output</h2>
@@ -547,4 +551,11 @@ function AppUpdate({ id, online, readOnly, remote, version }: { id: string; onli
       {msg?.ok && <p class="mut">If the remote screen does not show Android's installer, tap Install on the instrument itself. After the update the device page shows the new version.</p>}
     </section>
   );
+}
+
+/** The newer of two telemetry samples (the live socket and the poll). */
+function newest(a: DeviceSummary["telemetry_latest"], b: DeviceSummary["telemetry_latest"]): DeviceSummary["telemetry_latest"] {
+  if (!a) return b;
+  if (!b) return a;
+  return a.t >= b.t ? a : b;
 }

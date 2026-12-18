@@ -92,13 +92,15 @@ object Protocol {
     private fun ByteArray.startsWith(p: ByteArray) = size >= p.size && p.indices.all { this[it] == p[it] }
 
     // -- messages --------------------------------------------------------------------------------
-    fun hello(deviceId: String, agentVersion: String, manifest: JsonObject, key: String?) = buildJsonObject {
+    /** [features]: optional hub messages this device understands (PROTOCOL.md 3.1), e.g. telemetry_live. */
+    fun hello(deviceId: String, agentVersion: String, manifest: JsonObject, key: String?, features: List<String> = emptyList()) = buildJsonObject {
         put("type", "hello")
         put("protocol", VERSION)
         put("device_id", deviceId)
         put("agent_version", agentVersion)
         put("manifest", manifest)
         if (!key.isNullOrEmpty()) put("key", key)
+        if (features.isNotEmpty()) put("features", JsonArray(features.map { JsonPrimitive(it) }))
     }
 
     val EVENT_LEVELS = listOf("info", "warning", "alarm")

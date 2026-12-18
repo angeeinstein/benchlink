@@ -19,7 +19,9 @@ declare module "virtual:panels" {
     render(p: Panel, dev: PanelDev, ctx?: { log?: (action: string, args: unknown, res: unknown) => void }): HTMLElement;
     preview(p: Panel, dev: PanelDev): HTMLElement;
     covers(p: Panel): string[];
-    live(id: string, cb: (d: any) => void, owner?: Element): () => void;
+    live(id: string, cb: (d: any) => void, owner?: Element | null, dev?: PanelDev): () => void;
+    /** Live values (PROTOCOL.md 3.12): cb on every new sample while the tab is visible; returns the stop. */
+    stream(dev: { id: string; csrf: string }, cb: (t: { t: string; values: Record<string, number | null> }) => void): () => void;
     isPower(dev: PanelDev): boolean;
     powerModel(dev: PanelDev): { onIds(fn: () => void): void };
     snap(x: number, lo: number, hi: number, step: number): number;
