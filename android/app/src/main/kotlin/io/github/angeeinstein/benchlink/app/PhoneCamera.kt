@@ -200,17 +200,19 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
 
             override fun onDisconnected(d: CameraDevice) {
                 state.started = true
-                state.error = "the camera is in use by another app, or was disconnected"
+                val why = "the camera is in use by another app, or was disconnected"
+                state.error = why
                 d.close()
-                if (cont.isActive) cont.resumeWithException(IOException(state.error))
+                if (cont.isActive) cont.resumeWithException(CameraFailed(why)) // retried once (take)
             }
 
             override fun onError(d: CameraDevice, error: Int) {
                 state.started = true
-                state.error = openErrorText(error)
-                Log.w("benchlink.$deviceId", "camera $id reported error $error: ${state.error}")
+                val why = openErrorText(error)
+                state.error = why
+                Log.w("benchlink.$deviceId", "camera $id reported error $error: $why")
                 d.close()
-                if (cont.isActive) cont.resumeWithException(IOException(state.error))
+                if (cont.isActive) cont.resumeWithException(CameraFailed(why)) // retried once (take)
             }
         }, handler)
     }
