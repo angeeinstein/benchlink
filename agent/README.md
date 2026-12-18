@@ -18,6 +18,9 @@ The easiest way to run the agent: one file, no installation besides Python.
    own release `agent-v0.1.<N>` with its changes, and reports that version to the hub).
 3. Double-click it. If Windows does not know the file type: `pyw benchlink-agent.pyzw`.
 
+To check that a download was built by this repository's GitHub Actions workflow (and from which
+commit): `gh attestation verify benchlink-agent.pyzw -R angeeinstein/benchlink` (GitHub CLI).
+
 In the window:
 
 - **Hub**: the URL of your benchlink (`wss://...`).

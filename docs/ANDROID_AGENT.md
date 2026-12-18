@@ -143,6 +143,13 @@ something under `android/` gets its own release `android-v0.1.<N>`, and `android
 moving pointer, holds the newest APK, the setup scripts and `benchlink-agent.json` (version code and
 name, SHA-256 and size of the APK).
 
+**Checking a download:** the release job attests the APK and the setup scripts (GitHub's artifact
+attestations: a record, signed through Sigstore, that the file was built by this repository's
+workflow from a given commit). With the GitHub CLI:
+`gh attestation verify benchlink-agent.apk -R angeeinstein/benchlink` prints the workflow run and
+commit, or fails for a file that was not built there. Attestations need a public repository (or
+GitHub Enterprise Cloud for a private one).
+
 ## Updates
 
 Two actions the app adds to each of its devices, both access `dashboard` (never MCP):
