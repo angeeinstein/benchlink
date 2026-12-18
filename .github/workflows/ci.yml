@@ -298,12 +298,12 @@ jobs:
         include:
           - api: 25
             name: Android 7.1, as the MHO900
-            extra: ""
-          # without the emulator's GL DMA: the Android 6 image's media server crashes now and then in
-          # goldfish_dma_write (libOpenglSystemCommon) while camera frames go through the emulated GPU
+            target: default
+          # the Google APIs image: the plain Android 6 image's camera driver crashed now and then in the
+          # emulator's media server (goldfish_dma_write), with or without the emulator's GL DMA
           - api: 23
             name: Android 6, as old phones
-            extra: -feature -GLDMA
+            target: google_apis
     env:
       WRANGLER_SEND_METRICS: "false"
       CI: "1"
@@ -341,9 +341,9 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          target: default
+          target: ${{ matrix.target }}
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect ${{ matrix.extra }} -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front emulated
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front emulated
           script: agent/.venv/bin/python e2e/android_check.py app-debug.apk app-debug-update.apk
       - name: wrangler logs
         if: failure()
