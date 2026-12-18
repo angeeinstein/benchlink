@@ -144,6 +144,9 @@ object Drivers {
     /** The phone's sensors, set by the app (Android's sensor API); null where there are none (the JVM). */
     @Volatile var sensorSource: ((DeviceConfig) -> SensorSource)? = null
 
+    /** Serial ports, set by the app (USB serial adapters on the phone's USB port); null where there are none (the JVM). */
+    @Volatile var serialPort: ((DeviceConfig, SerialSettings) -> ByteTransport)? = null
+
     /** The phone's microphone, set by the app (Android's AudioRecord); null where there is none (the JVM). */
     @Volatile var audioSource: ((DeviceConfig) -> AudioSource)? = null
 
@@ -153,7 +156,19 @@ object Drivers {
         "camera" to { id, dev -> CameraDriver(id, dev, cameraSourceFor(dev)) },
         "sensors" to { id, dev -> SensorsDriver(id, dev, sensorSourceFor(dev)) },
         "microphone" to { id, dev -> MicrophoneDriver(id, dev, audioSourceFor(dev)) },
+        "serial" to { id, dev -> SerialDriver(id, dev, serialPortFor(dev)) },
     )
+
+    private fun serialPortFor(dev: DeviceConfig): ByteTransport {
+        val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject
+        val settings = SerialDriver.settings(dev)
+        return when (val backend = opts?.strOrNull("backend") ?: "auto") {
+            "sim" -> SimSerialTransport()
+            "auto", "android" -> serialPort?.invoke(dev, settings)
+                ?: throw ConfigException("device '${dev.id}': this program has no serial ports (the benchlink app on a phone has, with a USB serial adapter); backend = \"sim\" gives a simulated instrument")
+            else -> throw ConfigException("device '${dev.id}': serial backend must be auto, android or sim (not '$backend')")
+        }
+    }
 
     private fun audioSourceFor(dev: DeviceConfig): AudioSource {
         val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject

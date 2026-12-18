@@ -113,6 +113,21 @@ Optionally `[device.options] location = true` for the position (GPS).
 - With `level = true`, the app listens for 0.1 s per sample (`sound.level`, `sound.peak` in dBFS,
   `sound.freq` in Hz); without it, the microphone is used only for `record_audio`.
 
+**USB serial** (an instrument, a microcontroller board or a logger on the phone's USB port, with a
+USB serial adapter and an OTG cable, Android 5 or later): a device with `driver = "serial"`
+(dashboard: *Serial instrument on a phone's USB port*); options `baud` (9600), `data_bits`,
+`parity`, `stop_bits`, `usb` (`"VID:PID"` of the adapter; default the first one found), `scpi`
+(default true) and `emergency_stop_commands`.
+
+- Adapters: CDC-ACM (Arduino, ESP32-S2/S3/C3 native USB, many instruments), Silicon Labs CP210x,
+  WCH CH340/CH341 and FTDI. Prolific PL2303 is not supported. The chip set-ups follow the published
+  protocols but have not been tried with every adapter yet: if one does not work, say which.
+- With `scpi = true`: the `scpi` action and `identify`, as for a LAN instrument. Always: `send_line`,
+  `query_line` (a line out, the answer back), `read_lines` (what the device prints by itself, up to
+  30 s) and `get_info`. Lines end with `\n`; answers may end with `\r\n`.
+- When the adapter is connected, Android asks whether benchlink may use it (or tap *Allow USB device*
+  in the app); after that the device works in the background.
+
 ## Install and configure
 
 **On a phone** no PC is needed: download `benchlink-agent.apk` from the

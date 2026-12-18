@@ -273,7 +273,8 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
 - Done: a tablet mode for benches (full screen, the screen kept on, bigger values; `?tablet=1` opens
   it), CSV export of telemetry (device page, *Values*) and of every series in a result (recordings,
   waveforms, the microphone's summary).
-- Next: USB serial over OTG: a phone with an adapter cable as the agent for serial instruments.
+- Done: USB serial over OTG (`serial` driver in the app): CDC-ACM, CP210x, CH340/CH341 and FTDI
+  adapters, SCPI or plain lines.
 - Later, not needed now (owner, December 2026):
   - **The dashboard inside the Android app**, much as the Home Assistant app wraps its web dashboard:
     the same pages in the app, plus settings for what the phone itself offers as devices (camera,
