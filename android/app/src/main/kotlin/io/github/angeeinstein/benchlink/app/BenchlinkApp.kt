@@ -1,5 +1,6 @@
 package io.github.angeeinstein.benchlink.app
 
+import io.github.angeeinstein.benchlink.BuildConfig
 import io.github.angeeinstein.benchlink.R
 import android.app.Application
 import android.app.NotificationChannel
@@ -16,6 +17,9 @@ import io.github.angeeinstein.benchlink.core.DeviceLink
 import io.github.angeeinstein.benchlink.core.Log
 import io.github.angeeinstein.benchlink.core.RigolDriver
 import java.io.File
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,6 +33,12 @@ object AgentState {
     @Volatile var screenVisible = false
     /** The running service was started (or started again) with camera access (Android 11+). */
     @Volatile var cameraReady = false
+    /**
+     * The app asked Android to start the service and it has not handled that start yet. Stopping it
+     * now would crash the app ("startForegroundService() did not then call startForeground()"), so
+     * the app does not restart it again until then.
+     */
+    @Volatile var startPending = false
 
     private val lines = ArrayDeque<String>()
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
@@ -125,6 +135,57 @@ object Settings {
     }
 }
 
+/**
+ * A crash of the app, kept so it can be read without ADB: written to a file as the app goes down,
+ * shown once in the app's log at the next start and sent to the dashboard as a warning event
+ * (app_crashed) of each device of this app.
+ */
+object CrashReport {
+    private const val MAX_TRACE = 4000 // the hub keeps events up to 8 KB
+
+    /** The crash before this start, until it was sent to the hub. */
+    @Volatile var pending: JsonObject? = null
+
+    private fun file(ctx: Context) = File(ctx.filesDir, "last_crash.txt")
+
+    fun install(ctx: Context) {
+        val f = file(ctx)
+        val before = try {
+            f.takeIf { it.isFile }?.readText()?.also { f.delete() }
+        } catch (e: Exception) {
+            null
+        }
+        if (before != null) {
+            Log.e("benchlink", "the app crashed before this start:\n$before")
+            pending = buildJsonObject {
+                put("message", "the benchlink app crashed and was restarted")
+                put("app", BuildConfig.VERSION_NAME)
+                put("android", Build.VERSION.RELEASE)
+                put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
+                put("crash", before.take(MAX_TRACE))
+            }
+        }
+        val next = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            try {
+                val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date())
+                f.writeText("$stamp, thread ${thread.name}, app ${BuildConfig.VERSION_NAME}:\n${e.stackTraceToString().take(MAX_TRACE * 2)}")
+            } catch (_: Throwable) {
+                // going down anyway: Android's own crash handling follows
+            }
+            next?.uncaughtException(thread, e)
+        }
+    }
+
+    /** Sends the earlier crash with the first links (queued until they are connected). */
+    fun report(links: List<DeviceLink>) {
+        val data = pending ?: return
+        if (links.isEmpty()) return
+        pending = null
+        links.forEach { it.driver.emitEvent("app_crashed", data, level = "warning") }
+    }
+}
+
 class BenchlinkApp : Application() {
     override fun onCreate() {
         super.onCreate()
@@ -144,6 +205,7 @@ class BenchlinkApp : Application() {
             AgentState.addLog(level, tag, msg)
         }
         check(previous !== Log.sink)
+        CrashReport.install(this)
         if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW),

@@ -108,7 +108,9 @@ class MainActivity : Activity() {
         super.onResume()
         AgentState.screenVisible = true
         buildCameraSection()
-        if (Settings.enabled(this) && Settings.hasConfig(this) && !AgentState.running) AgentService.send(this) // started while visible
+        if (Settings.enabled(this) && Settings.hasConfig(this) && !AgentState.running) {
+            if (AgentService.send(this)) AgentState.startPending = true // started while visible
+        }
         else ensureCameraAccess()
         ui.post(tick)
     }
@@ -120,15 +122,18 @@ class MainActivity : Activity() {
     private fun ensureCameraAccess() {
         if (Build.VERSION.SDK_INT < 30 || cameraFor.orEmpty().isEmpty() || !Settings.enabled(this) || !Settings.hasConfig(this)) return
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED || AgentState.cameraReady) return
+        // called twice in a row (allowing the camera or importing a configuration, then onResume): a second
+        // stopService before the first start is handled would crash the app
+        if (AgentState.startPending) return
         if (!AgentState.running) {
-            AgentService.send(this)
+            if (AgentService.send(this)) AgentState.startPending = true
             return
         }
         Log.i("benchlink", "starting the service again from the app, so it may use the camera in the background")
         // stopService finishes the old service before the new start is handled: a fresh service, started
         // now while the app is visible, at once (no gap in which leaving the app or Stop could interfere)
         stopService(Intent(this, AgentService::class.java))
-        AgentService.send(this, AgentService.ACTION_SCREEN)
+        if (AgentService.send(this, AgentService.ACTION_SCREEN)) AgentState.startPending = true
     }
 
     override fun onDestroy() {

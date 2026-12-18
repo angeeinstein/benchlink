@@ -72,6 +72,7 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        AgentState.startPending = false // startForeground ran in onCreate (or the service already was in the foreground)
         when (intent?.action) {
             ACTION_STOP -> {
                 stopAgent()
@@ -109,7 +110,7 @@ class AgentService : Service() {
             waitForNetwork()
             while (isActive) {
                 try {
-                    Agent(cfg, agentVersion = VERSION, onLinks = { AgentState.links = it }, agentActions = { d -> AppUpdate.actionsFor(this@AgentService, cfg, d) }).run()
+                    Agent(cfg, agentVersion = VERSION, onLinks = { AgentState.links = it; CrashReport.report(it) }, agentActions = { d -> AppUpdate.actionsFor(this@AgentService, cfg, d) }).run()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {

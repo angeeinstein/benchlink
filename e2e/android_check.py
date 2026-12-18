@@ -201,6 +201,33 @@ try:
     for other in [n for n in names if n != "back"][:1]:
         res = call("capture", {"camera": other, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
         check(f"camera: the {other} camera too", res.get("ok") is True and any(c.get("type") == "image" for c in res.get("content", [])), json.dumps(res)[:300])
+
+    # the app's own Test picture button, tapped as on a phone (it crashed the app on every tap: the
+    # app had no main-thread dispatcher for its coroutines)
+    adb("shell", "svc", "power", "stayon", "true")
+    adb("shell", "input", "keyevent", "224")
+    adb("shell", "input", "keyevent", "82")
+    adb("shell", "am", "start", "-n", "io.github.angeeinstein.benchlink/.app.MainActivity")
+    app_ui = [""]
+
+    def ui_has(text: str, tap: bool = False) -> bool:
+        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+        app_ui[0] = adb("shell", "cat", "/sdcard/ui.xml")
+        for node in re.findall(r"<node [^>]*>", app_ui[0]):
+            if text in node:
+                if tap:
+                    x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
+                    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+                return True
+        return False
+
+    tapped = wait_for(lambda: ui_has('text="Test picture"', tap=True), 30)
+    check("app: the camera section has a Test picture button", tapped, app_ui[0][-600:])
+    shown = wait_for(lambda: ui_has("as the dashboard gets it"), 60)
+    check("app: Test picture shows the picture the dashboard would get (and the app keeps running)",
+          shown and adb("shell", "pidof io.github.angeeinstein.benchlink").strip() != "", app_ui[0][-600:])
+    adb("shell", "input", "keyevent", "3")  # home: the rest runs with the app in the background, as on the scope
+
     res = call("capture", device=CAM)
     check("camera: capture is explicit (asks first) unless the owner allows free mode", res.get("ok") is False and "explicit" in json.dumps(res), json.dumps(res)[:300])
 

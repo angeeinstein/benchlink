@@ -126,6 +126,10 @@ The configuration can only be handed over through ADB: the app accepts it only f
 storage. The app's own screen (in the instrument's app list) shows the state and the log, with
 Start and Stop.
 
+If the app ever crashes, it notes why and shows it once in its own log at the next start; the
+devices of the app also report it to the dashboard as a warning event `app_crashed` (with the
+app's version, the Android version and the error), so it can be read without ADB.
+
 The hub must be reached over `wss://` (plain `ws://` is refused, except to the instrument itself
 for local tests).
 

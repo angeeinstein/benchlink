@@ -64,5 +64,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    // Dispatchers.Main (the app screen's coroutines): without it the first launch on it crashes the app
+    implementation(libs.coroutines.android)
     coreLibraryDesugaring(libs.desugar)
 }
