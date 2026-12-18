@@ -44,8 +44,6 @@ class AgentService : Service() {
     private var agentJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastText = ""
-    /** This service instance runs as a camera service too (Android 14+; a new instance starts without). */
-    private var cameraType = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -54,7 +52,11 @@ class AgentService : Service() {
     @android.annotation.SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
-        goForeground("starting")
+        // Android 11+: the camera is usable from the background only if the service was started while
+        // the app was on the screen; the app restarts the service once when it was not (MainActivity)
+        val camera = cameraAllowedNow()
+        goForeground("starting", camera)
+        AgentState.cameraReady = camera
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "benchlink:link")
             .apply { setReferenceCounted(false); acquire() }
@@ -82,8 +84,10 @@ class AgentService : Service() {
                 startAgent()
             }
             ACTION_SCREEN -> {
-                // the app's screen is visible: now Android allows the camera type (Android 14+)
-                if (!cameraType) goForeground(lastText.ifEmpty { "running" })
+                // started again from the visible app: camera access for this service where Android allows it
+                if (!AgentState.cameraReady && cameraAllowedNow()) {
+                    goForeground(lastText.ifEmpty { "running" }, camera = true)
+                }
                 if (agentJob?.isActive != true) startAgent()
             }
             else -> if (agentJob?.isActive != true) startAgent()
@@ -142,6 +146,7 @@ class AgentService : Service() {
         stopAgent()
         scope.cancel()
         wakeLock?.release()
+        AgentState.cameraReady = false
         super.onDestroy()
     }
 
@@ -150,27 +155,29 @@ class AgentService : Service() {
         getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION, notification(text))
     }
 
+    /** A camera device, the permission, and the app on the screen (where the start comes from). */
+    private fun cameraAllowedNow() = AgentState.screenVisible && Settings.cameraDevices(this).isNotEmpty() &&
+        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
     /**
-     * Android 14+: with a camera device and the permission, the service is also a camera service, so
-     * pictures work while the app is in the background. Android allows that type only while the app
-     * is on the screen (a start after boot is in the background), so it is asked for when the app's
-     * screen is visible, and a refusal falls back to the plain type instead of stopping the service.
+     * [camera]: Android 14+ also makes it a camera service, so pictures work while the app is in the
+     * background. Android allows that only while the app is on the screen; a refusal falls back to
+     * the plain type instead of stopping the service (and the scope and other devices with it).
      */
-    private fun goForeground(text: String) {
+    private fun goForeground(text: String, camera: Boolean = false) {
         val n = notification(text)
         if (Build.VERSION.SDK_INT < 34) {
             startForeground(NOTIFICATION, n)
+            if (camera) AgentState.cameraReady = true
             return
         }
-        val camera = AgentState.screenVisible && Settings.cameraDevices(this).isNotEmpty() &&
-            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         try {
             startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or (if (camera) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0))
-            cameraType = camera
+            if (camera) AgentState.cameraReady = true
         } catch (e: SecurityException) {
             Log.w("benchlink", "Android refused the camera service type (${e.message}): pictures only after the app is opened")
             startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            cameraType = false
+            AgentState.cameraReady = false
         }
     }
 

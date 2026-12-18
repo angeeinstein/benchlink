@@ -51,10 +51,10 @@ The camera is opened only for a picture and closed right after.
 - **Permission:** Android asks once. Tap *Allow camera* in the app, or over ADB:
   `adb shell pm grant io.github.angeeinstein.benchlink android.permission.CAMERA`. Without it,
   `capture` answers with exactly this hint.
-- **Android 11 and later** let an app use the camera from the background only if it was started
-  while on the screen: after a reboot, open the app once (on Android 14 and later, opening it is
-  also when the service becomes a camera service). Android 7 to 10 have no such limit. The scope
-  and other devices keep running either way.
+- **Android 11 and later** let an app use the camera from the background only if its service was
+  started while the app was on the screen. After a reboot (and after allowing the camera), open the
+  app once: it starts its service again (a few seconds offline), and from then on pictures work in
+  the background. Android 7 to 10 have no such limit. Other devices keep running either way.
 - Pictures follow the dashboard's camera rules: only on explicit request for Claude unless you
   switch the camera to free mode (device page).
 

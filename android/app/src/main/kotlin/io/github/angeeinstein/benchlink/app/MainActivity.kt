@@ -4,7 +4,10 @@ import io.github.angeeinstein.benchlink.R
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -24,9 +27,11 @@ import android.widget.TextView
 import io.github.angeeinstein.benchlink.BuildConfig
 import io.github.angeeinstein.benchlink.core.ConfigException
 import io.github.angeeinstein.benchlink.core.Drivers
+import io.github.angeeinstein.benchlink.core.Log
 import io.github.angeeinstein.benchlink.core.b64decode
 import io.github.angeeinstein.benchlink.core.strOrNull
 import kotlinx.serialization.json.JsonObject
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -88,18 +93,31 @@ class MainActivity : Activity() {
             addView(cameraBox)
             addView(logScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         }, android.view.ViewGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        if (Settings.enabled(this) && Settings.hasConfig(this) && !AgentState.running) AgentService.send(this)
     }
 
     override fun onResume() {
         super.onResume()
         AgentState.screenVisible = true
         buildCameraSection()
-        // with a camera device: the service may become a camera service now (Android 14+)
-        if (Build.VERSION.SDK_INT >= 34 && cameraFor.orEmpty().isNotEmpty() && Settings.enabled(this) && Settings.hasConfig(this)) {
-            AgentService.send(this, AgentService.ACTION_SCREEN)
-        }
+        if (Settings.enabled(this) && Settings.hasConfig(this) && !AgentState.running) AgentService.send(this) // started while visible
+        else ensureCameraAccess()
         ui.post(tick)
+    }
+
+    /**
+     * Android 11+ gives the service camera access only if it was started while the app was on the
+     * screen; after a reboot (or a new permission) it was not: start it again once, now, from here.
+     */
+    private fun ensureCameraAccess() {
+        if (Build.VERSION.SDK_INT < 30 || cameraFor.orEmpty().isEmpty() || !Settings.enabled(this) || !Settings.hasConfig(this)) return
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED || AgentState.cameraReady) return
+        if (!AgentState.running) {
+            AgentService.send(this)
+            return
+        }
+        Log.i("benchlink", "starting the service again from the app, so it may use the camera in the background")
+        AgentService.send(this, AgentService.ACTION_STOP)
+        ui.postDelayed({ if (AgentState.screenVisible) AgentService.send(this, AgentService.ACTION_SCREEN) }, 1500)
     }
 
     override fun onDestroy() {
@@ -111,10 +129,7 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         cameraFor = null
         buildCameraSection()
-        // the service becomes a camera service too (Android 14+)
-        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && Settings.enabled(this) && Settings.hasConfig(this)) {
-            AgentService.send(this, AgentService.ACTION_SCREEN)
-        }
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) ensureCameraAccess()
     }
 
     /**
@@ -182,8 +197,7 @@ class MainActivity : Activity() {
                                 b64decode(img.strOrNull("data") ?: "") to
                                     "${meta?.strOrNull("camera")}: ${meta?.get("width")}x${meta?.get("height")}"
                             }
-                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = 2 })
-                            picture.setImageBitmap(bmp)
+                            picture.setImageBitmap(upright(bytes))
                             result.text = "$label, ${bytes.size / 1024} KB: as the dashboard gets it"
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
@@ -198,6 +212,22 @@ class MainActivity : Activity() {
             cameraBox.addView(result)
             cameraBox.addView(picture, LinearLayout.LayoutParams(MATCH_PARENT, (180 * resources.displayMetrics.density).toInt()))
         }
+    }
+
+    /** The picture as a browser shows it: phones may only note the rotation in the JPEG (EXIF). */
+    private fun upright(jpeg: ByteArray): Bitmap? {
+        val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = 2 }) ?: return null
+        val deg = try {
+            when (ExifInterface(ByteArrayInputStream(jpeg)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } catch (e: Exception) {
+            0f
+        }
+        return if (deg == 0f) bmp else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(deg) }, true)
     }
 
     private fun selected(f: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {

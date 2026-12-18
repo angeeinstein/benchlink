@@ -25,8 +25,10 @@ object AgentState {
     @Volatile var links: List<DeviceLink> = emptyList()
     @Volatile var running = false
     @Volatile var problem: String? = null
-    /** The app's screen is visible (Android 14+ allows the camera service type only then). */
+    /** The app's screen is visible (Android 11+ gives a service camera access only if started then). */
     @Volatile var screenVisible = false
+    /** The running service was started (or started again) with camera access (Android 11+). */
+    @Volatile var cameraReady = false
 
     private val lines = ArrayDeque<String>()
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.ROOT)
