@@ -78,6 +78,11 @@ class GuiTest(unittest.TestCase):
         app.form_vars["key_value"].set("abc")
         app.form_vars[".simulate"].set(False)
         self.pump(0.1)
+        # the window starts with "wss://" only: that is refused first, with an example address
+        with self.assertRaisesRegex(config.ConfigError, "enter your benchlink address"):
+            gui.validate_data(app.clean_data(), self.path.parent)
+        app.url_var.set("https://bench.example")  # the dashboard address works too
+        self.pump(0.1)
         with self.assertRaisesRegex(config.ConfigError, "IP address"):
             gui.validate_data(app.clean_data(), self.path.parent)
 
