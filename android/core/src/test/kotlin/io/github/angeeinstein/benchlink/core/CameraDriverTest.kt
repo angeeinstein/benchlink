@@ -82,6 +82,11 @@ class CameraDriverTest {
         phone.chosen = null
         assertEquals("front", d.defaultCamera()) // the configuration's device, by name
         assertEquals("front", CameraDriver("cam", cfg(buildJsonObject { put("device", "1") }), FakePhone()).defaultCamera()) // or Android's id
+        // configured names of their own: the app's choice (the phone's name) still finds its camera
+        val named = CameraDriver("cam", cfg(buildJsonObject {
+            putJsonObject("cameras") { put("desk", "back"); put("door", "front") }; put("warmup_s", 0)
+        }), FakePhone(chosen = "front"))
+        assertEquals("door", named.defaultCamera())
         val info = d.handle("get_info", null)[0]["data"]!!.jsonObject
         assertEquals("android", info["backend"]!!.jsonPrimitive.content)
         assertEquals(3, info["cameras"]!!.jsonArray.size)

@@ -27,8 +27,6 @@ object AgentState {
     @Volatile var problem: String? = null
     /** The app's screen is visible (Android 14+ allows the camera service type only then). */
     @Volatile var screenVisible = false
-    /** The service runs as a camera service too. */
-    @Volatile var cameraService = false
 
     private val lines = ArrayDeque<String>()
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.ROOT)

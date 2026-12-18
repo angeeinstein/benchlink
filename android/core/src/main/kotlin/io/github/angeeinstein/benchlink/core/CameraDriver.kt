@@ -145,7 +145,11 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
 
     /** The app's choice, else the configuration's `device`, else the first camera. */
     fun defaultCamera(): String {
-        source.chosenCamera?.takeIf { it in cameras }?.let { return it }
+        // the app saves the phone's name for a camera (back, front2, ...): find the name it has here
+        source.chosenCamera?.let { chosen ->
+            if (chosen in cameras) return chosen
+            cameras.entries.firstOrNull { (_, c) -> c.name == chosen || c.id == chosen }?.let { return it.key }
+        }
         options.strOrNull("device")?.takeIf { it.isNotEmpty() }?.let { want ->
             cameras.entries.firstOrNull { (n, c) -> n == want || c.id == want }?.let { return it.key }
         }
