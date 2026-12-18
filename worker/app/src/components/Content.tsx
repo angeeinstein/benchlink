@@ -2,6 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { CallResult, ContentItem } from "../api";
 import { human, valueText } from "../labels";
+import { seriesTable, tableCsv } from "../../../src/csv";
 
 /** A result object as label/value rows (one nested level, e.g. "Out1 · voltage"); null where a table
  *  would not help (not an object, too many entries, deeper nesting): then the JSON is shown. */
@@ -90,6 +91,15 @@ export function Zoomable({ src, alt }: { src: string; alt: string }) {
   );
 }
 
+/** Saves text as a file (a CSV of a result). */
+function download(text: string, name: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 export function ContentItems({ items }: { items: ContentItem[] }) {
   return (
     <>
@@ -98,11 +108,13 @@ export function ContentItems({ items }: { items: ContentItem[] }) {
         if (c.type === "image") return <Zoomable src={`data:${c.mime_type};base64,${c.data}`} alt="image from the device" />;
         if (c.type === "audio") return <audio class="rec" controls preload="metadata" src={`data:${c.mime_type};base64,${c.data}`} data-audio />;
         const series = findSeries(c.data);
+        const table = seriesTable(c.data);
         const txt = JSON.stringify(c.data, null, 2);
         const rows = tableRows(c.data);
         return (
           <>
             {series && <SeriesPlot s={series} />}
+            {table && <button type="button" class="small" data-csv onClick={() => download(tableCsv(table), "benchlink-data.csv", "text/csv")}>Download CSV <span class="mut">({table.rows.length} rows)</span></button>}
             {rows ? (
               <>
                 <table class="kv"><tbody>{rows.map(([k, v]) => <tr><th>{k}</th><td>{v}</td></tr>)}</tbody></table>

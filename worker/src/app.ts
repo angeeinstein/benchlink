@@ -514,6 +514,25 @@ app.get("/dashboard/api/telemetry/:device", async (c) => {
   return noStoreJson(await hub(c.env, id).telemetry({ fromMs, toMs, maxPoints }));
 });
 
+// Every telemetry sample of the last ?minutes (default 60, at most 24 h) as a CSV file.
+app.get("/dashboard/api/telemetry/:device/csv", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return c.text("not logged in", 401);
+  const id = c.req.param("device");
+  if (!(await knownDevice(c.env, id))) return c.text("unknown device", 404);
+  const toMs = Date.now();
+  const minutes = Math.min(Math.max(Number(c.req.query("minutes")) || 60, 1), 24 * 60);
+  const r = await hub(c.env, id).telemetryCsv({ fromMs: toMs - minutes * 60_000, toMs });
+  const stamp = new Date(toMs).toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+  return new Response(r.csv, {
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${id}-telemetry-${stamp}.csv"`,
+      "Cache-Control": "no-store",
+      ...(r.truncated ? { "X-Benchlink-Truncated": "true" } : {}),
+    },
+  });
+});
+
 // Only raster formats: an SVG from a device could carry script.
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"]);
 

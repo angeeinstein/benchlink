@@ -42,7 +42,51 @@ function PreviewMount({ p, dev }: { p: Panel; dev: PanelDev }) {
 // saves under way per bench, also from pages already left: a bench opened again waits for them
 const writes = new Map<string, Promise<void>>();
 
-export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
+/**
+ * Tablet mode, for a tablet or an old phone that stays on the bench: the page alone (no header and
+ * tabs), full screen where the browser allows it, the screen kept on, bigger values. The address
+ * keeps ?tablet=1, so a bookmark or a home-screen icon opens the bench this way.
+ */
+function useTablet(initial: boolean): [boolean, (on: boolean) => void, string] {
+  const [on, setOn] = useState(initial);
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    document.documentElement.classList.toggle("tablet", on);
+    const u = new URL(location.href);
+    if (on) u.searchParams.set("tablet", "1"); else u.searchParams.delete("tablet");
+    history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+    if (!on) return () => {};
+    // the screen stays on while the page is visible (the lock ends when the tab is hidden: taken again)
+    let lock: { release(): Promise<void> } | null = null;
+    let gone = false;
+    const take = async () => {
+      if (gone || document.visibilityState !== "visible") return;
+      const wl = (navigator as unknown as { wakeLock?: { request(t: "screen"): Promise<{ release(): Promise<void> }> } }).wakeLock;
+      if (!wl) { setNote("this browser cannot keep the screen on: set the display's sleep time in its settings"); return; }
+      try { lock = await wl.request("screen"); setNote(""); } catch { setNote("the screen may turn off (the browser did not allow keeping it on)"); }
+    };
+    void take();
+    const vis = () => { void take(); };
+    document.addEventListener("visibilitychange", vis);
+    return () => {
+      gone = true;
+      document.removeEventListener("visibilitychange", vis);
+      document.documentElement.classList.remove("tablet");
+      void lock?.release().catch(() => {});
+    };
+  }, [on]);
+  const set = (v: boolean) => {
+    setOn(v);
+    // full screen needs a tap: asked here, where the tap is; leaving tablet mode leaves it too
+    try {
+      if (v && !document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => {});
+      if (!v && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    } catch { /* not offered (iPhone) */ }
+  };
+  return [on, set, note];
+}
+
+export function BenchPage({ id, edit, tablet: tabletAtStart = false }: { id: string; edit: boolean; tablet?: boolean }) {
   const [data, setData] = useState<BenchDetail | null>(null);
   const [err, setErr] = useState("");
   const [tiles, setTiles] = useState<Tile[]>([]);
@@ -58,6 +102,7 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
   const narrow = useNarrow();
   const grid = useRef<HTMLDivElement>(null);
   const dragItem = useRef<{ dev: PanelDev; p: Panel } | null>(null);
+  const [tablet, setTablet, tabletNote] = useTablet(tabletAtStart && !edit);
 
   useEffect(() => {
     // a save of this bench from a page left a moment ago goes first, so the layout loaded is the newest
@@ -175,9 +220,12 @@ export function BenchPage({ id, edit }: { id: string; edit: boolean }) {
         {editing ? <input class="bname" value={name} maxLength={80} aria-label="Bench name" onInput={(e) => { const v = (e.target as HTMLInputElement).value; setName(v); save({ name: v }); }} /> : <h1>{name}</h1>}
         <span class={"small " + (saveState.bad ? "bad" : "mut")} role="status">{saveState.text}</span>
         <span class="grow" />
+        {tablet && <span class="small mut" role="status" data-tablet-note>{tabletNote}</span>}
+        {tablet && <button onClick={() => setTablet(false)} title="Back to the normal page" data-tablet-exit>Exit tablet mode</button>}
+        {!tablet && !editing && <button onClick={() => setTablet(true)} title="Full screen, the screen kept on, bigger values: for a tablet on the bench" data-tablet>Tablet mode</button>}
         {editing && narrow && <button onClick={() => setLibOpen(!libOpen)} aria-expanded={libOpen}>+ Add</button>}
         {editing && <button onClick={addFrame} title="A labelled rectangle around elements that belong together">+ Frame</button>}
-        <button class={editing ? "primary" : ""} onClick={() => { setEditing(!editing); setLibOpen(false); }}>{editing ? "Done" : "Edit"}</button>
+        {!tablet && <button class={editing ? "primary" : ""} onClick={() => { setEditing(!editing); setLibOpen(false); }}>{editing ? "Done" : "Edit"}</button>}
         <button class="stop" onClick={stopBench} title="Emergency stop for every device on this bench">STOP bench</button>
       </div>
       {stopLog && <div class="notice" role="status">{stopLog.length ? stopLog.map((s) => <div class={s.res.ok ? "ok" : "bad"}>{s.id}: {s.res.ok ? "stopped" : "FAILED (" + s.res.error + ")"}</div>) : "No devices on this bench."}</div>}

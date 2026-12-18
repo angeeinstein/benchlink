@@ -394,6 +394,13 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         st, _, body = admin.request("GET", HUB + f"/dashboard/api/telemetry/psu-sim?minutes=5&since_ms={int(last_ms)}")
         n_new = json.loads(body).get("channels", {}).get("out1.v", {}).get("n", 0) if st == 200 else 99
         check("psu: dashboard telemetry API, incremental with since_ms", n_all >= 3 and n_new < n_all, f"{n_all} then {n_new}")
+        st, hdrs, body = admin.request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv?minutes=5")
+        lines = body.decode().splitlines() if st == 200 else []
+        check("psu: telemetry as CSV: one row per sample, a column per channel, as a download",
+              st == 200 and lines and lines[0].startswith("time,unix_ms,out1.v,out1.i") and len(lines) - 1 >= n_all
+              and "attachment" in (hdrs.get("Content-Disposition") or ""), f"{st} {lines[:2]}")
+        st, _, _ = Browser().request("GET", HUB + "/dashboard/api/telemetry/psu-sim/csv")
+        check("psu: the CSV needs a login", st == 401, str(st))
 
         # live values (PROTOCOL.md 3.12): while a page watches, the agent samples every 0.25 s and the
         # hub pushes each sample; without a session or with another Origin the socket is refused
