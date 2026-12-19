@@ -15,6 +15,7 @@ import io.github.angeeinstein.benchlink.core.ConfigException
 import io.github.angeeinstein.benchlink.core.Drivers
 import io.github.angeeinstein.benchlink.core.DeviceLink
 import io.github.angeeinstein.benchlink.core.Log
+import io.github.angeeinstein.benchlink.core.PhoneDriver
 import io.github.angeeinstein.benchlink.core.RigolDriver
 import java.io.File
 import kotlinx.serialization.json.Json
@@ -132,26 +133,27 @@ object Settings {
 
     fun setRotation(ctx: Context, deviceId: String, deg: Int) = prefs(ctx).edit().putInt("rotation.$deviceId", deg).apply()
 
-    /** The configuration's camera devices (empty on an instrument such as the scope). */
-    fun cameraDevices(ctx: Context): List<String> = devicesWith(ctx) { it.driver == "camera" }
+    /** A device's phone features (camera, sensors, microphone) and their options: a phone device's, or an older single-feature device's. */
+    private fun features(d: io.github.angeeinstein.benchlink.core.DeviceConfig) = PhoneDriver.featuresOf(d)
 
-    /** Sensors devices whose configuration allows the position (`location = true`). */
-    fun locationDevices(ctx: Context): List<String> = devicesWith(ctx) { d ->
-        d.driver == "sensors" && ((d.raw["options"] as? kotlinx.serialization.json.JsonObject)?.get("location") as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
-    }
+    private fun JsonObject.flag(name: String) = (this[name] as? kotlinx.serialization.json.JsonPrimitive)?.content
 
-    /** The configuration's microphone devices (driver microphone, not the simulated one). */
-    fun microphoneDevices(ctx: Context): List<String> = devicesWith(ctx) { d ->
-        d.driver == "microphone" && ((d.raw["options"] as? kotlinx.serialization.json.JsonObject)?.get("backend") as? kotlinx.serialization.json.JsonPrimitive)?.content != "sim"
-    }
+    /** Devices with a camera (empty on an instrument such as the scope). */
+    fun cameraDevices(ctx: Context): List<String> = devicesWith(ctx) { "camera" in features(it) }
+
+    /** Devices with sensors whose configuration allows the position (`location = true`). */
+    fun locationDevices(ctx: Context): List<String> = devicesWith(ctx) { d -> features(d)["sensors"]?.flag("location") == "true" }
+
+    /** Devices with the microphone (not the simulated one). */
+    fun microphoneDevices(ctx: Context): List<String> = devicesWith(ctx) { d -> features(d)["microphone"]?.let { it.flag("backend") != "sim" } == true }
 
     /** The configuration's serial devices on a USB adapter (not the simulated one). */
     fun serialDevices(ctx: Context): List<String> = devicesWith(ctx) { d ->
-        d.driver == "serial" && ((d.raw["options"] as? kotlinx.serialization.json.JsonObject)?.get("backend") as? kotlinx.serialization.json.JsonPrimitive)?.content != "sim"
+        d.driver == "serial" && ((d.raw["options"] as? JsonObject)?.get("backend") as? kotlinx.serialization.json.JsonPrimitive)?.content != "sim"
     }
 
-    /** Devices that make this a phone (a camera, sensors, a microphone or a USB serial adapter): the app shows phone settings for them. */
-    fun phoneDevices(ctx: Context): List<String> = devicesWith(ctx) { it.driver == "camera" || it.driver == "sensors" || it.driver == "microphone" || it.driver == "serial" }
+    /** Devices that make this a phone (a phone feature or a USB serial adapter): the app shows phone settings for them. */
+    fun phoneDevices(ctx: Context): List<String> = devicesWith(ctx) { features(it).isNotEmpty() || it.driver == "serial" }
 
     private fun devicesWith(ctx: Context, f: (io.github.angeeinstein.benchlink.core.DeviceConfig) -> Boolean): List<String> = try {
         if (hasConfig(ctx)) load(ctx).devices.filter(f).map { it.id } else emptyList()

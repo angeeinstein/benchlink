@@ -184,8 +184,12 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
     /** Signalled when events are waiting (conflated: one wake-up for any number of events). */
     val eventSignal = Channel<Unit>(Channel.CONFLATED)
 
+    /** A driver that is part of another one (a feature of [PhoneDriver]) sends its events there. */
+    @Volatile var eventTarget: Driver? = null
+
     /** Queue an event for the hub; the oldest are dropped beyond [MAX_PENDING_EVENTS]. */
     fun emitEvent(name: String, data: JsonElement = JsonNull, level: String = "info", clears: List<String> = emptyList()) {
+        eventTarget?.let { return it.emitEvent(name, data, level, clears) }
         synchronized(eventLock) {
             events.addLast(Protocol.event(name, data, level, clears))
             while (events.size > MAX_PENDING_EVENTS) events.removeFirst()

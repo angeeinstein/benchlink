@@ -29,6 +29,7 @@ import io.github.angeeinstein.benchlink.BuildConfig
 import io.github.angeeinstein.benchlink.core.ConfigException
 import io.github.angeeinstein.benchlink.core.Drivers
 import io.github.angeeinstein.benchlink.core.Log
+import io.github.angeeinstein.benchlink.core.PhoneDriver
 import io.github.angeeinstein.benchlink.core.b64decode
 import io.github.angeeinstein.benchlink.core.strOrNull
 import kotlinx.serialization.json.JsonObject
@@ -289,7 +290,8 @@ class MainActivity : Activity() {
                             // camera, rotation and size, unless chosen here
                             val (bytes, label) = withContext(Dispatchers.IO) {
                                 val devCfg = Settings.load(this@MainActivity).devices.first { it.id == dev }
-                                val drv = Drivers.create(devCfg)
+                                // a phone device: only its camera
+                                val drv = Drivers.create(if (devCfg.driver == "phone") PhoneDriver.partConfig(devCfg, "camera") else devCfg)
                                 val out = drv.handle("capture", JsonObject(emptyMap()))
                                 val img = out.first { it.strOrNull("type") == "image" }
                                 val meta = out.firstOrNull { it.strOrNull("type") == "json" }?.get("data") as? JsonObject

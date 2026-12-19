@@ -6,6 +6,7 @@ from .rigol_mho import RigolMhoDriver
 from .scpi_raw import ScpiRawDriver
 from .sim_psu import SimPsuDriver
 from .sim_microphone import SimMicrophoneDriver
+from .sim_phone import SimPhoneDriver
 from .sim_sensors import SimSensorsDriver
 
 DRIVERS: dict[str, type[Driver]] = {
@@ -15,6 +16,7 @@ DRIVERS: dict[str, type[Driver]] = {
     "camera": CameraDriver,
     "sim_sensors": SimSensorsDriver,
     "sim_microphone": SimMicrophoneDriver,
+    "sim_phone": SimPhoneDriver,
 }
 
 
