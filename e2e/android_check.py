@@ -404,17 +404,19 @@ try:
     status = script("status").stdout
     check("status over ADB shows the connection", "running" in status and "connected" in status, status[:500])
 
+    # the refused update still reinstalls and restarts the app; with several devices that can take
+    # longer than 20 s on the slow Android 6 emulator (as long as "start over ADB" below)
     empty = cfg + ".empty"
     open(empty, "w").close()
     bad = script("-a", APK, empty)  # an empty file is no configuration (the update restarts the app)
-    check("a broken configuration is refused; after the update the app runs on with the old one", bad.returncode != 0 and wait_for(online, 20), bad.stdout[-300:])
+    check("a broken configuration is refused; after the update the app runs on with the old one", bad.returncode != 0 and wait_for(online, 60), bad.stdout[-300:])
 
     nodriver = cfg + ".nodriver"
     with open(cfg) as f, open(nodriver, "w") as g:
         g.write(f.read().replace('driver = "rigol_mho"', 'driver = "no_such_driver"'))
     bad = script("-a", APK, nodriver)
     check("a configuration the app cannot run (unknown driver) is refused too; the old one keeps running",
-          bad.returncode != 0 and "no_such_driver" in bad.stdout + bad.stderr and wait_for(online, 20), bad.stdout[-300:])
+          bad.returncode != 0 and "no_such_driver" in bad.stdout + bad.stderr and wait_for(online, 60), bad.stdout[-300:])
 
     script("stop")
     check("stop over ADB takes the device offline", wait_for(lambda: not online(), 30))
