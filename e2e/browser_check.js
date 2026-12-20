@@ -717,6 +717,20 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: a recording's spectrogram is not shown as the phone's camera picture",
       (await page.locator(".screen img").count()) === 0 && /No picture yet/.test((await page.locator(".screen").first().textContent()) || ""),
       (await page.locator(".screen").first().innerHTML().catch(() => "")).slice(0, 200));
+    // permissions per category (Manage): one setting for the whole camera
+    const perms = page.locator("[data-permissions]");
+    const cams = perms.locator('[data-category="camera"] select');
+    check("browser: Manage has one permission setting per category of the phone",
+      await wait(async () => (await perms.locator("[data-category]").count()) === 3 && (await cams.inputValue()) === "default"),
+      await perms.textContent().catch(() => ""));
+    await cams.selectOption("normal");
+    const capRow = page.locator('[data-access="capture"] select');
+    check("browser: the camera set free frees the picture, and the setting shows",
+      await wait(async () => (await cams.inputValue()) === "normal" && (await capRow.inputValue()) === "normal"),
+      `${await cams.inputValue()} / ${await capRow.inputValue()}`);
+    await cams.selectOption("default");
+    check("browser: back to the device's own settings: pictures need your request again",
+      await wait(async () => (await cams.inputValue()) === "default" && (await capRow.inputValue()) === "explicit"));
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 

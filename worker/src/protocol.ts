@@ -87,8 +87,13 @@ export interface ActionSpec {
   /** Keep the results in the measurement history although the action is mutating (e.g. a
    *  measurement that also changes the instrument's display). */
   history?: boolean;
+  /** What the action uses (camera, microphone, sensors, location): the owner sets access per category. */
+  category?: string;
   ui?: UiHints;
 }
+
+/** An action category: a short lowercase name. */
+export const CATEGORY_RE = /^[a-z][a-z0-9_]{0,31}$/;
 
 export interface TelemetryChannel {
   name: string;
@@ -209,6 +214,8 @@ export function validateManifest(raw: unknown): Manifest {
     }
     if (act.confirm === true) spec.confirm = true;
     if (act.history === true) spec.history = true;
+    // emergency_stop belongs to no category: it is always allowed
+    if (name !== "emergency_stop" && typeof act.category === "string" && CATEGORY_RE.test(act.category)) spec.category = act.category;
     const ui = sanitizeUi(act.ui);
     if (ui) spec.ui = ui;
     actions.push(spec);
@@ -305,6 +312,31 @@ export function withAccessOverride(spec: ActionSpec, override: Access | undefine
   if (override === "normal") delete out.access;
   else out.access = override;
   return out;
+}
+
+/**
+ * The per-action overrides after the owner set a whole category to [access] (null: back to the
+ * device's own levels). Each action of the category gets that level as far as it allows: never
+ * looser than its access_min, so "free" on a camera frees the picture but not an action the device
+ * keeps stricter. emergency_stop is in no category.
+ */
+export function categoryOverrides(actions: ActionSpec[], category: string, access: Access | null, overrides: Record<string, Access>): Record<string, Access> {
+  const out = { ...overrides };
+  for (const a of actions) {
+    if (a.category !== category || a.name === "emergency_stop") continue;
+    const declared = a.access_default ?? a.access ?? "normal";
+    if (access === null) { delete out[a.name]; continue; }
+    const floor = accessFloor({ ...a, access: declared });
+    const want = accessRank(access) < accessRank(floor) ? floor : access;
+    if (want === declared) delete out[a.name];
+    else out[a.name] = want;
+  }
+  return out;
+}
+
+/** The categories of a manifest's actions, in the order they first appear. */
+export function categoriesOf(m: Manifest | null): string[] {
+  return [...new Set((m?.actions ?? []).map((a) => a.category).filter((c): c is string => !!c))];
 }
 
 export function manifestWithOverrides(m: Manifest, overrides: Record<string, Access> | undefined): Manifest {

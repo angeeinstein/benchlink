@@ -704,6 +704,27 @@ def microphone_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
               and '"tones"' in text_of(r), text_of(r)[:300])
         hist = json.loads(admin.request("GET", HUB + "/dashboard/api/history/mic-sim")[2])
         check("microphone: the recording is in the history as audio", bool(hist) and hist[0]["action"] == "record_audio" and hist[0]["kind"] == "audio", str(hist[:1])[:300])
+        # access per category: the whole microphone at once (record_audio, get_info), within what each allows
+        det = json.loads(admin.request("GET", HUB + "/dashboard/api/device/mic-sim")[2])
+        cats = {a["name"]: a.get("category") for a in det["manifest"]["actions"]}
+        check("permissions: the microphone's actions carry their category (not emergency_stop)",
+              cats.get("record_audio") == "microphone" and cats.get("get_info") == "microphone" and cats.get("emergency_stop") is None, str(cats))
+        st, r = jpost(admin, "/dashboard/api/device/mic-sim/access", csrf, {"category": "microphone", "access": "normal"})
+        r2 = mcp.tool("call", device_id="mic-sim", action="record_audio", args={"seconds": 0.5})
+        det = json.loads(admin.request("GET", HUB + "/dashboard/api/device/mic-sim")[2])
+        check("permissions: free for the microphone lets Claude record without confirm; the hub keeps the setting",
+              st == 200 and r.get("ok") and not r2.get("isError") and det.get("category_access") == {"microphone": "normal"}, f"{st} {r} {text_of(r2)[:120]}")
+        st, r = jpost(admin, "/dashboard/api/device/mic-sim/access", csrf, {"category": "microphone", "access": "none"})
+        r2 = mcp.tool("call", device_id="mic-sim", action="get_info")
+        check("permissions: off for the microphone refuses all of it", st == 200 and r2.get("isError") and "cannot be run" in text_of(r2), text_of(r2)[:200])
+        st, r = jpost(admin, "/dashboard/api/device/mic-sim/access", csrf, {"category": "microphone", "access": None})
+        desc = json.loads(text_of(mcp.tool("describe_device", device_id="mic-sim")))
+        levels = {a["name"]: a.get("access", "normal") for a in desc["actions"]}
+        check("permissions: back to the device's own settings", st == 200 and levels.get("record_audio") == "explicit" and levels.get("get_info") == "normal", str(levels))
+        st, r = jpost(admin, "/dashboard/api/device/mic-sim/access", csrf, {"category": "laser", "access": "normal"})
+        check("permissions: an unknown category is refused", st == 400 and "unknown category" in r.get("error", ""), str(r))
+        audit = json.loads(admin.request("GET", HUB + "/dashboard/api/activity?device=mic-sim")[2]).get("audit", [])
+        check("permissions: a category change is in the audit log", any(a["action"] == "set_access" and '"category":"microphone"' in a["args"] for a in audit), str(audit[:2])[:300])
     finally:
         agent.stop()
         delete_device(admin, csrf, "mic-sim")

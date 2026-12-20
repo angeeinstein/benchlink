@@ -62,7 +62,7 @@ class SimPhoneDriver(Driver):
                     continue
                 if name in self._routes:
                     raise ValueError(f"sim_phone: action {name} is in two features")
-                self._routes[name] = (spec, p)
+                self._routes[name] = (p._with_category(spec), p)
         self._routes["get_info"] = (ActionSpec(
             "get_info", f"What this phone offers: one section per feature ({', '.join(self.parts)}), each as the feature's own get_info.",
             ui={"group": "Phone"}), None)

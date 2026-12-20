@@ -54,6 +54,8 @@ data class ActionSpec(
     val accessMin: String? = null,
     /** Keep the results in the measurement history although the action is mutating. */
     val history: Boolean = false,
+    /** What the action uses (camera, microphone, sensors, location): the owner sets access per category. */
+    val category: String? = null,
 ) {
     init {
         require(Protocol.ACTION_NAME_RE.matches(name)) { "invalid action name '$name'" }
@@ -61,6 +63,13 @@ data class ActionSpec(
         require(accessMin == null || (accessMin in ACCESS_LEVELS && ACCESS_LEVELS.indexOf(accessMin) < ACCESS_LEVELS.indexOf(access))) {
             "action $name: access_min must be a level looser than access"
         }
+        require(category == null || (name != "emergency_stop" && CATEGORY_RE.matches(category))) {
+            "action $name: category must be a short lowercase name (and emergency_stop has none)"
+        }
+    }
+
+    companion object {
+        val CATEGORY_RE = Regex("^[a-z][a-z0-9_]{0,31}$")
     }
 
     /** Optional fields only when set, as the Python agent. */
@@ -73,6 +82,7 @@ data class ActionSpec(
         if (accessMin != null) put("access_min", accessMin)
         if (confirm) put("confirm", true)
         if (history) put("history", true)
+        if (category != null) put("category", category)
         if (ui != null) put("ui", ui)
     }
 }
@@ -89,6 +99,8 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
     open val supportsScpi: Boolean = false
     /** Shared conventions this driver follows (ROADMAP.md), e.g. "telemetry/1". */
     open val traits: List<String> = emptyList()
+    /** The category of this driver's actions (camera, microphone, sensors, ...), unless an action names its own. */
+    open val category: String? get() = null
     /** Telemetry channels; a driver that declares some implements [readTelemetry]. */
     open val telemetryChannels: List<JsonObject> = emptyList()
     open val defaultTelemetryPeriodS: Double = 1.0
@@ -138,7 +150,8 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
 
     /** Register an action. [run] gets the validated arguments; see [normalizeContent] for results. */
     protected fun action(spec: ActionSpec, run: suspend (JsonObject) -> Any?) {
-        actions[spec.name] = Action(spec, run)
+        val c = category
+        actions[spec.name] = Action(if (spec.category == null && c != null && spec.name != "emergency_stop") spec.copy(category = c) else spec, run)
     }
 
     /** An action of the program running the driver rather than of the instrument (the app's

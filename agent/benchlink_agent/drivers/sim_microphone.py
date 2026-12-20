@@ -41,6 +41,7 @@ class SimMicrophoneDriver(Driver):
     vendor = "benchlink"
     model = "Simulated microphone"
     kind = "microphone"
+    category = "microphone"
     description = "Simulated microphone: beeps of one tone every 0.5 s over quiet noise. Nothing real is listening."
     traits = ["audio/1"]
 

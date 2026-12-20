@@ -38,6 +38,11 @@ location = false
 sample_rate = 16000
 ```
 
+**Permissions per category:** the device page's *Manage* → *Permissions* has one setting each for
+the camera (pictures and light), the microphone, the sensors and the position: *Claude may use it*,
+*Claude only when you ask*, *Only in the dashboard* or *Off*, each action as far as it allows. By
+default pictures, recordings and the position need your request in the conversation.
+
 `get_info` answers with one section per feature (`camera`, `sensors`, `microphone`), and
 `emergency_stop` stops all of them at once (the light off, a recording stopped). A USB serial
 instrument at the phone stays a device of its own: it is an instrument, not a part of the phone.

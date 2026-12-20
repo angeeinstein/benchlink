@@ -41,6 +41,7 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
   }
   const keys = d.keys.filter((k) => !k.revoked_at);
   const actions = (d.manifest?.actions ?? []).filter((a) => a.name !== "emergency_stop");
+  const categories = [...new Set(actions.map((a) => a.category).filter((c): c is string => !!c))];
 
   return (
     <section class="card manage" id="manage">
@@ -53,6 +54,14 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
         <span>{readOnly ? <><b>Read-only</b>: Claude and this page can only read.</> : <><b>Read/write</b>: Claude and this page may change the instrument.</>}</span>
         <button type="button" disabled={busy} onClick={toggleRo} data-ro>{readOnly ? "Allow writes" : "Make read-only"}</button>
       </div>
+
+      {categories.length > 0 && (
+        <div class="perms" data-permissions>
+          <h3>Permissions</h3>
+          <p class="mut small">One setting for everything of a kind, e.g. all of the camera. Each action stays within what the device allows: pictures and recordings start at “{LABEL.explicit}”.</p>
+          {categories.map((c) => <CategoryRow id={id} category={c} actions={actions.filter((a) => a.category === c)} set={d.category_access?.[c]} onDone={done} />)}
+        </div>
+      )}
 
       {actions.length > 0 && (
         <details class="group">
@@ -84,6 +93,29 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
         <span class="mut small">Removes the device, its keys and its measurement history. The audit log is kept.</span>
       </div>
     </section>
+  );
+}
+
+const CATEGORY_LABEL: Record<string, string> = { camera: "Camera", microphone: "Microphone", sensors: "Sensors", location: "Position (GPS)" };
+
+/** One category's setting: the device's own levels, one level for all, or set per action below. */
+function CategoryRow({ id, category, actions, set, onDone }: { id: string; category: string; actions: ActionSpec[]; set?: Access; onDone: (r: { ok: boolean; error?: string }, text: string) => void }) {
+  const label = CATEGORY_LABEL[category] ?? human(category);
+  const value = set ?? (actions.some((a) => a.access_default) ? "custom" : "default");
+  async function change(v: string) {
+    if (v === "custom") return;
+    const r = await api.setCategoryAccess(id, category, v === "default" ? null : (v as Access));
+    onDone(r, `${label}: ${v === "default" ? "the device's own settings" : LABEL[v as Access]}.`);
+  }
+  return (
+    <label class="accrow" data-category={category}>
+      <span class="accname">{label} <span class="mut small">{actions.map((a) => a.name).join(", ")}</span></span>
+      <select value={value} onChange={(e) => change((e.target as HTMLSelectElement).value)}>
+        <option value="default">Device's own settings</option>
+        {ORDER.map((x) => <option value={x}>{LABEL[x]}</option>)}
+        {value === "custom" && <option value="custom">Set per action (below)</option>}
+      </select>
+    </label>
   );
 }
 

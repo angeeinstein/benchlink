@@ -45,6 +45,9 @@ import {
   accessError,
   accessOverrideError,
   manifestWithOverrides,
+  categoriesOf,
+  categoryOverrides,
+  ACCESS_LEVELS,
   withAccessOverride,
   type Access,
   normalizeLevel,
@@ -418,6 +421,13 @@ export class DeviceHub extends DurableObject<Env> {
     att.agentVersion = typeof msg.agent_version === "string" ? msg.agent_version.slice(0, 100) : undefined;
     att.liveOk = Array.isArray(msg.features) && msg.features.includes("telemetry_live");
     ws.serializeAttachment(att);
+    // a category the owner set (e.g. the camera to free mode) also covers actions the device added since
+    const cats = (await this.ctx.storage.get<Record<string, Access>>("category_access")) ?? {};
+    if (Object.keys(cats).length) {
+      let ov = (await this.ctx.storage.get<Record<string, Access>>("access_overrides")) ?? {};
+      for (const [cat, level] of Object.entries(cats)) ov = categoryOverrides(manifest.actions, cat, level, ov);
+      await this.ctx.storage.put("access_overrides", ov);
+    }
     await this.ctx.storage.put({
       manifest,
       agent_version: att.agentVersion ?? null,
@@ -733,6 +743,45 @@ export class DeviceHub extends DurableObject<Env> {
     return n;
   }
 
+  /** The owner's setting per category (camera, microphone, ...) where one is set for the whole category. */
+  async categoryAccess(): Promise<Record<string, Access>> {
+    return (await this.ctx.storage.get<Record<string, Access>>("category_access")) ?? {};
+  }
+
+  /**
+   * The owner sets who may use a whole category (e.g. the microphone), each action as far as it
+   * allows; null goes back to the device's own levels. Written to the audit log.
+   */
+  async setCategoryAccess(deviceId: string, category: string, access: Access | null, caller: string): Promise<{ ok: boolean; error?: string; access?: Access | null }> {
+    const m = await this.ctx.storage.get<Manifest>("manifest");
+    let error: string | null = null;
+    if (!m || !categoriesOf(m).includes(category)) error = `unknown category '${category}'`;
+    else if (access !== null && !(ACCESS_LEVELS as readonly unknown[]).includes(access)) error = `unknown access level ${JSON.stringify(access)}`;
+    if (!error) {
+      const overrides = (await this.ctx.storage.get<Record<string, Access>>("access_overrides")) ?? {};
+      await this.ctx.storage.put("access_overrides", categoryOverrides(m!.actions, category, access, overrides));
+      const cats = await this.categoryAccess();
+      if (access === null) delete cats[category];
+      else cats[category] = access;
+      await this.ctx.storage.put("category_access", cats);
+    }
+    try {
+      await db.writeAudit(this.env.DB, {
+        caller,
+        tool: "dashboard",
+        device_id: deviceId,
+        action: "set_access",
+        args: JSON.stringify({ category, access: access ?? "default" }),
+        ok: !error,
+        error,
+        duration_ms: 0,
+      });
+    } catch (e) {
+      console.error("audit write failed", e);
+    }
+    return error ? { ok: false, error } : { ok: true, access };
+  }
+
   /** The manifest with the owner's access levels applied (as Claude and the dashboard see it). */
   private async effectiveManifest(m: Manifest | null): Promise<Manifest | null> {
     if (!m) return null;
@@ -754,6 +803,11 @@ export class DeviceHub extends DurableObject<Env> {
       if (access === null || access === (spec!.access ?? "normal")) delete overrides[action];
       else overrides[action] = access;
       await this.ctx.storage.put("access_overrides", overrides);
+      // one action set by hand: its category no longer has one setting for all
+      if (spec!.category) {
+        const cats = (await this.ctx.storage.get<Record<string, Access>>("category_access")) ?? {};
+        if (spec!.category in cats) { delete cats[spec!.category]; await this.ctx.storage.put("category_access", cats); }
+      }
     }
     const effective = spec ? (withAccessOverride(spec, access ?? undefined).access ?? "normal") : undefined;
     try {

@@ -27,12 +27,14 @@ export interface CallResult { ok: boolean; error?: string; content?: ContentItem
 
 export type Access = "normal" | "explicit" | "dashboard" | "none";
 export interface JsonSchema { type?: string; properties?: Record<string, JsonSchema & { ui?: Record<string, unknown> }>; required?: string[]; enum?: unknown[]; minimum?: number; maximum?: number; default?: unknown; description?: string; ui?: Record<string, unknown> }
-export interface ActionSpec { name: string; description: string; input_schema: JsonSchema; mutating: boolean; access?: Access; access_min?: Access; access_default?: Access; confirm?: boolean; ui?: { group?: string; widget?: string; unit?: string; label?: string; order?: number } }
+export interface ActionSpec { name: string; description: string; input_schema: JsonSchema; mutating: boolean; access?: Access; access_min?: Access; access_default?: Access; confirm?: boolean; category?: string; ui?: { group?: string; widget?: string; unit?: string; label?: string; order?: number } }
 export interface Manifest { vendor: string; model: string; kind: string; description?: string; actions: ActionSpec[]; traits?: string[]; telemetry?: Channel[]; supports_scpi?: boolean; remote_screen?: { codec: string; width: number; height: number } }
 export interface ContentItem { type: string; text?: string; data?: unknown; mime_type?: string }
 export interface DeviceDetail {
   device: { id: string; label: string; online: boolean; last_seen: string | null; connected_since: string | null; read_only: boolean; agent_version: string | null };
   manifest: Manifest | null;
+  /** The owner's setting per category where one is set for the whole category (camera, microphone, ...). */
+  category_access?: Record<string, Access>;
   telemetry_latest: { t: string; values: Record<string, number | null> } | null;
   last_alert: Alert | null;
   last_image_id: number | null;
@@ -137,6 +139,8 @@ export const api = {
     post<CallResult>("/dashboard/api/call", { device_id: device, action, args, history: opts.history !== false, confirmed: opts.confirmed === true, ...(opts.timeoutMs ? { timeout_ms: opts.timeoutMs } : {}) }) as Promise<CallResult>,
   setAccess: (device: string, action: string, access: Access | null) =>
     post<{ ok: boolean; error?: string; access?: Access }>("/dashboard/api/device/" + encodeURIComponent(device) + "/access", { action, access }),
+  setCategoryAccess: (device: string, category: string, access: Access | null) =>
+    post<{ ok: boolean; error?: string; access?: Access | null }>("/dashboard/api/device/" + encodeURIComponent(device) + "/access", { category, access }),
   csrf: () => csrf,
   /** Adds a device and creates its first key (the key is in this answer only). */
   addDevice: (device_id: string, label: string) => post<NewKeyResult>("/dashboard/api/devices", { device_id, label }),

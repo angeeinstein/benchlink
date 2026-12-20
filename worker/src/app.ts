@@ -238,10 +238,11 @@ app.get("/dashboard/api/device/:id", async (c) => {
   const row = DEVICE_ID_RE.test(id) ? await db.getDevice(c.env.DB, id) : null;
   if (!row) return noStoreJson({ error: `unknown device '${id}'` }, 404);
   const h = hub(c.env, id);
-  const [st, events, audit] = await Promise.all([h.status(id), h.events(20).catch(() => []), db.readAudit(c.env.DB, id, 10)]);
+  const [st, events, audit, categories] = await Promise.all([h.status(id), h.events(20).catch(() => []), db.readAudit(c.env.DB, id, 10), h.categoryAccess()]);
   return noStoreJson({
     device: { id, label: row.label, online: st.online, last_seen: st.last_seen, connected_since: st.connected_since, read_only: !!row.read_only, agent_version: st.agent_version },
     manifest: st.manifest,
+    category_access: categories,
     telemetry_latest: st.telemetry_latest,
     last_alert: st.last_alert,
     last_image_id: st.last_image_id,
@@ -329,11 +330,14 @@ app.post("/dashboard/api/device/:id/access", async (c) => {
   if (s instanceof Response) return s;
   const id = c.req.param("id");
   if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return noStoreJson({ ok: false, error: `unknown device '${id}'` }, 404);
-  const body = (await c.req.json().catch(() => ({}))) as { action?: unknown; access?: unknown };
+  const body = (await c.req.json().catch(() => ({}))) as { action?: unknown; category?: unknown; access?: unknown };
   const action = typeof body.action === "string" ? body.action : "";
+  const category = typeof body.category === "string" ? body.category : "";
   const access = body.access === null ? null : typeof body.access === "string" ? (body.access as Access) : undefined;
-  if (!action || access === undefined) return noStoreJson({ ok: false, error: "give action and access (or null for the device's own level)" }, 400);
-  const r = await hub(c.env, id).setAccess(id, action, access, `dashboard:${s.login}`);
+  if (!action === !category || access === undefined) return noStoreJson({ ok: false, error: "give action or category, and access (or null for the device's own level)" }, 400);
+  const r = category
+    ? await hub(c.env, id).setCategoryAccess(id, category, access, `dashboard:${s.login}`)
+    : await hub(c.env, id).setAccess(id, action, access, `dashboard:${s.login}`);
   return noStoreJson(r, r.ok ? 200 : 400);
 });
 

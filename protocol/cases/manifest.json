@@ -1,28 +1,1038 @@
 {
- "about": "How the hub validates and normalizes a manifest (PROTOCOL.md 3.1). Used by the Worker's unit tests and by the device test tool (benchlink_agent.rules), so both apply the same rules. 'expect' lists only the fields a case is about; null means the field is absent.",
- "cases": [
-  {"name": "minimal manifest", "manifest": {"actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}]}, "valid": true, "expect": {"actions": ["emergency_stop"], "kind": "generic", "supports_scpi": false, "traits": null, "telemetry": null}},
-  {"name": "typical power supply", "manifest": {"vendor": "ACME", "model": "PSU-1", "kind": "power_supply", "description": "Bench supply", "supports_scpi": false, "traits": ["power_output/1", "telemetry/1"], "telemetry": [{"name": "out1.v", "unit": "V", "label": "Voltage"}], "actions": [{"name": "get_status", "description": "get_status action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}, {"name": "set_output", "description": "set_output action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": true}, {"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}]}, "valid": true, "expect": {"actions": ["get_status", "set_output", "emergency_stop"], "kind": "power_supply", "traits": ["power_output/1", "telemetry/1"], "telemetry": ["out1.v"], "access": {}}},
-  {"name": "manifest is not an object", "manifest": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}], "valid": false, "code": "bad_message", "error": "manifest must be an object"},
-  {"name": "manifest is missing", "manifest": null, "valid": false, "code": "bad_message", "error": "manifest must be an object"},
-  {"name": "actions is not an array", "manifest": {"actions": {"emergency_stop": {"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}}}, "valid": false, "code": "bad_message", "error": "actions must be an array"},
-  {"name": "no emergency_stop", "manifest": {"actions": [{"name": "identify", "description": "identify action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}]}, "valid": false, "code": "bad_message", "error": "emergency_stop"},
-  {"name": "action is not an object", "manifest": {"actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}, "identify"]}, "valid": false, "code": "bad_message", "error": "must be an object"},
-  {"name": "action is null", "manifest": {"actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}, null]}, "valid": false, "code": "bad_message", "error": "must be an object"},
-  {"name": "action name with capitals and dash", "manifest": {"actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}, {"name": "Get-Status", "description": "Get-Status action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}]}, "valid": false, "code": "bad_message", "error": "invalid action name"},
-  {"name": "action name not a string", "manifest": {"actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}, {"name": 5, "description": "5 action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}]}, "valid": false, "code": "bad_message", "error": "invalid action name"},
-  {"name": "action name starting with a digit", "manifest": {"actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}, {"name": "1st", "description": "1st action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}]}, "valid": false, "code": "bad_message", "error": "invalid action name"},
-  {"name": "action name of 64 characters", "manifest": {"actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}, {"name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}]}, "valid": true, "expect": {"actions": ["emergency_stop", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}},
-  {"name": "action name of 65 characters", "manifest": {"actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}, {"name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}]}, "valid": false, "code": "bad_message", "error": "invalid action name"},
-  {"name": "duplicate action", "manifest": {"actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}, {"name": "identify", "description": "identify action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}, {"name": "identify", "description": "identify action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}]}, "valid": false, "code": "bad_message", "error": "duplicate action"},
-  {"name": "scpi in actions is dropped (the hub adds it itself)", "manifest": {"supports_scpi": true, "actions": [{"name": "scpi", "description": "scpi action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": true}, {"name": "identify", "description": "identify action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}, {"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}]}, "valid": true, "expect": {"actions": ["identify", "emergency_stop"], "supports_scpi": true}},
-  {"name": "missing input_schema becomes an object schema", "manifest": {"actions": [{"name": "emergency_stop", "mutating": true}]}, "valid": true, "expect": {"actions": ["emergency_stop"], "schemas": {"emergency_stop": {"type": "object"}}}},
-  {"name": "access levels", "manifest": {"actions": [{"name": "read_a", "description": "read_a action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false}, {"name": "set_b", "description": "set_b action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": true, "access": "explicit"}, {"name": "cfg_c", "description": "cfg_c action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": true, "access": "dashboard"}, {"name": "cal_d", "description": "cal_d action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": true, "access": "none"}, {"name": "future_e", "description": "future_e action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": true, "access": "supervisor"}, {"name": "old_f", "description": "old_f action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": true, "access": "any"}, {"name": "norm_g", "description": "norm_g action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": true, "access": "normal"}, {"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true, "access": "dashboard"}]}, "valid": true, "expect": {"access": {"set_b": "explicit", "cfg_c": "dashboard", "cal_d": "none", "future_e": "dashboard"}}},
-  {"name": "invalid and duplicate traits are dropped", "manifest": {"traits": ["power_output/1", "Bad", "limits/1", "power_output/1", 5, "x/1234"], "actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}]}, "valid": true, "expect": {"traits": ["power_output/1", "limits/1"]}},
-  {"name": "invalid telemetry channels are dropped", "manifest": {"telemetry": [{"name": "out1.v", "unit": "V"}, {"name": "bad name"}, {"unit": "A"}, "out1.i", {"name": "ch:2_a-b"}], "actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}]}, "valid": true, "expect": {"telemetry": ["out1.v", "ch:2_a-b"]}},
-  {"name": "only the first 32 telemetry channels are kept", "manifest": {"telemetry": [{"name": "c0"}, {"name": "c1"}, {"name": "c2"}, {"name": "c3"}, {"name": "c4"}, {"name": "c5"}, {"name": "c6"}, {"name": "c7"}, {"name": "c8"}, {"name": "c9"}, {"name": "c10"}, {"name": "c11"}, {"name": "c12"}, {"name": "c13"}, {"name": "c14"}, {"name": "c15"}, {"name": "c16"}, {"name": "c17"}, {"name": "c18"}, {"name": "c19"}, {"name": "c20"}, {"name": "c21"}, {"name": "c22"}, {"name": "c23"}, {"name": "c24"}, {"name": "c25"}, {"name": "c26"}, {"name": "c27"}, {"name": "c28"}, {"name": "c29"}, {"name": "c30"}, {"name": "c31"}, {"name": "c32"}, {"name": "c33"}, {"name": "c34"}, {"name": "c35"}, {"name": "c36"}, {"name": "c37"}, {"name": "c38"}, {"name": "c39"}], "actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}]}, "valid": true, "expect": {"telemetry": ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9", "c10", "c11", "c12", "c13", "c14", "c15", "c16", "c17", "c18", "c19", "c20", "c21", "c22", "c23", "c24", "c25", "c26", "c27", "c28", "c29", "c30", "c31"]}},
-  {"name": "empty kind becomes generic, non-string vendor becomes empty", "manifest": {"kind": "", "vendor": 7, "actions": [{"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}]}, "valid": true, "expect": {"kind": "generic", "vendor": ""}},
-  {"name": "mutating is true only for the JSON value true", "manifest": {"actions": [{"name": "a", "description": "a action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": "yes"}, {"name": "b", "description": "b action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": 1}, {"name": "c", "description": "c action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": true}, {"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true}]}, "valid": true, "expect": {"mutating": {"a": false, "b": false, "c": true, "emergency_stop": true}}},
-  {"name": "access_min: only a known level looser than the default is kept", "manifest": {"actions": [{"name": "capture", "description": "capture action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false, "access": "explicit", "access_min": "normal"}, {"name": "same", "description": "same action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false, "access": "explicit", "access_min": "explicit"}, {"name": "stricter", "description": "stricter action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false, "access": "explicit", "access_min": "dashboard"}, {"name": "unknown", "description": "unknown action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false, "access": "explicit", "access_min": "sometimes"}, {"name": "on_normal", "description": "on_normal action", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "mutating": false, "access_min": "normal"}, {"name": "emergency_stop", "description": "Outputs off.", "input_schema": {"type": "object"}, "mutating": true, "access_min": "none"}]}, "valid": true, "expect": {"access": {"capture": "explicit", "same": "explicit", "stricter": "explicit", "unknown": "explicit"}, "access_min": {"capture": "normal"}}}
- ]
+  "about": "How the hub validates and normalizes a manifest (PROTOCOL.md 3.1). Used by the Worker's unit tests and by the device test tool (benchlink_agent.rules), so both apply the same rules. 'expect' lists only the fields a case is about; null means the field is absent.",
+  "cases": [
+    {
+      "name": "minimal manifest",
+      "manifest": {
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "actions": [
+          "emergency_stop"
+        ],
+        "kind": "generic",
+        "supports_scpi": false,
+        "traits": null,
+        "telemetry": null
+      }
+    },
+    {
+      "name": "typical power supply",
+      "manifest": {
+        "vendor": "ACME",
+        "model": "PSU-1",
+        "kind": "power_supply",
+        "description": "Bench supply",
+        "supports_scpi": false,
+        "traits": [
+          "power_output/1",
+          "telemetry/1"
+        ],
+        "telemetry": [
+          {
+            "name": "out1.v",
+            "unit": "V",
+            "label": "Voltage"
+          }
+        ],
+        "actions": [
+          {
+            "name": "get_status",
+            "description": "get_status action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          },
+          {
+            "name": "set_output",
+            "description": "set_output action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": true
+          },
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "actions": [
+          "get_status",
+          "set_output",
+          "emergency_stop"
+        ],
+        "kind": "power_supply",
+        "traits": [
+          "power_output/1",
+          "telemetry/1"
+        ],
+        "telemetry": [
+          "out1.v"
+        ],
+        "access": {}
+      }
+    },
+    {
+      "name": "manifest is not an object",
+      "manifest": [
+        {
+          "name": "emergency_stop",
+          "description": "Outputs off.",
+          "input_schema": {
+            "type": "object"
+          },
+          "mutating": true
+        }
+      ],
+      "valid": false,
+      "code": "bad_message",
+      "error": "manifest must be an object"
+    },
+    {
+      "name": "manifest is missing",
+      "manifest": null,
+      "valid": false,
+      "code": "bad_message",
+      "error": "manifest must be an object"
+    },
+    {
+      "name": "actions is not an array",
+      "manifest": {
+        "actions": {
+          "emergency_stop": {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          }
+        }
+      },
+      "valid": false,
+      "code": "bad_message",
+      "error": "actions must be an array"
+    },
+    {
+      "name": "no emergency_stop",
+      "manifest": {
+        "actions": [
+          {
+            "name": "identify",
+            "description": "identify action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          }
+        ]
+      },
+      "valid": false,
+      "code": "bad_message",
+      "error": "emergency_stop"
+    },
+    {
+      "name": "action is not an object",
+      "manifest": {
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          },
+          "identify"
+        ]
+      },
+      "valid": false,
+      "code": "bad_message",
+      "error": "must be an object"
+    },
+    {
+      "name": "action is null",
+      "manifest": {
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          },
+          null
+        ]
+      },
+      "valid": false,
+      "code": "bad_message",
+      "error": "must be an object"
+    },
+    {
+      "name": "action name with capitals and dash",
+      "manifest": {
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          },
+          {
+            "name": "Get-Status",
+            "description": "Get-Status action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          }
+        ]
+      },
+      "valid": false,
+      "code": "bad_message",
+      "error": "invalid action name"
+    },
+    {
+      "name": "action name not a string",
+      "manifest": {
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          },
+          {
+            "name": 5,
+            "description": "5 action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          }
+        ]
+      },
+      "valid": false,
+      "code": "bad_message",
+      "error": "invalid action name"
+    },
+    {
+      "name": "action name starting with a digit",
+      "manifest": {
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          },
+          {
+            "name": "1st",
+            "description": "1st action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          }
+        ]
+      },
+      "valid": false,
+      "code": "bad_message",
+      "error": "invalid action name"
+    },
+    {
+      "name": "action name of 64 characters",
+      "manifest": {
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          },
+          {
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "actions": [
+          "emergency_stop",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      }
+    },
+    {
+      "name": "action name of 65 characters",
+      "manifest": {
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          },
+          {
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "description": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          }
+        ]
+      },
+      "valid": false,
+      "code": "bad_message",
+      "error": "invalid action name"
+    },
+    {
+      "name": "duplicate action",
+      "manifest": {
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          },
+          {
+            "name": "identify",
+            "description": "identify action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          },
+          {
+            "name": "identify",
+            "description": "identify action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          }
+        ]
+      },
+      "valid": false,
+      "code": "bad_message",
+      "error": "duplicate action"
+    },
+    {
+      "name": "scpi in actions is dropped (the hub adds it itself)",
+      "manifest": {
+        "supports_scpi": true,
+        "actions": [
+          {
+            "name": "scpi",
+            "description": "scpi action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": true
+          },
+          {
+            "name": "identify",
+            "description": "identify action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          },
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "actions": [
+          "identify",
+          "emergency_stop"
+        ],
+        "supports_scpi": true
+      }
+    },
+    {
+      "name": "missing input_schema becomes an object schema",
+      "manifest": {
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "actions": [
+          "emergency_stop"
+        ],
+        "schemas": {
+          "emergency_stop": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    {
+      "name": "access levels",
+      "manifest": {
+        "actions": [
+          {
+            "name": "read_a",
+            "description": "read_a action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false
+          },
+          {
+            "name": "set_b",
+            "description": "set_b action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": true,
+            "access": "explicit"
+          },
+          {
+            "name": "cfg_c",
+            "description": "cfg_c action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": true,
+            "access": "dashboard"
+          },
+          {
+            "name": "cal_d",
+            "description": "cal_d action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": true,
+            "access": "none"
+          },
+          {
+            "name": "future_e",
+            "description": "future_e action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": true,
+            "access": "supervisor"
+          },
+          {
+            "name": "old_f",
+            "description": "old_f action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": true,
+            "access": "any"
+          },
+          {
+            "name": "norm_g",
+            "description": "norm_g action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": true,
+            "access": "normal"
+          },
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true,
+            "access": "dashboard"
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "access": {
+          "set_b": "explicit",
+          "cfg_c": "dashboard",
+          "cal_d": "none",
+          "future_e": "dashboard"
+        }
+      }
+    },
+    {
+      "name": "invalid and duplicate traits are dropped",
+      "manifest": {
+        "traits": [
+          "power_output/1",
+          "Bad",
+          "limits/1",
+          "power_output/1",
+          5,
+          "x/1234"
+        ],
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "traits": [
+          "power_output/1",
+          "limits/1"
+        ]
+      }
+    },
+    {
+      "name": "invalid telemetry channels are dropped",
+      "manifest": {
+        "telemetry": [
+          {
+            "name": "out1.v",
+            "unit": "V"
+          },
+          {
+            "name": "bad name"
+          },
+          {
+            "unit": "A"
+          },
+          "out1.i",
+          {
+            "name": "ch:2_a-b"
+          }
+        ],
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "telemetry": [
+          "out1.v",
+          "ch:2_a-b"
+        ]
+      }
+    },
+    {
+      "name": "only the first 32 telemetry channels are kept",
+      "manifest": {
+        "telemetry": [
+          {
+            "name": "c0"
+          },
+          {
+            "name": "c1"
+          },
+          {
+            "name": "c2"
+          },
+          {
+            "name": "c3"
+          },
+          {
+            "name": "c4"
+          },
+          {
+            "name": "c5"
+          },
+          {
+            "name": "c6"
+          },
+          {
+            "name": "c7"
+          },
+          {
+            "name": "c8"
+          },
+          {
+            "name": "c9"
+          },
+          {
+            "name": "c10"
+          },
+          {
+            "name": "c11"
+          },
+          {
+            "name": "c12"
+          },
+          {
+            "name": "c13"
+          },
+          {
+            "name": "c14"
+          },
+          {
+            "name": "c15"
+          },
+          {
+            "name": "c16"
+          },
+          {
+            "name": "c17"
+          },
+          {
+            "name": "c18"
+          },
+          {
+            "name": "c19"
+          },
+          {
+            "name": "c20"
+          },
+          {
+            "name": "c21"
+          },
+          {
+            "name": "c22"
+          },
+          {
+            "name": "c23"
+          },
+          {
+            "name": "c24"
+          },
+          {
+            "name": "c25"
+          },
+          {
+            "name": "c26"
+          },
+          {
+            "name": "c27"
+          },
+          {
+            "name": "c28"
+          },
+          {
+            "name": "c29"
+          },
+          {
+            "name": "c30"
+          },
+          {
+            "name": "c31"
+          },
+          {
+            "name": "c32"
+          },
+          {
+            "name": "c33"
+          },
+          {
+            "name": "c34"
+          },
+          {
+            "name": "c35"
+          },
+          {
+            "name": "c36"
+          },
+          {
+            "name": "c37"
+          },
+          {
+            "name": "c38"
+          },
+          {
+            "name": "c39"
+          }
+        ],
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "telemetry": [
+          "c0",
+          "c1",
+          "c2",
+          "c3",
+          "c4",
+          "c5",
+          "c6",
+          "c7",
+          "c8",
+          "c9",
+          "c10",
+          "c11",
+          "c12",
+          "c13",
+          "c14",
+          "c15",
+          "c16",
+          "c17",
+          "c18",
+          "c19",
+          "c20",
+          "c21",
+          "c22",
+          "c23",
+          "c24",
+          "c25",
+          "c26",
+          "c27",
+          "c28",
+          "c29",
+          "c30",
+          "c31"
+        ]
+      }
+    },
+    {
+      "name": "empty kind becomes generic, non-string vendor becomes empty",
+      "manifest": {
+        "kind": "",
+        "vendor": 7,
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "kind": "generic",
+        "vendor": ""
+      }
+    },
+    {
+      "name": "mutating is true only for the JSON value true",
+      "manifest": {
+        "actions": [
+          {
+            "name": "a",
+            "description": "a action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": "yes"
+          },
+          {
+            "name": "b",
+            "description": "b action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": 1
+          },
+          {
+            "name": "c",
+            "description": "c action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": true
+          },
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "mutating": {
+          "a": false,
+          "b": false,
+          "c": true,
+          "emergency_stop": true
+        }
+      }
+    },
+    {
+      "name": "access_min: only a known level looser than the default is kept",
+      "manifest": {
+        "actions": [
+          {
+            "name": "capture",
+            "description": "capture action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false,
+            "access": "explicit",
+            "access_min": "normal"
+          },
+          {
+            "name": "same",
+            "description": "same action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false,
+            "access": "explicit",
+            "access_min": "explicit"
+          },
+          {
+            "name": "stricter",
+            "description": "stricter action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false,
+            "access": "explicit",
+            "access_min": "dashboard"
+          },
+          {
+            "name": "unknown",
+            "description": "unknown action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false,
+            "access": "explicit",
+            "access_min": "sometimes"
+          },
+          {
+            "name": "on_normal",
+            "description": "on_normal action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false,
+            "access_min": "normal"
+          },
+          {
+            "name": "emergency_stop",
+            "description": "Outputs off.",
+            "input_schema": {
+              "type": "object"
+            },
+            "mutating": true,
+            "access_min": "none"
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "access": {
+          "capture": "explicit",
+          "same": "explicit",
+          "stricter": "explicit",
+          "unknown": "explicit"
+        },
+        "access_min": {
+          "capture": "normal"
+        }
+      }
+    },
+    {
+      "name": "category: a short lowercase name is kept; anything else, and one on emergency_stop, is ignored",
+      "manifest": {
+        "vendor": "t",
+        "model": "t",
+        "kind": "phone",
+        "description": "",
+        "supports_scpi": false,
+        "actions": [
+          {
+            "name": "capture",
+            "description": "capture action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false,
+            "access": "explicit",
+            "access_min": "normal",
+            "category": "camera"
+          },
+          {
+            "name": "get_location",
+            "description": "get_location action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false,
+            "category": "location"
+          },
+          {
+            "name": "shouting",
+            "description": "shouting action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false,
+            "category": "Camera"
+          },
+          {
+            "name": "long",
+            "description": "long action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false,
+            "category": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          {
+            "name": "number",
+            "description": "number action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": false,
+            "category": 7
+          },
+          {
+            "name": "emergency_stop",
+            "description": "emergency_stop action",
+            "input_schema": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            },
+            "mutating": true,
+            "category": "camera"
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "category": {
+          "capture": "camera",
+          "get_location": "location"
+        }
+      }
+    }
+  ]
 }

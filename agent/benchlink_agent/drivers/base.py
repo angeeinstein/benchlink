@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import logging
 import time
@@ -26,6 +27,8 @@ class ActionSpec:
     ui: dict | None = None
     access_min: str | None = None
     history: bool = False
+    #: What the action uses (camera, microphone, sensors, location): the owner sets access per category.
+    category: str | None = None
 
     def manifest_entry(self) -> dict:
         entry = {
@@ -43,6 +46,8 @@ class ActionSpec:
             entry["confirm"] = True
         if self.history:
             entry["history"] = True
+        if self.category:
+            entry["category"] = self.category
         if self.ui:
             entry["ui"] = self.ui
         return entry
@@ -61,6 +66,7 @@ def action(
     ui: dict | None = None,
     access_min: str | None = None,
     history: bool = False,
+    category: str | None = None,
 ):
     """Decorator marking a driver method as a manifest action.
 
@@ -73,6 +79,8 @@ def action(
     ui: optional dashboard hints, e.g. {"group": "Output", "widget": "slider", "unit": "V"}.
     access_min: the loosest level the owner may choose in the dashboard (e.g. a camera's capture:
     access "explicit", access_min "normal" for its free mode).
+    category: what the action uses ("camera", "microphone", "sensors", "location"); without it, the
+    driver's own `category`. The owner sets access per category in the dashboard.
     """
     if access not in ACCESS_LEVELS:
         raise ValueError(f"action {name}: access must be one of {ACCESS_LEVELS}")
@@ -91,6 +99,7 @@ def action(
             ui=ui,
             access_min=access_min,
             history=history,
+            category=category,
         )
         return fn
 
@@ -109,6 +118,8 @@ class Driver:
     kind = "generic"
     description = ""
     supports_scpi = False
+    #: The category of this driver's actions (camera, microphone, sensors, ...), unless an action names its own.
+    category: str | None = None
     #: Shared conventions this driver follows, e.g. ["power_output/1", "telemetry/1"] (ROADMAP.md).
     traits: list[str] = []
     #: Telemetry channels, e.g. [{"name": "out1.v", "unit": "V", "label": "Voltage"}]. A driver that
@@ -221,7 +232,7 @@ class Driver:
             "kind": self.kind,
             "description": self.description,
             "supports_scpi": self.supports_scpi,
-            "actions": [s.manifest_entry() for s in specs.values() if s.name != "scpi"],
+            "actions": [self._with_category(s).manifest_entry() for s in specs.values() if s.name != "scpi"],
         }
         if self.traits:
             manifest["traits"] = list(self.traits)
@@ -231,6 +242,12 @@ class Driver:
             w, h = self.remote_screen_size
             manifest["remote_screen"] = {"codec": "h264", "width": w, "height": h}
         return manifest
+
+    def _with_category(self, spec: ActionSpec) -> ActionSpec:
+        """The spec with the driver's category, unless it names its own (never emergency_stop)."""
+        if spec.category or not self.category or spec.name == "emergency_stop":
+            return spec
+        return dataclasses.replace(spec, category=self.category)
 
     async def handle(self, action_name: str, args: Any) -> list[dict]:
         specs = self.action_specs()

@@ -22,6 +22,8 @@ export interface HubApi {
   setReadOnly(readOnly: boolean): Promise<void>;
   acknowledgeAlerts(): Promise<void>;
   setAccess(deviceId: string, action: string, access: Access | null, caller: string): Promise<{ ok: boolean; error?: string; access?: Access }>;
+  setCategoryAccess(deviceId: string, category: string, access: Access | null, caller: string): Promise<{ ok: boolean; error?: string; access?: Access | null }>;
+  categoryAccess(): Promise<Record<string, Access>>;
   history(limit?: number): Promise<HistoryEntry[]>;
   historyItem(id: number): Promise<(HistoryEntry & { content: ContentItem[] }) | null>;
   historyImage(id: number): Promise<{ mime_type: string; data: string } | null>;
