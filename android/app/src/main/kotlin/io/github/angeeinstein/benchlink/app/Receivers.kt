@@ -61,8 +61,13 @@ class ConfigReceiver : BroadcastReceiver() {
             } catch (e: IllegalArgumentException) {
                 return false to "error: config is not base64"
             }
+            val oldHub = try { if (Settings.hasConfig(ctx)) Settings.loadFile(ctx).hubUrl else null } catch (e: ConfigException) { null }
             val cfg = try {
-                Settings.install(ctx, text)
+                // another benchlink: what the phone shared before does not carry over (once saved)
+                Settings.install(ctx, text) {
+                    val newHub = try { Settings.loadFile(ctx).hubUrl } catch (e: ConfigException) { null }
+                    if (oldHub != null && newHub != oldHub) Settings.forgetChoices(ctx)
+                }
             } catch (e: ConfigException) {
                 return false to "error: ${e.message}"
             }

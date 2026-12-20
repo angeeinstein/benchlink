@@ -119,9 +119,10 @@ class MainActivity : Activity() {
                 try {
                     // another benchlink: nothing of what was shared before carries over; a device new to
                     // this app starts with nothing shared; the same device with a new key keeps its choices
-                    if (plan.replacesHub != null) Settings.forgetChoices(this)
-                    else if (!plan.replacesDevice) Settings.forgetChoices(this, listOf(link.id))
-                    Settings.install(this, plan.text)
+                    Settings.install(this, plan.text) {
+                        if (plan.replacesHub != null) Settings.forgetChoices(this)
+                        else if (!plan.replacesDevice) Settings.forgetChoices(this, listOf(link.id))
+                    }
                     importResult("Connected: ${link.id} to $host", ok = true)
                     current = if (phone || link.driver == "serial") "phone" else "home"
                     rebuild()
@@ -446,8 +447,7 @@ class MainActivity : Activity() {
         val apply = {
             try {
                 // a configuration for another benchlink: what the phone shared before does not carry over
-                if (oldHub != null && oldHub != cfg.hubUrl) Settings.forgetChoices(this)
-                importResult("Imported: ${Settings.describe(Settings.install(this, text))}", ok = true)
+                importResult("Imported: ${Settings.describe(Settings.install(this, text) { if (oldHub != null && oldHub != cfg.hubUrl) Settings.forgetChoices(this) })}", ok = true)
                 rebuild()
                 // a configuration that now has a camera device: ask for the camera right away, and the
                 // service may need camera access (Android 11+)

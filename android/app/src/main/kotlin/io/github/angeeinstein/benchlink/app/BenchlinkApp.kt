@@ -162,8 +162,10 @@ object Settings {
     }
 
     /** A new configuration, over ADB (ConfigReceiver) or picked in the app: checked, saved, the agent restarted with it. */
-    fun install(ctx: Context, text: String): Config {
+    fun install(ctx: Context, text: String, afterSave: () -> Unit = {}): Config {
         val cfg = save(ctx, text)
+        // only once the new configuration is checked and saved, and before the agent runs with it
+        afterSave()
         setEnabled(ctx, true)
         AgentService.send(ctx, AgentService.ACTION_RESTART)
         return cfg
