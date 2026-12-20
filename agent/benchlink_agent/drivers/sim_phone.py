@@ -102,9 +102,13 @@ class SimPhoneDriver(Driver):
 
     async def read_telemetry(self) -> dict | None:
         merged: dict = {}
-        for p in self.parts.values():
-            if p.telemetry_channels:
+        for f, p in self.parts.items():
+            if not p.telemetry_channels:
+                continue
+            try:  # one feature that cannot measure must not stop the others
                 merged.update(await p.read_telemetry() or {})
+            except Exception as exc:  # noqa: BLE001 - asyncio.CancelledError is a BaseException and passes
+                self.log.warning("telemetry of %s: %s", f, exc)
         return merged or None
 
     async def start(self) -> None:

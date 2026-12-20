@@ -708,6 +708,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: a phone device shows its camera, its spirit level and its microphone on one page",
       await wait(async () => (await take.count()) === 1 && (await lvl.count()) === 1 && (await micCard.count()) === 1, 20000),
       `${await take.count()} cameras, ${await lvl.count()} levels, ${await micCard.count()} microphones`);
+    // a recording keeps a spectrogram image in the history: it is not the camera's picture
+    page.once("dialog", (dl) => dl.accept());
+    await micCard.locator("button", { hasText: "Record" }).click();
+    await micCard.locator("audio[data-audio]").waitFor({ timeout: 15000 }).catch(() => {});
+    await page.reload();
+    await take.waitFor({ timeout: 15000 }).catch(() => {});
+    check("browser: a recording's spectrogram is not shown as the phone's camera picture",
+      (await page.locator(".screen img").count()) === 0 && /No picture yet/.test((await page.locator(".screen").first().textContent()) || ""),
+      (await page.locator(".screen").first().innerHTML().catch(() => "")).slice(0, 200));
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 

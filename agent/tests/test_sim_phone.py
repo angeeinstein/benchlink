@@ -38,6 +38,16 @@ class SimPhoneTest(unittest.TestCase):
         stop = asyncio.run(d.handle("emergency_stop", {}))[0]["text"]
         self.assertTrue(stop.startswith("camera:") and "microphone:" in stop, stop)
 
+    def test_one_feature_failing_keeps_the_others_telemetry(self):
+        d = phone()
+
+        async def broken():
+            raise RuntimeError("no microphone")
+        d.parts["microphone"].telemetry_channels = [{"name": "sound.level"}]
+        d.parts["microphone"].read_telemetry = broken
+        t = asyncio.run(d.read_telemetry())
+        self.assertTrue(t and any(k.startswith("tilt") for k in t) and "sound.level" not in t, t)
+
     def test_listed_features_and_events(self):
         d = phone(features=["sensors"])
         self.assertEqual(d.manifest()["traits"], ["telemetry/1"])

@@ -80,6 +80,25 @@ class PhoneDriverTest {
         d.close()
     }
 
+    /** A feature whose telemetry fails (here: a microphone without permission). */
+    private class Failing(cfg: DeviceConfig) : Driver("phone", cfg) {
+        override val vendor = "t"; override val model = "t"; override val kind = "microphone"
+        override val telemetryChannels = listOf(buildJsonObject { put("name", "sound.level") })
+        init { action(ActionSpec("emergency_stop", "stop", mutating = true)) { "ok" } }
+        override suspend fun readTelemetry(): JsonObject? = throw IllegalStateException("no microphone permission")
+    }
+
+    @Test fun oneFeatureFailingKeepsTheOthersTelemetry() = runBlocking<Unit> {
+        val cfg = phone(listOf("sensors"))
+        val sensors = (Drivers.create(cfg) as PhoneDriver).parts.getValue("sensors")
+        val d = PhoneDriver("phone", cfg, linkedMapOf("sensors" to sensors, "microphone" to Failing(cfg)))
+        d.start()
+        delay(300)
+        val t = d.readTelemetry()
+        assertTrue(t != null && t.keys.any { it.startsWith("tilt") } && "sound.level" !in t, "telemetry: $t")
+        d.close()
+    }
+
     @Test fun badFeaturesAreRefused() {
         assertFailsWith<ConfigException> { Drivers.create(phone(listOf("camera", "laser"))) }
         assertFailsWith<ConfigException> { Drivers.create(phone(emptyList())) }

@@ -822,7 +822,8 @@ export class DeviceHub extends DurableObject<Env> {
 
   private lastImageId(): number | null {
     this.ensureHistory();
-    const row = this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM history WHERE kind = 'image' ORDER BY id DESC LIMIT 1").toArray()[0];
+    // a screenshot or a camera picture: not another action's image (a recording's spectrogram on a phone)
+    const row = this.ctx.storage.sql.exec<{ id: number }>("SELECT id FROM history WHERE kind = 'image' AND action IN ('screenshot', 'capture') ORDER BY id DESC LIMIT 1").toArray()[0];
     return row ? row.id : null;
   }
 

@@ -87,7 +87,17 @@ class PhoneDriver(
 
     override suspend fun readTelemetry(): JsonObject? {
         val merged = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
-        for (p in parts.values) if (p.telemetryChannels.isNotEmpty()) p.readTelemetry()?.let { merged.putAll(it) }
+        for ((feature, p) in parts) {
+            if (p.telemetryChannels.isEmpty()) continue
+            // one feature that cannot measure (the microphone without permission) must not stop the others
+            try {
+                p.readTelemetry()?.let { merged.putAll(it) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(tag, "telemetry of $feature: ${e.message}")
+            }
+        }
         return if (merged.isEmpty()) null else JsonObject(merged)
     }
 
