@@ -1,6 +1,6 @@
 // The configuration file the dashboard offers for a new key (worker/app/src/agentConfig.ts).
 import { describe, expect, it } from "vitest";
-import { agentConfig, guessType } from "../app/src/agentConfig";
+import { agentConfig, connectLinks, guessType } from "../app/src/agentConfig";
 
 const k = { device_id: "s24", key: "bl_dev_x", hub_url: "wss://hub.example/device/connect" };
 
@@ -28,5 +28,18 @@ describe("agent configuration file", () => {
     expect(guessType("usb-psu")).toBe("serial_app");
     expect(guessType("desk-cam")).toBe("camera");
     expect(guessType("mho954")).toBe("rigol_mho");
+  });
+});
+
+describe("connect links", () => {
+  it("carry the device's address, id and key after '#' (never sent to the server), for a phone or an instrument at it", () => {
+    const l = connectLinks(k, "phone_app", "https://bench.example/", "https://dl.example/app.apk")!;
+    expect(l.page.startsWith("https://bench.example/connect#")).toBe(true);
+    const q = new URLSearchParams(l.page.split("#")[1]);
+    expect([q.get("hub"), q.get("id"), q.get("key"), q.get("type")]).toEqual([k.hub_url, "s24", "bl_dev_x", "phone"]);
+    expect(l.app.startsWith("benchlink://connect?")).toBe(true);
+    expect(l.intent).toContain("#Intent;scheme=benchlink;package=io.github.angeeinstein.benchlink;S.browser_fallback_url=https%3A%2F%2Fdl.example%2Fapp.apk;end");
+    expect(new URLSearchParams(connectLinks(k, "serial_app", "https://b", "x")!.app.split("?")[1]).get("type")).toBe("serial");
+    expect(connectLinks(k, "rigol_mho_app", "https://b", "x")).toBeNull();
   });
 });

@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e  # noqa: E402
@@ -29,6 +30,7 @@ UPDATE_CODE, UPDATE_NAME = 2, "0.1.0-update"
 SCRIPT = os.path.join(e2e.ROOT, "android", "scripts", "benchlink-android-setup.sh")
 DEVICE = "android-scope"
 CAM = "android-cam"  # the same app also runs a phone device (driver phone: the emulator's cameras and sensors)
+LINK = "android-link"  # connected with a link from the dashboard (benchlink://connect)
 SIM_PORT = 5599
 HOST_FROM_EMULATOR = "10.0.2.2"  # the computer running the emulator, as seen from inside it
 
@@ -371,6 +373,20 @@ try:
     check("limits: a value within them goes through", res.get("ok") is True, json.dumps(res)[:300])
     crashes = adb("logcat", "-d", "-b", "crash")
     check("no crash of the app in the whole run so far", "io.github.angeeinstein.benchlink" not in crashes, crashes[-800:])
+
+    # connecting with a link from the dashboard (its /connect page hands it to the app): the app opens,
+    # asks which benchlink and which device, and adds the device next to the others
+    e2e.delete_device(b, csrf, LINK)
+    link_key = e2e.add_device(b, csrf, LINK)
+    q = urllib.parse.urlencode({"hub": hub_ws, "id": LINK, "key": link_key, "type": "phone"})
+    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'benchlink://connect?{q}'")
+    asked = wait_for(lambda: ui_has(r'text="Connect"', tap=True, unless="Connect to benchlink"), 30)
+    check("link: the app opens and asks before it connects (naming the device)", asked and LINK in app_ui[0],
+          " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    check("link: after Connect the new phone device comes online, next to the others",
+          wait_for(lambda: call("get_info", device=LINK).get("ok") is True, 90), json.dumps(call("get_info", device=LINK))[:300])
+    check("link: the scope keeps working", wait_for(lambda: call("identify").get("ok") is True, 60))
+    adb("shell", "input", "keyevent", "3")
 
     st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/device/{DEVICE}")
     version = (json.loads(body).get("device") or {}).get("agent_version") if st == 200 else None

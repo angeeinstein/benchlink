@@ -227,3 +227,4 @@ button.danger{border-color:var(--bad);color:var(--bad)}
 table.kv{border-collapse:collapse;margin:6px 0;font-size:14px;max-width:100%}table.kv th{text-align:left;font-weight:500;color:var(--mut);padding:3px 14px 3px 0;vertical-align:top;white-space:nowrap}table.kv td{padding:3px 0;word-break:break-word}
 .log .args{font-family:inherit;font-size:13px}
 .newkey ol.steps .hint{display:block;margin-top:4px}
+.newkey .connect{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}.newkey .connect-text{flex:1 1 240px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}.newkey .connect-text p{margin:0}.newkey .qr{width:168px;height:168px;border:1px solid var(--line);border-radius:10px;background:#fff;flex:none}

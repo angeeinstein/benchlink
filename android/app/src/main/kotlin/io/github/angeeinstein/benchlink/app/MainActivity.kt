@@ -62,6 +62,59 @@ class MainActivity : Activity() {
         ui = Ui(this)
         current = savedInstanceState?.getString("tab") ?: "home"
         buildShell()
+        if (savedInstanceState == null) handleLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLink(intent)
+    }
+
+    /**
+     * A link from the dashboard (benchlink://connect?hub=…&id=…&key=…&type=phone): checked, then the
+     * app asks, saying which benchlink and which device, before it connects. Nobody can connect the
+     * app to a server of theirs by sending a link.
+     */
+    private fun handleLink(i: Intent?) {
+        val uri = i?.data ?: return
+        if (uri.scheme != "benchlink" || uri.host != "connect") return
+        i.data = null // once: not again after the screen turns
+        val link = try {
+            io.github.angeeinstein.benchlink.core.ConnectLink.parse(uri.queryParameterNames.associateWith { uri.getQueryParameter(it) })
+        } catch (e: ConfigException) {
+            importResult("Not connected: ${e.message}", ok = false)
+            return
+        }
+        val text = if (Settings.hasConfig(this)) try { Settings.configFile(this).readText() } catch (e: java.io.IOException) { null } else null
+        val plan = io.github.angeeinstein.benchlink.core.ConnectLink.plan(text, link)
+        val host = link.hubUrl.substringAfter("://").substringBefore('/')
+        val phone = link.driver == "phone"
+        val msg = buildString {
+            append("benchlink: $host\nAs device: ${link.id} (${if (phone) "this phone" else "a USB instrument at this phone"})\n\n")
+            plan.replacesHub?.let { append("This app is connected to ${it.substringAfter("://").substringBefore('/')} now: that connection is replaced, and its devices stop here.\n\n") }
+            if (plan.replacesDevice) append("${link.id} is set up here already: it gets the new key.\n\n")
+            append("Only connect if you just created this device yourself in your benchlink dashboard.")
+            if (phone) append(" Nothing is shared until you switch it on in the Phone tab.")
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Connect to benchlink?")
+            .setMessage(msg)
+            .setPositiveButton("Connect") { _, _ ->
+                try {
+                    Settings.install(this, plan.text)
+                    importResult("Connected: ${link.id} to $host", ok = true)
+                    current = if (phone || link.driver == "serial") "phone" else "home"
+                    rebuild()
+                    ensureCameraAccess()
+                } catch (e: ConfigException) {
+                    importResult("Not connected: ${e.message}", ok = false)
+                } catch (e: java.io.IOException) {
+                    importResult("Not connected: ${e.message}", ok = false)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

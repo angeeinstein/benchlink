@@ -443,6 +443,28 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const pcfg = fs.readFileSync(await pdl.path(), "utf8");
     check("browser: an Android phone's configuration is one phone device; it shares what the app switches on",
       pcfg.includes('driver = "phone"') && !pcfg.includes("features") && /Phone tab/.test(await mk.textContent()), pcfg.slice(0, 400));
+    // connecting with a link: the card shows it (and its QR code); its page hands the key to the app only
+    const clink = mk.locator("[data-connect-link]");
+    const href = (await clink.getAttribute("href")) || "";
+    const query = href.startsWith("intent://connect?") ? href.slice("intent://connect?".length).split("#")[0] : href.split("#")[1] || "";
+    const qp = new URLSearchParams(query);
+    check("browser: an Android phone's new key offers a connect link and its QR code",
+      (await mk.locator("[data-qr] path").getAttribute("d") || "").length > 200 && qp.get("id") === nid && (qp.get("key") || "").length > 20 && qp.get("type") === "phone" && /^wss?:\/\/[^/]+/.test(qp.get("hub") || ""), href.slice(0, 80));
+    // a phone's browser, not logged in: the page needs no session
+    const droid = await browser.newContext({ userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36" });
+    const cp = await droid.newPage();
+    const requested = [];
+    cp.on("request", (r) => requested.push(r.url()));
+    await cp.goto(`${HUB}/connect#${query}`);
+    const open = cp.locator("#open");
+    await open.waitFor({ timeout: 5000 }).catch(() => {});
+    const openHref = (await open.getAttribute("href")) || "";
+    check("browser: the connect page shows which benchlink and device, and hands the key only to the app",
+      (await cp.locator("#dev").textContent()).startsWith(nid) && openHref.startsWith("intent://connect?") && openHref.includes(";scheme=benchlink;package=io.github.angeeinstein.benchlink;") && openHref.includes(qp.get("key")) && !requested.some((u) => u.includes(qp.get("key"))),
+      `${openHref.slice(0, 60)} · ${requested.length} requests`);
+    await cp.goto(`${HUB}/connect#id=x`);
+    check("browser: an incomplete connect link says so", await cp.locator("#bad").isVisible());
+    await droid.close();
     await mg.locator(".newkey button", { hasText: "Done" }).tap();
     await mg.locator(".keyrow.old button", { hasText: "Revoke" }).tap();
     check("browser: the older key can be revoked in the app", await until(async () => (await mg.locator(".keyrow").count()) === 1 && (await mg.textContent()).includes("Key revoked")));
