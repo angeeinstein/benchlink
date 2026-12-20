@@ -92,6 +92,37 @@ class SensorsDriverTest {
         val pitch = rec["summary"]!!.jsonObject["pitch"]!!.jsonObject
         assertTrue(d(pitch, "max") > 15 && d(pitch, "min") < 1, pitch.toString())
         assertFailsWith<ActionException> { drv.handle("record_stop", args("{}")) }
+        assertEquals(50.0, rec["rate_hz_actual"]!!.jsonPrimitive.double, 1.0)
+        assertTrue("v" !in rec && "note" !in rec, rec.keys.toString()) // the channels only; it ran to record_stop
+    }
+
+    @Test fun aJitteryPhoneStillGivesTheRateAskedFor() = runBlocking<Unit> {
+        // a phone that delivers about twice the rate, each reading up to 30 % early or late (a Galaxy S24
+        // gave ~60 of 100 Hz when each reading had to be 90 % of a period after the last one kept)
+        val drv = SensorsDriver("level", cfg(), Manual())
+        drv.handle("record_start", args("""{"rate_hz": 100}"""))
+        val rnd = java.util.Random(1)
+        val t0 = 1_000_000_000L
+        for (i in 0..600) drv.onReading(SensorKind.ACCEL, t0 + i * 5_000_000L + ((rnd.nextDouble() - 0.5) * 3_000_000).toLong(), g(1.0, 0.0))
+        val rec = data(drv.handle("record_stop", args("{}")))
+        val samples = rec["samples"]!!.jsonPrimitive.int
+        assertTrue(samples in 295..305, "samples $samples")
+        assertEquals(100.0, rec["rate_hz_actual"]!!.jsonPrimitive.double, 2.0)
+        // a phone that cannot go as fast: what it delivered is reported
+        drv.handle("record_start", args("""{"rate_hz": 100}"""))
+        for (i in 0..180) drv.onReading(SensorKind.ACCEL, t0 + i * 16_666_667L, g(1.0, 0.0))
+        val slow = data(drv.handle("record_stop", args("{}")))
+        assertEquals(100.0, slow["rate_hz"]!!.jsonPrimitive.double)
+        assertEquals(60.0, slow["rate_hz_actual"]!!.jsonPrimitive.double, 1.0)
+    }
+
+    @Test fun onlyARecordingThatRanIntoItsMaximumSaysSo() = runBlocking<Unit> {
+        val drv = SensorsDriver("level", cfg(), Manual())
+        drv.handle("record_start", args("""{"rate_hz": 50, "max_s": 1}"""))
+        for (i in 0..200) drv.onReading(SensorKind.ACCEL, 1L + i * 10_000_000L, g(1.0, 0.0))
+        val full = data(drv.handle("record_stop", args("{}")))
+        assertTrue("maximum length" in full["note"]!!.jsonPrimitive.content)
+        assertTrue(full["samples"]!!.jsonPrimitive.int in 49..52, full["samples"].toString())
     }
 
     @Test fun aWatchReportsLeavingAndReturning() = runBlocking<Unit> {
@@ -198,6 +229,7 @@ class SensorsDriverTest {
             assertTrue(pitch in -2.5..2.5, "pitch $pitch")
             val rec = data(drv.handle("record", args("""{"seconds": 0.5, "rate_hz": 50}""")))
             assertTrue(rec["samples"]!!.jsonPrimitive.int >= 10, rec.toString().take(200))
+            assertTrue("note" !in rec, rec.toString().take(300)) // a fixed-length record is no warning
         } finally {
             drv.close()
         }

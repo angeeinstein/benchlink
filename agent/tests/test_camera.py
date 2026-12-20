@@ -70,6 +70,18 @@ class SimTest(unittest.TestCase):
         run(d.handle("capture", {"delay_s": 0.3, "width": 64, "height": 48}))
         self.assertGreaterEqual(time.monotonic() - t0, 0.3)
 
+    def test_only_one_side_keeps_the_default_aspect_ratio(self):
+        d = create_driver("camera", "c", {"options": {"backend": "sim", "width": 1280, "height": 720}})
+        asked = []
+
+        async def take(_cam, w, h, _q):
+            asked.append((w, h))
+            return await orig(_cam, w, h, _q)
+        orig, d._take = d._take, take
+        run(d.handle("capture", {"width": 960}))
+        run(d.handle("capture", {"height": 360}))
+        self.assertEqual(asked, [(960, 540), (640, 360)])
+
     def test_arguments_are_checked(self):
         d = create_driver("camera", "c", {"options": {"backend": "sim"}})
         for bad in ({"delay_s": 60}, {"quality": 0}, {"width": 99999}, {"zoom": 2}):

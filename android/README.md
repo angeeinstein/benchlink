@@ -81,7 +81,10 @@ agent pushes the file with adb.
 **Camera** (an old phone as a bench camera, Android 5 or later, trait `camera/1`): the phone's feature
 `camera` (options in `[device.options.camera]`). `capture` takes one JPEG
 with Android's camera API and `get_info` lists the phone's cameras, named by where they face:
-`back`, `front`, `back2`, ... (with Android's id, the largest size and the focal length). Options:
+`back`, `front`, `back2`, ... (with Android's id, the largest size and the focal length). The
+picture's pixels come upright (the app turns them; many phones only mark the turn in EXIF), so its
+width and height in the result are as shown. A `capture` with only `width` or only `height` keeps the
+default size's aspect ratio. Options:
 
 ```toml
 [device.options.camera]   # [device.options] for the older driver = "camera"
@@ -132,8 +135,11 @@ position (GPS; the dashboard's checkbox *Position*).
   bench open on a tablet).
 - **Recording a movement:** `record` (up to 20 s, returns when done) or `record_start` / `record_stop`
   (up to 120 s): pitch, roll, tilt, acceleration without gravity and rotation rate at up to 200
-  samples per second, averaged down to at most 2000 points by default, with min/max/mean. For
-  example, Claude starts a recording, moves a motor through another device, and stops it.
+  samples per second, averaged down to at most 2000 points by default, with min/max/mean. The result
+  has `rate_hz` (asked for) and `rate_hz_actual` (what the phone delivered, lower if its sensor
+  cannot go as fast) and the channels in `channels`, with their times in `t_s`. A `note` says when
+  a `record_start` ran into its `max_s`. For example, Claude starts a recording, moves a motor
+  through another device, and stops it.
 - **Watches:** `set_watch` with a channel and a range (e.g. `tilt.angle` max 2) reports a warning event
   `out_of_range:<channel>` when the value leaves it (the dashboard's banner, `get_events` for Claude)
   and `in_range:<channel>` when it is back, which clears only that channel's warning. Any channel

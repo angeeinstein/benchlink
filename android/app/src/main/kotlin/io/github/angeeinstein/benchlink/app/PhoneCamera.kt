@@ -3,7 +3,10 @@ package io.github.angeeinstein.benchlink.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
+import android.graphics.Matrix
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -11,6 +14,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
+import android.media.ExifInterface
 import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
@@ -88,7 +92,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         // the camera is open, so it is switched on again afterwards
         val lit = light || torch[camera.id] == true
         try {
-            try {
+            upright(try {
                 takeOnce(camera, maxW, maxH, quality, warmupS, rotation, lit)
             } catch (e: CameraFailed) {
                 Log.w("benchlink.$deviceId", "camera ${camera.name}: ${e.message}; trying once more")
@@ -99,7 +103,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 } catch (e2: CameraFailed) {
                     throw IOException(e2.message, e2)
                 }
-            }
+            }, quality)
         } finally {
             if (torch[camera.id] == true && Build.VERSION.SDK_INT >= 23) {
                 try {
@@ -108,6 +112,41 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e")
                 }
             }
+        }
+    }
+
+    /**
+     * The picture with its pixels upright: many phones (a Galaxy S24) only write the turn into the
+     * picture's EXIF orientation, which some viewers ignore, and the width and height then do not match
+     * the picture as shown. Turned here and saved again (without EXIF); if that fails (too little memory
+     * for a large picture), the picture as the camera gave it.
+     */
+    private fun upright(jpeg: ByteArray, quality: Int): ByteArray {
+        val deg = try {
+            // reading EXIF from memory needs Android 7; before that from a file
+            val exif = if (Build.VERSION.SDK_INT >= 24) ExifInterface(java.io.ByteArrayInputStream(jpeg))
+            else java.io.File(ctx.cacheDir, "capture-exif.jpg").let { f -> f.writeBytes(jpeg); ExifInterface(f.path).also { f.delete() } }
+            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } catch (e: Exception) {
+            0f
+        }
+        if (deg == 0f) return jpeg
+        return try {
+            val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return jpeg
+            val turned = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(deg) }, true)
+            if (turned !== bmp) bmp.recycle()
+            val out = java.io.ByteArrayOutputStream(jpeg.size + jpeg.size / 4)
+            turned.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)
+            turned.recycle()
+            out.toByteArray()
+        } catch (e: OutOfMemoryError) {
+            Log.w("benchlink.$deviceId", "the picture could not be turned upright (too large for the memory): sent as the camera gave it")
+            jpeg
         }
     }
 

@@ -20,6 +20,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import io.github.angeeinstein.benchlink.core.DeviceConfig
 import io.github.angeeinstein.benchlink.core.SensorKind
+import io.github.angeeinstein.benchlink.core.SensorsDriver
 import io.github.angeeinstein.benchlink.core.SensorSource
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -64,7 +65,11 @@ class PhoneSensors(private val ctx: Context, dev: DeviceConfig) : SensorSource {
 
             override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
         }
-        val periodUs = (1_000_000 / rateHz.coerceIn(1.0, 200.0)).toInt()
+        // Android takes the period as a hint and phones deliver less (a Galaxy S24: ~60 Hz asked for 100):
+        // a recording asks for twice its rate (at most 200 Hz, Android's limit for apps without the
+        // high sampling rate permission) and the driver keeps one reading per period on schedule
+        val ask = if (rateHz > SensorsDriver.IDLE_RATE_HZ) minOf(rateHz * 2, 200.0) else rateHz
+        val periodUs = (1_000_000 / ask.coerceIn(1.0, 200.0)).toInt()
         for ((k, type) in TYPES) {
             val s = m.getDefaultSensor(type) ?: continue
             // light and air pressure change slowly: 5 readings a second are plenty

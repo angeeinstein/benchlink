@@ -97,7 +97,8 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     /** startT: the first reading's time (the source's own clock, e.g. Android's time since boot). */
     private class Rec(val rateHz: Double, val maxS: Double, var startT: Long = 0L) {
         val rows = ArrayList<DoubleArray>()
-        var lastT = 0L
+        /** When the next sample is due: one every 1/rate s on a fixed schedule, so the source's jitter loses none. */
+        var nextT = 0L
         var full = false
     }
     private var rec: Rec? = null
@@ -185,7 +186,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
                     discardRecording(r)
                     throw e
                 }
-                stopRecording(a.num("max_points")?.toInt() ?: DEFAULT_POINTS)
+                stopRecording(a.num("max_points")?.toInt() ?: DEFAULT_POINTS, fixedLength = true)
             }
             action(ActionSpec(
                 "record_start",
@@ -325,8 +326,11 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
         val r = rec ?: return
         if (r.full) return
         if (r.startT == 0L) r.startT = t
-        if (r.lastT != 0L && (t - r.lastT) < 1e9 / r.rateHz * 0.9) return
-        r.lastT = t
+        // on schedule: a reading up to a tenth of a period early counts; one that falls a whole period
+        // behind (the source paused) starts the schedule again instead of catching up with a burst
+        val p = (1e9 / r.rateHz).toLong()
+        if (r.nextT != 0L && t < r.nextT - p / 10) return
+        r.nextT = if (r.nextT == 0L || t - r.nextT > p) t + p else r.nextT + p
         val s = (t - r.startT) / 1e9
         if (s > r.maxS) { r.full = true; return }
         val ang = tilt(g, zero)
@@ -350,10 +354,11 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
         source.start(IDLE_RATE_HZ, ::onReading)
     }
 
-    private fun stopRecording(maxPoints: Int): JsonObject {
+    /** fixedLength: record's own end (its seconds), not a record_start that ran into its max_s. */
+    private fun stopRecording(maxPoints: Int, fixedLength: Boolean = false): JsonObject {
         val r = synchronized(lock) { rec.also { rec = null; fastRate = false } } ?: throw ActionException("no recording is running (record_start first)")
         source.start(IDLE_RATE_HZ, ::onReading)
-        return recording(r.rows, r.rateHz, maxPoints.coerceIn(10, MAX_POINTS), r.full)
+        return recording(r.rows, r.rateHz, maxPoints.coerceIn(10, MAX_POINTS), r.full && !fixedLength)
     }
 
     /** Current values (relative to the zero), or null before the first reading. */
@@ -489,6 +494,8 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
             return buildJsonObject {
                 put("samples", rows.size)
                 put("rate_hz", rateHz)
+                // what the phone delivered: below rate_hz when its sensor cannot go as fast
+                put("rate_hz_actual", if (rows.size < 2 || rows.last()[0] <= 0.0) JsonNull else JsonPrimitive(round((rows.size - 1) / rows.last()[0], 1)))
                 put("duration_s", if (rows.isEmpty()) 0.0 else round(rows.last()[0], 3))
                 if (step > 1) put("averaged_over", step)
                 if (cutShort) put("note", "the recording reached its maximum length and stopped")
@@ -504,8 +511,6 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
                     }
                 }
                 put("t_s", JsonArray(out.map { JsonPrimitive(round(it[0], 4)) }))
-                // pitch also as {t_s, v}: the dashboard plots the first such series it finds
-                put("v", JsonArray(out.map { num(it[1]) }))
                 putJsonObject("channels") { names.forEachIndexed { i, n -> put(n, JsonArray(out.map { num(it[i + 1]) })) } }
             }
         }

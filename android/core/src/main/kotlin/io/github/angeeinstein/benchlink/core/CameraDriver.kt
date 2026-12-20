@@ -117,8 +117,10 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         lit = if ((options["light"] as? JsonPrimitive)?.booleanOrNull == false) emptyList() else cameras.filter { (_, c) -> source.hasLight(c) }.keys.toList()
         action(ActionSpec(
             "capture",
-            "Take one picture (JPEG; PNG for the simulated camera). Optional: largest width/height (the aspect " +
-                "ratio is kept), JPEG quality, and delay_s to wait before taking it (e.g. for a screen to update).",
+            "Take one picture (JPEG; PNG for the simulated camera). Optional: largest width/height of the camera's " +
+                "frame (one of its own sizes that fits; with only one given, the other follows the default size's " +
+                "aspect ratio), JPEG quality, and delay_s to wait before taking it (e.g. for a screen to update). " +
+                "The picture comes upright; the result's width and height are as shown (a portrait picture: swapped).",
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
@@ -254,8 +256,11 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     private suspend fun capture(a: JsonObject): List<JsonObject> {
         val name = a.strOrNull("camera") ?: defaultCamera()
         val cam = cameras[name] ?: throw ActionException("unknown camera '$name' (cameras: ${cameras.keys.joinToString(", ")})")
-        val w = a.num("width")?.toInt() ?: width
-        val h = a.num("height")?.toInt() ?: height
+        // only one side given: the other follows the default size's aspect ratio (960 wide: 960 x 540 for 1280 x 720)
+        val aw = a.num("width")?.toInt()
+        val ah = a.num("height")?.toInt()
+        val w = aw ?: ah?.let { maxOf(16, Math.round(it.toDouble() * width / height).toInt()) } ?: width
+        val h = ah ?: aw?.let { maxOf(16, Math.round(it.toDouble() * height / width).toInt()) } ?: height
         val q = a.num("quality")?.toInt() ?: quality
         val light = (a["light"] as? JsonPrimitive)?.booleanOrNull == true
         if (light && name !in lit) throw ActionException("camera '$name' has no light" + if (lit.isEmpty()) "" else " (cameras with one: ${lit.joinToString(", ")})")

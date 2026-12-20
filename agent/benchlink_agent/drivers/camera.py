@@ -182,8 +182,10 @@ class CameraDriver(Driver):
     # -- camera/1 ---------------------------------------------------------------------------
     @action(
         "capture",
-        "Take one picture (JPEG; PNG for the simulated camera). Optional: largest width/height (the aspect "
-        "ratio is kept), JPEG quality, and delay_s to wait before taking it (e.g. for a screen to update).",
+        "Take one picture (JPEG; PNG for the simulated camera). Optional: largest width/height of the camera's "
+        "frame (one of its own sizes that fits; with only one given, the other follows the default size's "
+        "aspect ratio), JPEG quality, and delay_s to wait before taking it (e.g. for a screen to update). "
+        "The picture comes upright; the result's width and height are as shown (a portrait picture: swapped).",
         {
             "type": "object",
             "properties": {
@@ -203,7 +205,13 @@ class CameraDriver(Driver):
         name = camera or next(iter(self.cameras))
         if name not in self.cameras:
             raise ActionError(f"unknown camera '{name}' (cameras: {', '.join(self.cameras)})")
-        w, h = int(width or self.width), int(height or self.height)
+        # only one side given: the other follows the default size's aspect ratio (960 wide: 960 x 540 for 1280 x 720)
+        if width and not height:
+            w, h = int(width), max(16, int(int(width) * self.height / self.width + 0.5))
+        elif height and not width:
+            w, h = max(16, int(int(height) * self.width / self.height + 0.5)), int(height)
+        else:
+            w, h = int(width or self.width), int(height or self.height)
         q = int(quality or self.quality)
         if delay_s:
             await asyncio.sleep(float(delay_s))
