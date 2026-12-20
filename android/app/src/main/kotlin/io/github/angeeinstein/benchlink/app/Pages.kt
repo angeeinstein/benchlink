@@ -13,6 +13,9 @@ import io.github.angeeinstein.benchlink.core.ConfigException
 import io.github.angeeinstein.benchlink.core.DeviceConfig
 import io.github.angeeinstein.benchlink.core.PhoneDriver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import io.github.angeeinstein.benchlink.core.strOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -90,10 +93,16 @@ class HomePage(a: MainActivity) : TabPage(a) {
         val links = AgentState.links
         if (links.isEmpty()) { toast(a, "Nothing runs: no device to stop."); return }
         a.scope.launch {
+            // all at once: one slow instrument must not hold up the others; each driver's own answer is
+            // shown (a device without stop commands says that nothing was sent)
             val results = withContext(Dispatchers.IO) {
                 links.map { l ->
-                    l.deviceId to try { l.driver.handle("emergency_stop", null); "stopped" } catch (e: Exception) { "FAILED: ${e.message}" }
-                }
+                    async {
+                        l.deviceId to try {
+                            l.driver.handle("emergency_stop", null).joinToString(" ") { it.strOrNull("text") ?: "done" }
+                        } catch (e: Exception) { "FAILED: ${e.message}" }
+                    }
+                }.awaitAll()
             }
             val text = results.joinToString("; ") { (id, r) -> "$id: $r" }
             io.github.angeeinstein.benchlink.core.Log.w("benchlink.app", "STOP from the app: $text")
