@@ -67,14 +67,16 @@ object ConnectLink {
 
     /**
      * The configuration [current] without the device [id] (removed in the app's Settings); its other
-     * devices and settings stay. Null when it was the last one: then there is nothing left to run.
+     * devices and settings stay. Null when it was the last one (that is not switched off): then there
+     * is nothing left to run.
      */
     fun without(current: String, id: String): String? {
         val data = Config.tomlToJson(current)
         val devices = (data["device"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
         if (devices.none { it.strOrNull("id") == id }) throw ConfigException("no device '$id' in this app's configuration")
         val rest = devices.filter { it.strOrNull("id") != id }
-        if (rest.isEmpty()) return null
+        // only devices switched off in the file (enabled = false) left: nothing to run either
+        if (rest.none { (it["enabled"] as? JsonPrimitive)?.content != "false" }) return null
         return TomlWriter.write(JsonObject(data + ("device" to JsonArray(rest))))
     }
 }

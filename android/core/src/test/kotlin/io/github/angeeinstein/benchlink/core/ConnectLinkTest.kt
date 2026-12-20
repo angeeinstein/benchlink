@@ -87,6 +87,9 @@ class ConnectLinkTest {
         assertFailsWith<ConfigException> { ConnectLink.without(current, "nope") }
         // the last device: nothing left to run
         assertNull(ConnectLink.without(ConnectLink.without(current, "galaxy")!!, "scope"))
+        // only a device switched off in the file left (enabled = false): nothing to run either
+        val withOff = current.replace("id = \"galaxy\"", "id = \"galaxy\"\nenabled = false")
+        assertNull(ConnectLink.without(withOff, "scope"))
     }
 
     @Test fun tomlWriterRoundTrips() {

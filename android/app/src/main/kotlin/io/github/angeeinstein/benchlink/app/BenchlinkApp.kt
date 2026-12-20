@@ -105,7 +105,8 @@ object Settings {
         prefs(ctx).getStringSet("share.${d.id}", null)?.toSet() ?: PhoneDriver.initialShare(d)
 
     /**
-     * Forgets what the app chose for these devices (what a phone shares, a USB instrument's settings):
+     * Forgets what the app chose for these devices (what a phone shares, its camera and rotation, a
+     * USB instrument's settings):
      * a device connected anew, or to another benchlink, starts with nothing shared.
      */
     fun forgetChoices(ctx: Context, ids: Collection<String>? = null) {
@@ -113,7 +114,8 @@ object Settings {
         val e = p.edit()
         for (k in p.all.keys) {
             val id = k.substringAfter('.', "")
-            if ((k.startsWith("share.") || k.startsWith("usb.")) && (ids == null || id in ids)) e.remove(k)
+            val choice = k.startsWith("share.") || k.startsWith("usb.") || k.startsWith("camera.") || k.startsWith("rotation.")
+            if (choice && (ids == null || id in ids)) e.remove(k)
         }
         e.apply()
     }
