@@ -171,6 +171,24 @@ object Settings {
         return cfg
     }
 
+    /**
+     * Removes one device from the app's configuration (Settings, Remove), with what the app chose for
+     * it; the others run on. The last one: the configuration is removed and the agent stops.
+     * Its key stays valid at the hub until the device is deleted (or gets a new key) in the dashboard.
+     */
+    fun removeDevice(ctx: Context, id: String) {
+        val rest = io.github.angeeinstein.benchlink.core.ConnectLink.without(configFile(ctx).readText(), id)
+        if (rest != null) {
+            // switched off (Stop): it stays off, only the configuration changes
+            if (enabled(ctx)) install(ctx, rest) { forgetChoices(ctx, listOf(id)) }
+            else { save(ctx, rest); forgetChoices(ctx, listOf(id)) }
+            return
+        }
+        AgentService.send(ctx, AgentService.ACTION_STOP)
+        configFile(ctx).delete()
+        forgetChoices(ctx, listOf(id))
+    }
+
     /** What a configuration connects, in one line (shown before it replaces the current one). */
     fun describe(cfg: Config) = "hub ${cfg.hubUrl.substringAfter("://").substringBefore('/')}, " +
         "${cfg.devices.size} device(s): ${cfg.devices.joinToString(", ") { "${it.id} (${it.driver})" }}"

@@ -66,6 +66,29 @@ class ConnectLinkTest {
         assertEquals(listOf("galaxy"), Config.parse(p.text).devices.map { it.id })
     }
 
+    @Test fun aDeviceIsRemovedAndTheOthersStay() {
+        val current = """
+            [hub]
+            url = "wss://bench.example"
+            [[device]]
+            id = "scope"
+            driver = "rigol_mho"
+            key = "$key"
+            description = "the bench scope"
+            [[device]]
+            id = "galaxy"
+            driver = "phone"
+            key = "$key"
+        """.trimIndent()
+        val cfg = Config.parse(ConnectLink.without(current, "galaxy")!!)
+        assertEquals(listOf("scope"), cfg.devices.map { it.id })
+        assertEquals("the bench scope", cfg.devices[0].raw["description"]?.jsonPrimitive?.content)
+        assertEquals("wss://bench.example/device/connect", cfg.hubUrl)
+        assertFailsWith<ConfigException> { ConnectLink.without(current, "nope") }
+        // the last device: nothing left to run
+        assertNull(ConnectLink.without(ConnectLink.without(current, "galaxy")!!, "scope"))
+    }
+
     @Test fun tomlWriterRoundTrips() {
         val text = TomlWriter.write(Config.tomlToJson("""
             top = 1

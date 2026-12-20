@@ -395,6 +395,22 @@ try:
     check("link: after Connect the new phone device comes online, next to the others",
           wait_for(lambda: call("get_info", device=LINK).get("ok") is True, 90), json.dumps(call("get_info", device=LINK))[:300])
     check("link: the scope keeps working", wait_for(lambda: call("identify").get("ok") is True, 60))
+
+    # removing one device in the app's Settings (after asking): it goes offline, the others run on
+    def link_online() -> bool:
+        st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/devices?id={LINK}")
+        return st == 200 and bool(json.loads(body)) and bool(json.loads(body)[0].get("online"))
+    wait_for(lambda: ui_has(r'text="Settings"', tap=True), 20)
+    asked = wait_for(lambda: ui_has(f'content-desc="Remove {LINK}"', tap=True) and
+                     wait_for(lambda: ui_has(f"Remove {LINK}\\?", unless=f"Remove {LINK}"), 10), 30)
+    check("remove: Settings has a Remove button per device, and it asks first", asked,
+          " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    wait_for(lambda: ui_has(r'text="Remove"', tap=True, unless=f"Remove {LINK}"), 20)
+    check("remove: the removed device goes offline", wait_for(lambda: not link_online(), 60))
+    check("remove: the other devices run on (scope, phone)", wait_for(lambda: call("identify").get("ok") is True, 60)
+          and wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
+    status = script("status").stdout.split("--- log ---")[0]  # the devices it runs (the log still names it)
+    check("remove: it is gone from the app's configuration", LINK not in status and DEVICE in status, status[:500])
     adb("shell", "input", "keyevent", "3")
 
     st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/device/{DEVICE}")
