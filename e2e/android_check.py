@@ -302,6 +302,42 @@ try:
     wait_for(lambda: ui_has(r'text="Phone"', tap=True), 30)
     check("app: the Phone tab has a switch per sensor (the emulator's accelerometer: Tilt and motion)",
           wait_for(lambda: ui_has(r'text="Tilt and motion"'), 30), " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    # a switch tapped: the Phone tab is built again where it was scrolled to (not back at the top)
+    def dump() -> None:
+        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+        app_ui[0] = adb("shell", "cat", "/sdcard/ui.xml")
+
+    def tilt_row() -> tuple[int, int, int] | None:
+        """The y of the "Tilt and motion" title and the centre of its row's switch, if on the screen."""
+        nodes = re.findall(r"<node [^>]*>", app_ui[0])
+        t = next((n for n in nodes if 'text="Tilt and motion"' in n), None)
+        if t is None:
+            return None
+        y1, y2 = map(int, re.search(r'bounds="\[\d+,(\d+)\]\[\d+,(\d+)\]"', t).groups())
+        for n in nodes:
+            if 'class="android.widget.Switch"' in n:
+                a1, b1, a2, b2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n).groups())
+                if b1 <= y2 and b2 >= y1:
+                    return y1, (b1 + b2) // 2, (a1 + a2) // 2
+        return None
+    if 'text="Camera"' in app_ui[0]:  # still at the top: scrolled a bit, so that a jump back would show
+        adb("shell", "input", "swipe", "150", "400", "150", "250", "300")
+        dump()
+        if tilt_row() is None:
+            adb("shell", "input", "swipe", "150", "250", "150", "400", "300")
+            dump()
+    kept = []
+    for _ in range(2):  # off and on again: what it shares stays as it was
+        before = tilt_row()
+        if before is None:
+            break
+        adb("shell", "input", "tap", str(before[2]), str(before[1]))
+        time.sleep(4)  # built again at once, and again after the agent restarted
+        dump()
+        after = tilt_row()
+        kept.append(after is not None and abs(after[0] - before[0]) < 60)
+    check("app: a switch in the Phone tab keeps the page where it was scrolled to", kept == [True, True],
+          f"{kept} " + " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:400])
     adb("shell", "input", "swipe", "150", "250", "150", "1200", "200")  # back to the top of the Phone tab
     tapped = wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 60)
     check("app: the camera section has a Test picture button", tapped,
