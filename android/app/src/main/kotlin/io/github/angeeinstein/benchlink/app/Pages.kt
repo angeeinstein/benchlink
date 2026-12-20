@@ -252,7 +252,9 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
             else {
                 line(conn, "benchlink", cfg.hubUrl.substringAfter("://").substringBefore('/'))
                 val effective = try { Settings.load(a).devices.associateBy { it.id } } catch (e: ConfigException) { emptyMap() }
-                for (d in cfg.devices) status[d.id] = line(conn, d.id, describeDevice(d, effective[d.id]))
+                for (d in cfg.devices) status[d.id] = line(conn, d.id, describeDevice(d, effective[d.id]), ui.button("Remove") { remove(d.id) }.apply {
+                    contentDescription = "Remove ${d.id}"
+                })
             }
         } else line(conn, "Not connected yet", "import the configuration file from the benchlink dashboard")
         ui.add(conn, ui.button("Import configuration…") { a.pickConfig() })
@@ -296,6 +298,32 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
         })
         refresh()
         return ui.page(col)
+    }
+
+    /** Removes one device from this app, after asking; the others run on. */
+    private fun remove(id: String) {
+        val last = try { Settings.loadFile(a).devices.size <= 1 } catch (e: ConfigException) { false }
+        android.app.AlertDialog.Builder(a)
+            .setTitle("Remove $id?")
+            .setMessage(buildString {
+                append("This app stops connecting as $id")
+                append(if (last) ". It is the only device here: the app is then not connected until you import a configuration or open a link again." else "; the other devices run on.")
+                append(" What it shared and its settings in the Phone tab are forgotten.\n\n")
+                append("Its key stays valid in benchlink: delete the device in the dashboard (or give it a new key) to revoke it.")
+            })
+            .setPositiveButton("Remove") { _, _ ->
+                try {
+                    Settings.removeDevice(a, id)
+                    toast(a, "Removed: $id")
+                } catch (e: ConfigException) {
+                    toast(a, "Not removed: ${e.message}")
+                } catch (e: java.io.IOException) {
+                    toast(a, "Not removed: ${e.message}")
+                }
+                a.rebuild()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     override fun refresh() {

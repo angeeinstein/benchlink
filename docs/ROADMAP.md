@@ -287,6 +287,7 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   settings in the Phone tab.
 - Done: connecting with a link from the dashboard (and its QR code for the phone's camera): the
   app opens, asks, and adds the device; the configuration file stays as a backup.
+- Done: removing a single device in the app's Settings (after asking); the others run on.
 - Later, not needed now (owner, December 2026):
   - **The dashboard inside the Android app**, much as the Home Assistant app wraps its web dashboard:
     the same pages in the app, plus settings for what the phone itself offers as devices (camera,

@@ -105,7 +105,8 @@ object Settings {
         prefs(ctx).getStringSet("share.${d.id}", null)?.toSet() ?: PhoneDriver.initialShare(d)
 
     /**
-     * Forgets what the app chose for these devices (what a phone shares, a USB instrument's settings):
+     * Forgets what the app chose for these devices (what a phone shares, its camera and rotation, a
+     * USB instrument's settings):
      * a device connected anew, or to another benchlink, starts with nothing shared.
      */
     fun forgetChoices(ctx: Context, ids: Collection<String>? = null) {
@@ -113,7 +114,8 @@ object Settings {
         val e = p.edit()
         for (k in p.all.keys) {
             val id = k.substringAfter('.', "")
-            if ((k.startsWith("share.") || k.startsWith("usb.")) && (ids == null || id in ids)) e.remove(k)
+            val choice = k.startsWith("share.") || k.startsWith("usb.") || k.startsWith("camera.") || k.startsWith("rotation.")
+            if (choice && (ids == null || id in ids)) e.remove(k)
         }
         e.apply()
     }
@@ -169,6 +171,24 @@ object Settings {
         setEnabled(ctx, true)
         AgentService.send(ctx, AgentService.ACTION_RESTART)
         return cfg
+    }
+
+    /**
+     * Removes one device from the app's configuration (Settings, Remove), with what the app chose for
+     * it; the others run on. The last one: the configuration is removed and the agent stops.
+     * Its key stays valid at the hub until the device is deleted (or gets a new key) in the dashboard.
+     */
+    fun removeDevice(ctx: Context, id: String) {
+        val rest = io.github.angeeinstein.benchlink.core.ConnectLink.without(configFile(ctx).readText(), id)
+        if (rest != null) {
+            // switched off (Stop): it stays off, only the configuration changes
+            if (enabled(ctx)) install(ctx, rest) { forgetChoices(ctx, listOf(id)) }
+            else { save(ctx, rest); forgetChoices(ctx, listOf(id)) }
+            return
+        }
+        AgentService.send(ctx, AgentService.ACTION_STOP)
+        configFile(ctx).delete()
+        forgetChoices(ctx, listOf(id))
     }
 
     /** What a configuration connects, in one line (shown before it replaces the current one). */

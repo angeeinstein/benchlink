@@ -49,6 +49,7 @@ class MainActivity : Activity() {
     private val nav = mutableMapOf<String, Pair<ImageView, TextView>>()
     private var navKeys: List<String> = emptyList()
     private var page: TabPage? = null
+    private var pageKey: String? = null
     private var shownState: List<Any?>? = null
     private val tick = object : Runnable {
         override fun run() {
@@ -247,6 +248,9 @@ class MainActivity : Activity() {
             v.second.setTypeface(null, if (on) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
             (v.first.parent as View).isSelected = on
         }
+        // the same tab built again (a switch tapped, the agent restarted): it stays where it was scrolled to
+        val keepY = if (key == pageKey) (page?.view as? android.widget.ScrollView)?.scrollY ?: 0 else 0
+        pageKey = key
         page = when (key) {
             "phone" -> PhonePage(this)
             "log" -> LogPage(this)
@@ -255,6 +259,16 @@ class MainActivity : Activity() {
         }
         content.removeAllViews()
         content.addView(page!!.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        if (keepY > 0) (page!!.view as? android.widget.ScrollView)?.let { v ->
+            // once laid out (before that a ScrollView keeps 0), before its first frame: no jump to the top
+            v.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    v.viewTreeObserver.removeOnPreDrawListener(this)
+                    v.scrollTo(0, keepY)
+                    return true
+                }
+            })
+        }
         shownState = state()
         refreshChip()
     }

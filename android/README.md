@@ -199,6 +199,11 @@ device's agent config from the dashboard on the phone too, open the benchlink ap
 before it replaces a configuration, and starts. The steps below (ADB) are for instruments without a
 browser, such as the scope; the import works there too, on the scope's screen.
 
+**Removing a device from the app:** *Settings*, *Remove* next to the device (the app asks first).
+The other devices run on; what it shared and its settings in the *Phone* tab are forgotten. The last
+device removed leaves the app unconfigured until a new import or link. Its key stays valid in
+benchlink: delete the device in the dashboard (or give it a new key) to revoke it.
+
 You need ADB on your computer ([Android platform-tools](https://developer.android.com/tools/releases/platform-tools))
 and ADB access to the instrument (USB, or over the network: on the MHO900 with ADB switched on in
 its settings).
