@@ -14,7 +14,36 @@ through it.
 **Drivers:** `rigol_mho` (the MHO900 actions of the Python driver: `screenshot`, `get_waveform`,
 `measure`, `get_settings`, `run`/`stop`/`single`, `emergency_stop`, raw `scpi`; tested against the
 Python driver for identical results) and `scpi_raw` (any SCPI instrument: raw `scpi`, `identify`,
-configured emergency-stop commands), and `camera` (the phone's cameras, see below).
+configured emergency-stop commands), `phone` (a phone's camera, sensors and microphone as one device,
+see below) and `serial` (an instrument at the phone's USB port).
+
+**A phone** (Android 5 or later) is one device with `driver = "phone"` (dashboard: device type
+*Android phone with the benchlink app*, with a checkbox per feature). Its features are the camera,
+the sensors and the microphone described below; the dashboard shows a section for each one the phone
+offers, and the app shows the permission buttons for them. Each feature keeps its own rules (pictures
+and recordings only on explicit request, unless you allow free mode):
+
+```toml
+[[device]]
+id = "phone"
+driver = "phone"
+key = "..."
+[device.options]
+features = ["camera", "sensors", "microphone"]   # default: every one this phone has
+[device.options.camera]        # the camera's options (below)
+device = "back"
+[device.options.sensors]       # the sensors' options
+location = false
+[device.options.microphone]    # the microphone's options
+sample_rate = 16000
+```
+
+`get_info` answers with one section per feature (`camera`, `sensors`, `microphone`), and
+`emergency_stop` stops all of them at once (the light off, a recording stopped). A USB serial
+instrument at the phone stays a device of its own: it is an instrument, not a part of the phone.
+The older single-feature devices (`driver = "camera"`, `"sensors"`, `"microphone"`) still work; to
+move one to the phone device, create a new key for it in the dashboard (*Manage* → *New key*), choose
+*Android phone* and import that file: the device keeps its id, history and bench elements.
 
 **Remote screen** (the scope's own screen in the dashboard, operated by tapping; docs/SETUP.md
 section 10): add `remote_screen = true` to the device in the config. The app then relays the
@@ -30,13 +59,13 @@ scope gives no success signal over SCPI (docs/RIGOL_MHO900.md). The app writes o
 runs on: with `arb_upload` the device's `host` must be `127.0.0.1`; for a scope elsewhere the PC
 agent pushes the file with adb.
 
-**Camera** (an old phone as a bench camera, Android 5 or later, trait `camera/1`): a device with `driver = "camera"`
-(dashboard: device type *Camera: Android phone with the benchlink app*). `capture` takes one JPEG
+**Camera** (an old phone as a bench camera, Android 5 or later, trait `camera/1`): the phone's feature
+`camera` (options in `[device.options.camera]`). `capture` takes one JPEG
 with Android's camera API and `get_info` lists the phone's cameras, named by where they face:
 `back`, `front`, `back2`, ... (with Android's id, the largest size and the focal length). Options:
 
 ```toml
-[device.options]
+[device.options.camera]   # [device.options] for the older driver = "camera"
 device = "back"      # the camera to use by default (a name above or Android's id)
 width = 1280         # largest size; the camera's nearest smaller size is used
 height = 720
@@ -48,7 +77,7 @@ rotation = 0         # added to the camera's own orientation: 0, 90, 180, 270
 The dashboard's camera view lists all cameras to choose from, and Claude may name one (`camera`).
 The camera is opened only for a picture and closed right after.
 
-- **The app's Camera section** (only when the configuration has a camera device, so never on an
+- **The app's Camera section** (only when the configuration has a phone with a camera, so never on an
   instrument such as the scope): allow the camera, choose the default camera and the rotation
   (both win over the configuration), and take a test picture.
 - **Permission:** Android asks once. Tap *Allow camera* in the app, or over ADB:
@@ -71,8 +100,8 @@ cannot be loaded, and `adb shell` cannot remove them; remove them as root:
 `adb root`, then `adb shell rm /data/UserData/benchlink_<name>.txt`.
 
 **Sensors** (a phone as a spirit level, motion recorder and light/pressure meter, Android 5 or later):
-a device with `driver = "sensors"` (dashboard: *Sensors: Android phone with the benchlink app*).
-Optionally `[device.options] location = true` for the position (GPS).
+the phone's feature `sensors`. Optionally `location = true` in `[device.options.sensors]` for the
+position (GPS; the dashboard's checkbox *Position*).
 
 - **Telemetry** (once a second): `tilt.pitch`, `tilt.roll`, `tilt.angle` (degrees, relative to the
   zero), `heading` (compass, 0 = north), `vibration` (RMS of the acceleration without gravity over the
@@ -96,9 +125,9 @@ Optionally `[device.options] location = true` for the position (GPS).
   the camera, open the app once after a restart.
 - Nothing is recorded or sent beyond these values; sensors are read only while the agent runs.
 
-**Microphone** (recordings Claude can listen to or read, Android 5 or later): a device with
-`driver = "microphone"` (dashboard: *Microphone: Android phone with the benchlink app*); options
-`sample_rate` (default 16000) and `level = true` for the sound level as live values.
+**Microphone** (recordings Claude can listen to or read, Android 5 or later): the phone's feature
+`microphone`; options in `[device.options.microphone]`: `sample_rate` (default 16000) and
+`level = true` for the sound level as live values.
 
 - `record_audio` (up to 30 s) returns the recording as a WAV file, a summary (level, the loudest
   frequencies, the level and loudest frequency over time, and the tones it found: start, end,

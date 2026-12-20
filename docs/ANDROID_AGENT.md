@@ -1,7 +1,8 @@
 # Android agent
 
 The benchlink agent as an Android app, for instruments that run Android themselves (for example the
-Rigol MHO900 series), and for phones used as bench cameras (the same app, `driver = "camera"`).
+Rigol MHO900 series), and for phones on the bench (the same app, `driver = "phone"`: camera, sensors
+and microphone as one device).
 Installed once (over ADB on an instrument), it connects the instrument or phone to benchlink without
 a PC. This is the design (status at the end); `PROTOCOL.md` is the contract it implements and
 `DEVICE_SDK.md` describes the other ways to connect devices.
@@ -67,9 +68,11 @@ a PC. This is the design (status at the end); `PROTOCOL.md` is the contract it i
 
 ## Devices: profiles and modules
 
-Drivers in the app now: `rigol_mho`, `scpi_raw` and `camera` (the phone's cameras through
-Android's camera API, `android/core/.../CameraDriver.kt` with the app's `PhoneCamera`; the manifest
-matches the PC agent's camera driver, compared in a test). The plan below for profiles still holds.
+Drivers in the app now: `rigol_mho`, `scpi_raw`, `serial`, and `phone`, which combines the drivers
+`camera` (Android's camera API, `android/core/.../CameraDriver.kt` with the app's `PhoneCamera`; the
+manifest matches the PC agent's camera driver, compared in a test), `sensors` and `microphone` into
+one device (`PhoneDriver.kt`: the features' actions, traits, telemetry and events; one `get_info`
+with a section per feature and one `emergency_stop` for all). The three still work on their own. The plan below for profiles still holds.
 
 A **profile** describes an instrument family in JSON: how to recognise it (`*IDN?` pattern) and its
 actions. Simple actions need no code:

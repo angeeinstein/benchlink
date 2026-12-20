@@ -1,0 +1,151 @@
+package io.github.angeeinstein.benchlink.core
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** One phone device with camera, sensors and microphone (simulated sources). */
+class PhoneDriverTest {
+    private fun phone(features: List<String>? = null, extra: JsonObject.() -> JsonObject = { this }) =
+        DeviceConfig("phone", "k", "phone", buildJsonObject {
+            put("options", buildJsonObject {
+                put("backend", "sim")
+                if (features != null) put("features", JsonArray(features.map { JsonPrimitive(it) }))
+                put("microphone", buildJsonObject { put("level", true) })
+                put("sensors", buildJsonObject { put("location", false) })
+            }.extra())
+        })
+
+    private fun names(d: Driver) = d.manifest()["actions"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+    private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
+
+    @Test fun everyFeatureInOneManifest() = runBlocking<Unit> {
+        val d = Drivers.create(phone())
+        val m = d.manifest()
+        assertEquals("phone", m["kind"]!!.jsonPrimitive.content)
+        val traits = m["traits"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertTrue(traits.containsAll(listOf("camera/1", "telemetry/1", "audio/1")), "traits: $traits")
+        val n = names(d)
+        assertTrue(n.containsAll(listOf("capture", "get_orientation", "zero", "set_watch", "record_audio", "get_info", "emergency_stop")), "actions: $n")
+        assertEquals(1, n.count { it == "get_info" }); assertEquals(1, n.count { it == "emergency_stop" })
+        // the parts' access levels stay: a picture and a recording only on explicit request
+        val acts = m["actions"]!!.jsonArray.associate { it.jsonObject["name"]!!.jsonPrimitive.content to it.jsonObject }
+        assertEquals("explicit", acts["capture"]!!["access"]!!.jsonPrimitive.content)
+        assertEquals("explicit", acts["record_audio"]!!["access"]!!.jsonPrimitive.content)
+        val channels = m["telemetry"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertTrue("sound.level" in channels && channels.any { it.startsWith("tilt") }, "channels: $channels")
+        d.close()
+    }
+
+    @Test fun getInfoHasASectionPerFeatureAndActionsReachTheirPart() = runBlocking<Unit> {
+        val d = Drivers.create(phone())
+        d.start()
+        val info = d.handle("get_info", null)[0]["data"]!!.jsonObject
+        assertEquals(listOf("camera", "sensors", "microphone"), info["features"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertTrue("cameras" in info["camera"]!!.jsonObject && "sample_rates" in info["microphone"]!!.jsonObject, "$info")
+        val pic = d.handle("capture", args("{}"))
+        assertTrue(pic.any { it["type"]!!.jsonPrimitive.content == "image" })
+        delay(300)
+        val t = d.readTelemetry()
+        assertTrue(t != null && "sound.level" in t && t.keys.any { it.startsWith("tilt") }, "telemetry: $t")
+        val stop = d.handle("emergency_stop", null)[0]["text"]!!.jsonPrimitive.content
+        assertTrue(stop.startsWith("camera:") && "sensors:" in stop && "microphone:" in stop, stop)
+        d.close()
+    }
+
+    @Test fun onlyTheListedFeatures() = runBlocking<Unit> {
+        val d = Drivers.create(phone(listOf("camera")))
+        val n = names(d)
+        assertTrue("capture" in n && "record_audio" !in n && "get_orientation" !in n, "actions: $n")
+        assertEquals(listOf("camera/1"), d.manifest()["traits"]!!.jsonArray.map { it.jsonPrimitive.content })
+        d.close()
+    }
+
+    @Test fun eventsOfAFeatureGoOutAsThePhones() = runBlocking<Unit> {
+        val d = Drivers.create(phone()) as PhoneDriver
+        d.parts.getValue("sensors").emitEvent("out_of_range:tilt.angle", JsonPrimitive(5), "warning")
+        assertEquals(listOf("out_of_range:tilt.angle"), d.takeEvents().map { it["name"]!!.jsonPrimitive.content })
+        d.close()
+    }
+
+    /** A feature whose telemetry fails (here: a microphone without permission). */
+    private class Failing(cfg: DeviceConfig) : Driver("phone", cfg) {
+        override val vendor = "t"; override val model = "t"; override val kind = "microphone"
+        override val telemetryChannels = listOf(buildJsonObject { put("name", "sound.level") })
+        init { action(ActionSpec("emergency_stop", "stop", mutating = true)) { "ok" } }
+        override suspend fun readTelemetry(): JsonObject? = throw IllegalStateException("no microphone permission")
+    }
+
+    @Test fun oneFeatureFailingKeepsTheOthersTelemetry() = runBlocking<Unit> {
+        val cfg = phone(listOf("sensors"))
+        val sensors = (Drivers.create(cfg) as PhoneDriver).parts.getValue("sensors")
+        val d = PhoneDriver("phone", cfg, linkedMapOf("sensors" to sensors, "microphone" to Failing(cfg)))
+        d.start()
+        delay(300)
+        val t = d.readTelemetry()
+        assertTrue(t != null && t.keys.any { it.startsWith("tilt") } && "sound.level" !in t, "telemetry: $t")
+        d.close()
+    }
+
+    @Test fun badFeaturesAreRefused() {
+        assertFailsWith<ConfigException> { Drivers.create(phone(listOf("camera", "laser"))) }
+        assertFailsWith<ConfigException> { Drivers.create(phone(emptyList())) }
+        // without sources (this JVM) and without backend = "sim": a phone has nothing to offer
+        val e = assertFailsWith<ConfigException> {
+            Drivers.create(DeviceConfig("p", "k", "phone", buildJsonObject { put("options", buildJsonObject {}) }))
+        }
+        assertTrue("none of a phone's features" in e.message!!, e.message)
+    }
+
+    /** The file the dashboard offers for an Android phone (worker/app/src/agentConfig.ts), with backend = "sim" added. */
+    @Test fun theDashboardsPhoneFileRuns() = runBlocking<Unit> {
+        val text = """
+            [hub]
+            url = "wss://hub.example/device/connect"
+
+            [[device]]
+            id = "s24"
+            driver = "phone"
+            key = "bl_dev_x"
+
+            [device.options]
+            features = ["camera", "sensors"]   # what this phone offers: camera, sensors, microphone
+            backend = "sim"
+
+            [device.options.camera]
+            device = "back"       # back, front, back2, ...: or choose it in the app (Camera section)
+            width = 1280
+            height = 720
+
+            [device.options.sensors]
+            location = true       # true: Claude may ask for the phone's position (GPS), like a picture
+        """.trimIndent()
+        val dev = Config.parse(text).devices.single()
+        assertEquals(mapOf("camera" to "back", "sensors" to "true"),
+            PhoneDriver.featuresOf(dev).mapValues { (f, o) -> (o[if (f == "camera") "device" else "location"] as JsonPrimitive).content })
+        val d = Drivers.create(dev)
+        assertEquals(listOf("camera/1", "telemetry/1"), d.manifest()["traits"]!!.jsonArray.map { it.jsonPrimitive.content })
+        d.close()
+    }
+
+    @Test fun featuresOfOldAndNewDrivers() {
+        assertEquals(setOf("camera", "sensors", "microphone"), PhoneDriver.featuresOf(phone()).keys)
+        assertEquals(listOf("sensors"), PhoneDriver.featuresOf(phone(listOf("sensors"))).keys.toList())
+        assertEquals("false", PhoneDriver.featuresOf(phone())["sensors"]!!["location"]!!.jsonPrimitive.content)
+        val cam = DeviceConfig("c", "k", "camera", buildJsonObject { put("options", buildJsonObject { put("width", 640) }) })
+        assertEquals(setOf("camera"), PhoneDriver.featuresOf(cam).keys)
+        assertTrue(PhoneDriver.featuresOf(DeviceConfig("s", "k", "rigol_mho", buildJsonObject {})).isEmpty())
+    }
+}

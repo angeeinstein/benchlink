@@ -30,6 +30,10 @@ cfg += f'\n[[device]]\nid = "level-browser"\ndriver = "sim_sensors"\nkey = "{lke
 e2e.delete_device(b, csrf, "mic-browser")
 mkey = e2e.add_device(b, csrf, "mic-browser")
 cfg += f'\n[[device]]\nid = "mic-browser"\ndriver = "sim_microphone"\nkey = "{mkey}"\n'
+# a simulated phone in the same agent: camera, sensors and microphone as one device
+e2e.delete_device(b, csrf, "phone-browser")
+pkey = e2e.add_device(b, csrf, "phone-browser")
+cfg += f'\n[[device]]\nid = "phone-browser"\ndriver = "sim_phone"\nkey = "{pkey}"\n[device.options.sensors]\ntelemetry_period_s = 0.5\n'
 with open(agent.cfg, "w") as f:
     f.write(cfg)
 agent.start()
@@ -50,7 +54,7 @@ with open(os.path.join(udir, "agent.toml"), "w") as f:
 updater = subprocess.Popen([e2e.AGENT_PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "update_standin.py"), os.path.join(udir, "agent.toml")],
                            env=dict(os.environ, NO_PROXY="localhost,127.0.0.1"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
-    env = dict(os.environ, BENCHLINK_PSU_DEVICE="psu-browser", BENCHLINK_LEVEL_DEVICE="level-browser", BENCHLINK_MIC_DEVICE="mic-browser", BENCHLINK_SCREEN_DEVICE="scope-screen", BENCHLINK_UPDATE_DEVICE="app-update", BENCHLINK_DOWNLOAD_PATH=DOWNLOAD)
+    env = dict(os.environ, BENCHLINK_PSU_DEVICE="psu-browser", BENCHLINK_LEVEL_DEVICE="level-browser", BENCHLINK_MIC_DEVICE="mic-browser", BENCHLINK_PHONE_DEVICE="phone-browser", BENCHLINK_SCREEN_DEVICE="scope-screen", BENCHLINK_UPDATE_DEVICE="app-update", BENCHLINK_DOWNLOAD_PATH=DOWNLOAD)
     rc = subprocess.run(["node", os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser_check.js")], env=env).returncode
 finally:
     agent.stop()

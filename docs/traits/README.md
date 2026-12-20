@@ -5,6 +5,11 @@ device lists the traits it follows in its manifest (`"traits": ["power_output/1"
 dashboard and Claude can then rely on them. Traits only fix the minimum: a device may add
 arguments, result fields and any other actions. See `docs/ROADMAP.md` section 1.
 
+**A device with several traits** that each have a `get_info` (a phone with camera, sensors and
+microphone: driver `phone` of the Android app) has one `get_info` with a section per feature:
+`{"features": ["camera", "sensors", "microphone"], "camera": {...camera/1 result}, "microphone":
+{...audio/1 result}, ...}`. Its other actions are the traits' own, unchanged.
+
 Traits are written down here when a device first uses them. The reference implementation for the
 three below is the agent driver `sim_psu` (`agent/benchlink_agent/drivers/sim_psu.py`); the ESP32
 power-supply firmware should follow the same names.

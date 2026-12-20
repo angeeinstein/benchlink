@@ -436,6 +436,17 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the device page's jump bar leads to its Manage section", await until(async () => { const r = await mg.boundingBox(); return !!r && r.y >= 0 && r.y < 300; }));
     await mg.locator("button", { hasText: "New key" }).tap();
     check("browser: the app's device page creates another key and shows it", await until(async () => (await mg.locator(".newkey").count()) === 1 && (await mg.locator(".keyrow").count()) === 2));
+    // an Android phone: one device, the features chosen with checkboxes
+    const mk = mg.locator(".newkey");
+    await mk.locator("select").selectOption("phone_app");
+    check("browser: an Android phone offers its features as checkboxes, all on", await until(async () => (await mk.locator("[data-phone-features] input[data-feature]:checked").count()) === 3));
+    await mk.locator('input[data-feature="microphone"]').uncheck();
+    await mk.locator('input[data-feature="location"]').check();
+    const [pdl] = await Promise.all([ap.waitForEvent("download"), mk.locator("a", { hasText: "Download configuration file" }).tap()]);
+    const pcfg = fs.readFileSync(await pdl.path(), "utf8");
+    check("browser: the phone's configuration names the chosen features, the position allowed",
+      pcfg.includes('driver = "phone"') && pcfg.includes('features = ["camera", "sensors"]') && /location = true/.test(pcfg) && !pcfg.includes("[device.options.microphone]"), pcfg.slice(0, 400));
+    check("browser: the steps name the permissions to allow on the phone", /Allow camera.*Allow location/.test(await mk.textContent()) && !(await mk.textContent()).includes("Allow microphone"));
     await mg.locator(".newkey button", { hasText: "Done" }).tap();
     await mg.locator(".keyrow.old button", { hasText: "Revoke" }).tap();
     check("browser: the older key can be revoked in the app", await until(async () => (await mg.locator(".keyrow").count()) === 1 && (await mg.textContent()).includes("Key revoked")));
@@ -685,6 +696,27 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     })).catch(() => -3);
     check("browser: ...and the player can load it (2 s of sound)", Math.abs(duration - 2) < 0.1, String(duration));
     check("browser: ...and says what it heard (level, loudest frequency, the beeps)", /dBFS/.test(msg) && /1000 Hz/.test(msg) && /4 tones/.test(msg), msg);
+  }
+  // a phone as one device (sim_phone, like the app's phone driver): what each feature offers, on one page
+  const phoneDev = process.env.BENCHLINK_PHONE_DEVICE;
+  if (phoneDev) {
+    const wait = async (fn, ms = 15000) => { for (let t = 0; t < ms; t += 250) { if (await fn()) return true; await page.waitForTimeout(250); } return false; };
+    await page.goto(`${HUB}/app/devices/${phoneDev}`);
+    const take = page.locator("button", { hasText: "Take picture" });
+    const lvl = page.locator('[data-panel="level"]');
+    const micCard = page.locator('[data-panel="microphone"]');
+    check("browser: a phone device shows its camera, its spirit level and its microphone on one page",
+      await wait(async () => (await take.count()) === 1 && (await lvl.count()) === 1 && (await micCard.count()) === 1, 20000),
+      `${await take.count()} cameras, ${await lvl.count()} levels, ${await micCard.count()} microphones`);
+    // a recording keeps a spectrogram image in the history: it is not the camera's picture
+    page.once("dialog", (dl) => dl.accept());
+    await micCard.locator("button", { hasText: "Record" }).click();
+    await micCard.locator("audio[data-audio]").waitFor({ timeout: 15000 }).catch(() => {});
+    await page.reload();
+    await take.waitFor({ timeout: 15000 }).catch(() => {});
+    check("browser: a recording's spectrogram is not shown as the phone's camera picture",
+      (await page.locator(".screen img").count()) === 0 && /No picture yet/.test((await page.locator(".screen").first().textContent()) || ""),
+      (await page.locator(".screen").first().innerHTML().catch(() => "")).slice(0, 200));
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 

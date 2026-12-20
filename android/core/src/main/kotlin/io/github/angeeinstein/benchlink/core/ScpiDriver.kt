@@ -136,7 +136,7 @@ open class ScpiDriver(deviceId: String, config: DeviceConfig) : Driver(deviceId,
 /** Driver registry: add new drivers here. */
 object Drivers {
     /** Drivers of the Python agent that the app does not have (yet). */
-    private val PC_ONLY = setOf("sim_psu", "sim_sensors", "sim_microphone")
+    private val PC_ONLY = setOf("sim_psu", "sim_sensors", "sim_microphone", "sim_phone")
 
     /** The phone's cameras, set by the app (Android's camera API); null where there is none (the JVM). */
     @Volatile var cameraSource: ((DeviceConfig) -> CameraSource)? = null
@@ -157,7 +157,40 @@ object Drivers {
         "sensors" to { id, dev -> SensorsDriver(id, dev, sensorSourceFor(dev)) },
         "microphone" to { id, dev -> MicrophoneDriver(id, dev, audioSourceFor(dev)) },
         "serial" to { id, dev -> SerialDriver(id, dev, serialPortFor(dev)) },
+        "phone" to ::phone,
     )
+
+    /**
+     * A phone with its camera, sensors and microphone as one device. Listed features must work;
+     * without a list, every feature this phone has (a phone without a camera simply has none).
+     */
+    private fun phone(id: String, dev: DeviceConfig): PhoneDriver {
+        val listed = PhoneDriver.listedFeatures(dev)
+        val parts = LinkedHashMap<String, Driver>()
+        var model: String? = null
+        for (feature in listed ?: PhoneDriver.FEATURES) {
+            val sub = PhoneDriver.partConfig(dev, feature)
+            val part: Driver? = try {
+                when (feature) {
+                    "camera" -> cameraSourceFor(sub).let { src -> model = model ?: src.model; CameraDriver(id, sub, src) }
+                    "sensors" -> sensorSourceFor(sub).let { src ->
+                        model = model ?: src.model
+                        if (listed == null && src.available().isEmpty() && !src.hasLocation) null else SensorsDriver(id, sub, src)
+                    }
+                    else -> audioSourceFor(sub).let { src -> model = model ?: src.model; MicrophoneDriver(id, sub, src) }
+                }
+            } catch (e: ConfigException) {
+                if (listed != null) throw e
+                Log.i("benchlink.$id", "phone: no $feature here (${e.message})")
+                null
+            }
+            if (part != null) parts[feature] = part
+        }
+        if (parts.isEmpty()) {
+            throw ConfigException("device '$id': this program has none of a phone's features (camera, sensors, microphone); backend = \"sim\" gives simulated ones")
+        }
+        return PhoneDriver(id, dev, parts, model)
+    }
 
     private fun serialPortFor(dev: DeviceConfig): ByteTransport {
         val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject
@@ -209,6 +242,7 @@ object Drivers {
             if (dev.driver == "sim_psu") "device '${dev.id}': the simulated power supply (sim_psu) runs only in the PC agent"
             else if (dev.driver == "sim_sensors") "device '${dev.id}': the simulated sensors (sim_sensors) run only in the PC agent; on a phone use driver = \"sensors\""
             else if (dev.driver == "sim_microphone") "device '${dev.id}': the simulated microphone (sim_microphone) runs only in the PC agent; on a phone use driver = \"microphone\""
+            else if (dev.driver == "sim_phone") "device '${dev.id}': the simulated phone (sim_phone) runs only in the PC agent; on a phone use driver = \"phone\""
             else if (dev.driver in PC_ONLY) "device '${dev.id}': driver '${dev.driver}' runs only in the PC agent"
             else "unknown driver '${dev.driver}' (available: ${factories.keys.sorted().joinToString(", ")})",
         )

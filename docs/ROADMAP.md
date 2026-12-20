@@ -275,6 +275,11 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   waveforms, the microphone's summary).
 - Done: USB serial over OTG (`serial` driver in the app): CDC-ACM, CP210x, CH340/CH341 and FTDI
   adapters, SCPI or plain lines.
+- Done: **one phone, one device** (`phone` driver in the app): the camera, sensors and microphone
+  are features of the same device, chosen with checkboxes when the device is added; the dashboard
+  shows what the phone offers, and the app only the permission buttons it needs (on the scope: none).
+  A USB serial instrument at the phone stays a device of its own. Next: one access setting per
+  category (camera, microphone, sensors, position) instead of per action.
 - Later, not needed now (owner, December 2026):
   - **The dashboard inside the Android app**, much as the Home Assistant app wraps its web dashboard:
     the same pages in the app, plus settings for what the phone itself offers as devices (camera,

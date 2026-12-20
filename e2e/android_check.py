@@ -28,7 +28,7 @@ UPDATE_APK = sys.argv[2] if len(sys.argv) > 2 else ""  # the same app with versi
 UPDATE_CODE, UPDATE_NAME = 2, "0.1.0-update"
 SCRIPT = os.path.join(e2e.ROOT, "android", "scripts", "benchlink-android-setup.sh")
 DEVICE = "android-scope"
-CAM = "android-cam"  # the same app also runs a camera device (the emulator's cameras)
+CAM = "android-cam"  # the same app also runs a phone device (driver phone: the emulator's cameras and sensors)
 SIM_PORT = 5599
 HOST_FROM_EMULATOR = "10.0.2.2"  # the computer running the emulator, as seen from inside it
 
@@ -165,7 +165,8 @@ try:
         return (f'[hub]\nurl = "{hub_ws}"\n\n[[device]]\nid = "{DEVICE}"\ndriver = "rigol_mho"\nkey = "{key}"\n'
                 f'host = "127.0.0.1"\nport = {SIM_PORT}\narb_upload = true\n'
                 f'remote_screen = true\nremote_screen_url = "ws://{HOST_FROM_EMULATOR}:{WEB_PORT}"\n' + extra +
-                f'\n[[device]]\nid = "{CAM}"\ndriver = "camera"\nkey = "{cam_key}"\n[device.options]\nwidth = 640\nheight = 480\nwarmup_s = 0.5\n')
+                f'\n[[device]]\nid = "{CAM}"\ndriver = "phone"\nkey = "{cam_key}"\n[device.options]\nfeatures = ["camera", "sensors"]\n'
+                f'[device.options.camera]\nwidth = 640\nheight = 480\nwarmup_s = 0.5\n')
 
     def reverse() -> None:
         adb("reverse", f"tcp:{SIM_PORT}", f"tcp:{SIM_PORT}")
@@ -197,9 +198,12 @@ try:
     res = call("emergency_stop")
     check("emergency stop through the app", res.get("ok") is True and "SOURce1:OUTPut:STATe OFF" in json.dumps(res), json.dumps(res)[:300])
 
-    # the camera device in the same app: the emulator's cameras through Android's camera API
-    check("the camera device comes online too (one app, several devices)", wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
-    info = next((c["data"] for c in call("get_info", device=CAM).get("content", []) if c.get("type") == "json"), {})
+    # the phone device in the same app (driver phone: camera and sensors as one device): the emulator's
+    # cameras through Android's camera API, its sensors through the sensor API
+    check("the phone device comes online too (one app, several devices)", wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
+    phone = next((c["data"] for c in call("get_info", device=CAM).get("content", []) if c.get("type") == "json"), {})
+    check("phone: get_info has a section per feature", phone.get("features") == ["camera", "sensors"], json.dumps(phone)[:300])
+    info = phone.get("camera", {})
     names = [c.get("id") for c in info.get("cameras", [])]
     check("camera: get_info lists the phone's cameras by where they face", "back" in names and info.get("backend") == "android", json.dumps(info)[:300])
     res = call("capture", device=CAM, confirmed=True)
@@ -280,6 +284,12 @@ try:
 
     res = call("capture", device=CAM)
     check("camera: capture is explicit (asks first) unless the owner allows free mode", res.get("ok") is False and "explicit" in json.dumps(res), json.dumps(res)[:300])
+    orient: dict = {}
+
+    def tilted() -> bool:
+        orient.update(call("get_orientation", device=CAM))
+        return orient.get("ok") is True
+    check("phone: the same device reads the emulator's sensors (tilt)", wait_for(tilted, 30), json.dumps(orient)[:300])
 
     n, before, after = asyncio.run(watch_screen())
     check("remote screen: the app relays the web control's screen", n > 2000, f"{n} bytes")
