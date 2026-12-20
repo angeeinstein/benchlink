@@ -156,6 +156,29 @@ def call(action: str, args: dict | None = None, timeout_ms: int | None = None, d
     return json.loads(body) if st == 200 else {"ok": False, "error": f"HTTP {st}: {body[:200]!r}"}
 
 
+def screenshots() -> None:
+    """A screenshot of each of the app's tabs, for people to look at (CI keeps them as the run's
+    artifact). Last in the run: large transfers over ADB must not disturb the checks (adb reverse)."""
+    shots = os.environ.get("BENCHLINK_SCREENSHOTS")
+    if not shots:
+        return
+    os.makedirs(shots, exist_ok=True)
+    adb("shell", "am", "start", "-n", "io.github.angeeinstein.benchlink/.app.MainActivity")
+    time.sleep(3)
+    level = adb("shell", "getprop", "ro.build.version.sdk").strip()
+    for tab in ("Phone", "Dashboard", "Log", "Settings"):
+        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+        node = next((n for n in re.findall(r"<node [^>]*>", adb("shell", "cat", "/sdcard/ui.xml")) if f'text="{tab}"' in n), None)
+        if node is None:
+            continue
+        x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
+        adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+        time.sleep(2)
+        png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout
+        with open(os.path.join(shots, f"api{level}-{tab.lower()}.png"), "wb") as f:
+            f.write(png)
+
+
 try:
     cfg = os.path.join(tempfile.mkdtemp(prefix="benchlink-android-"), "agent.toml")
     hub_ws = e2e.HUB.replace("http://", "ws://").replace("localhost", HOST_FROM_EMULATOR).replace("127.0.0.1", HOST_FROM_EMULATOR)
@@ -271,6 +294,13 @@ try:
             adb("shell", "input", "swipe", "150", "400", "150", "250", "300")  # the page scrolls: a small phone screen
         return False
 
+    # the app's tabs (a bar at the bottom on a phone): the camera's test picture is in the Phone tab
+    tabs = wait_for(lambda: all(re.search(f'text="{t}"', app_ui[0]) for t in ("Dashboard", "Phone", "Log", "Settings")) or not ui_has(r'text="Settings"'), 30)
+    check("app: the tabs Dashboard, Phone, Log and Settings are there", tabs, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    wait_for(lambda: ui_has(r'text="Phone"', tap=True), 30)
+    check("app: the Phone tab has a switch per sensor (the emulator's accelerometer: Tilt and motion)",
+          wait_for(lambda: ui_has(r'text="Tilt and motion"'), 30), " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    adb("shell", "input", "swipe", "150", "250", "150", "1200", "200")  # back to the top of the Phone tab
     tapped = wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 60)
     check("app: the camera section has a Test picture button", tapped,
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
@@ -452,6 +482,11 @@ try:
         res = call("app_update")
         check("...and nothing older or equal is installed", res.get("ok") is False and "no newer version" in json.dumps(res), json.dumps(res)[:300])
         check("identify works after the update", call("identify").get("ok") is True)
+    try:
+        screenshots()
+    except Exception as e:  # noqa: BLE001 - pictures for people, not a check
+        print("screenshots:", e)
+
 finally:
     sim.terminate()
     print(adb("logcat", "-d", "-s", "benchlink:*")[-4000:])

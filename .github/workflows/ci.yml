@@ -345,10 +345,18 @@ jobs:
           target: default
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front emulated
-          script: agent/.venv/bin/python e2e/android_check.py app-debug.apk app-debug-update.apk
+          script: BENCHLINK_SCREENSHOTS=app-screenshots agent/.venv/bin/python e2e/android_check.py app-debug.apk app-debug-update.apk
       - name: wrangler logs
         if: failure()
         run: tail -n 80 wrangler-android.log
+      # the app's tabs as the emulator shows them: download from the run's summary page
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-screenshots-api${{ matrix.api }}
+          path: app-screenshots/
+          if-no-files-found: ignore
+          retention-days: 14
 
   publish-android:
     # Every app version gets its own release, android-v0.1.<run number>, never changed afterwards;

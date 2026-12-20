@@ -65,6 +65,12 @@ class CameraDriverTest {
 
     @AfterTest fun tearDown() { Drivers.cameraSource = null }
 
+    @Test fun theLightSwitchedOffInTheAppIsNotOffered() {
+        val d = CameraDriver("cam", cfg(buildJsonObject { put("light", false) }), LitPhone())
+        val names = d.manifest()["actions"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertTrue("set_light" !in names && "capture" in names, names.toString())
+    }
+
     @Test fun aCameraWithALightOffersItAndSwitchesItOffOnEmergencyStop() = runBlocking<Unit> {
         val phone = LitPhone()
         val d = CameraDriver("cam", cfg(buildJsonObject { put("warmup_s", 0) }), phone)

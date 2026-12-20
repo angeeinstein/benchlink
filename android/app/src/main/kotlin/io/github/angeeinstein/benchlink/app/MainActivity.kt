@@ -9,131 +9,249 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
-import android.widget.Spinner
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
-import io.github.angeeinstein.benchlink.BuildConfig
 import io.github.angeeinstein.benchlink.core.ConfigException
-import io.github.angeeinstein.benchlink.core.Drivers
 import io.github.angeeinstein.benchlink.core.Log
-import io.github.angeeinstein.benchlink.core.PhoneDriver
-import io.github.angeeinstein.benchlink.core.b64decode
-import io.github.angeeinstein.benchlink.core.strOrNull
-import kotlinx.serialization.json.JsonObject
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
- * Status screen: the configuration in short, each device's connection, start/stop, Import
- * configuration… (the file from the dashboard) and the log; on phones the Camera section. The
- * configuration can also come over ADB (ConfigReceiver), so an instrument needs no keyboard.
+ * The app's screen: a top bar with the connection, and tabs. On a phone a bar at the bottom
+ * (Dashboard, Phone, Log, Settings), on a wide screen such as the scope a rail at the side. The
+ * Dashboard tab is where the web dashboard will appear later; everything set up once is in
+ * Settings, so nothing has to move then. The Phone tab only shows when the configuration has a
+ * phone or a USB instrument. The configuration can also come over ADB (ConfigReceiver), so an
+ * instrument needs no keyboard.
  */
 class MainActivity : Activity() {
-    private lateinit var config: TextView
-    private lateinit var status: TextView
-    private lateinit var log: TextView
-    private val ui = Handler(Looper.getMainLooper())
+    lateinit var ui: Ui
+    internal val handler = Handler(Looper.getMainLooper())
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    private lateinit var cameraBox: LinearLayout
-    private var cameraFor: List<String>? = null
-    private var cameraStateShown: List<Any>? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var current = "home"
+    private lateinit var content: FrameLayout
+    private lateinit var chip: TextView
+    private val nav = mutableMapOf<String, Pair<ImageView, TextView>>()
+    private var navKeys: List<String> = emptyList()
+    private var page: TabPage? = null
+    private var shownState: List<Any?>? = null
     private val tick = object : Runnable {
         override fun run() {
             refresh()
-            ui.postDelayed(this, 1000)
+            handler.postDelayed(this, 1000)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        fun label(size: Float, bold: Boolean = false) = TextView(this).apply {
-            textSize = size
-            if (bold) setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, pad / 2, 0, pad / 2)
+        ui = Ui(this)
+        current = savedInstanceState?.getString("tab") ?: "home"
+        buildShell()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("tab", current)
+    }
+
+    /** The tabs this app shows: the Phone tab only with a phone or a USB instrument in the configuration. */
+    private fun tabKeys(): List<String> = buildList {
+        add("home")
+        if (Settings.phoneDevices(this@MainActivity).isNotEmpty() || fileDevices().any { it.driver == "serial" }) add("phone")
+        add("log"); add("settings")
+    }
+
+    internal fun fileDevices(): List<io.github.angeeinstein.benchlink.core.DeviceConfig> =
+        try { if (Settings.hasConfig(this)) Settings.loadFile(this).devices else emptyList() } catch (e: ConfigException) { emptyList() }
+
+    /** A phone (camera, sensors, microphone or a USB instrument): Dashboard, else (an instrument) Status. */
+    internal fun isPhone() = Settings.phoneDevices(this).isNotEmpty()
+
+    private fun label(key: String) = when (key) {
+        "home" -> if (isPhone() || !Settings.hasConfig(this)) "Dashboard" else "Status"
+        "phone" -> "Phone"
+        "log" -> "Log"
+        else -> "Settings"
+    }
+
+    private fun icon(key: String) = when (key) {
+        "home" -> R.drawable.ic_tab_dashboard
+        "phone" -> R.drawable.ic_tab_phone
+        "log" -> R.drawable.ic_tab_log
+        else -> R.drawable.ic_tab_settings
+    }
+
+    /** Top bar, content and the tabs: at the bottom on a phone, at the side on a wide screen (the scope). */
+    private fun buildShell() {
+        navKeys = tabKeys()
+        if (current !in navKeys) current = "home"
+        nav.clear()
+        val wide = resources.configuration.screenWidthDp >= 600
+        content = FrameLayout(this)
+        chip = ui.pill("", Ui.GREY_BG, Ui.MUT)
+        val top = ui.row().apply {
+            setBackgroundColor(Ui.CARD)
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+            val logo = ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_tab_dashboard); setColorFilter(Ui.ACCENT); contentDescription = null }
+            if (!wide) ui.addInRow(this, logo)
+            ui.addInRow(this, ui.text("benchlink", 19f, bold = true), 1f, gap = 10)
+            ui.addInRow(this, chip)
         }
-        config = label(14f)
-        status = label(16f, bold = true)
-        log = label(12f).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
-        cameraBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val buttons = LinearLayout(this).apply {
-            gravity = Gravity.START
-            addView(Button(this@MainActivity).apply {
-                text = getString(R.string.start)
-                setOnClickListener {
-                    if (!Settings.hasConfig(this@MainActivity)) {
-                        android.widget.Toast.makeText(this@MainActivity, "No configuration yet: tap Import configuration… first.", android.widget.Toast.LENGTH_LONG).show()
-                        return@setOnClickListener
-                    }
-                    Settings.setEnabled(this@MainActivity, true); AgentService.send(this@MainActivity, AgentService.ACTION_RESTART)
-                }
-            })
-            addView(Button(this@MainActivity).apply {
-                text = getString(R.string.import_config)
-                setOnClickListener { pickConfig() }
-            })
-            addView(Button(this@MainActivity).apply {
-                text = getString(R.string.stop)
-                setOnClickListener {
-                    Settings.setEnabled(this@MainActivity, false)
-                    AgentService.send(this@MainActivity, AgentService.ACTION_STOP)
-                }
-            })
+        val tabs = LinearLayout(this).apply {
+            orientation = if (wide) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            setBackgroundColor(Ui.CARD)
+            if (wide) setPadding(ui.dp(10), ui.dp(16), ui.dp(10), ui.dp(16))
         }
-        // the whole screen scrolls: on a small phone the camera section would otherwise be cut off
-        // below the log; the log comes last, newest first, so the controls stay at the top
-        val page = ScrollView(this).apply {
-            addView(LinearLayout(this@MainActivity).apply {
+        for (k in navKeys) {
+            val icon = ImageView(this).apply { setImageResource(icon(k)); contentDescription = null }
+            val lbl = ui.text(label(k), 12f).apply { gravity = Gravity.CENTER }
+            val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(pad, pad, pad, pad)
-                addView(label(20f, bold = true).apply { text = "benchlink ${BuildConfig.VERSION_NAME}" })
-                addView(config)
-                addView(status)
-                addView(buttons)
-                addView(cameraBox)
-                addView(label(14f, bold = true).apply { text = "Log (newest first)" })
-                addView(log)
-            }, android.view.ViewGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                gravity = Gravity.CENTER
+                minimumHeight = ui.dp(if (wide) 64 else 60)
+                setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
+                addView(icon, LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)))
+                addView(lbl)
+                isClickable = true
+                isFocusable = true
+                contentDescription = label(k)
+                setOnClickListener { select(k) }
+            }
+            if (wide) tabs.addView(item, LinearLayout.LayoutParams(ui.dp(80), WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
+            else tabs.addView(item, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            nav[k] = icon to lbl
         }
-        setContentView(page, android.view.ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        val line = { View(this).apply { setBackgroundColor(Ui.LINE) } }
+        val root = if (wide) {
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(tabs, LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT))
+                addView(line(), LinearLayout.LayoutParams(ui.dp(1), MATCH_PARENT))
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(top)
+                    addView(line(), LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(1)))
+                    addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+                }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+            }
+        } else {
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(top)
+                addView(line(), LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(1)))
+                addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+                addView(line(), LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(1)))
+                addView(tabs)
+            }
+        }
+        root.setBackgroundColor(Ui.BG)
+        setContentView(root, android.view.ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        select(current)
+    }
+
+    internal fun select(key: String) {
+        current = key
+        for ((k, v) in nav) {
+            val on = k == key
+            v.first.setColorFilter(if (on) Ui.ACCENT else Ui.MUT)
+            v.second.setTextColor(if (on) Ui.ACCENT else Ui.MUT)
+            v.second.setTypeface(null, if (on) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+            (v.first.parent as View).isSelected = on
+        }
+        page = when (key) {
+            "phone" -> PhonePage(this)
+            "log" -> LogPage(this)
+            "settings" -> SettingsPage(this)
+            else -> HomePage(this)
+        }
+        content.removeAllViews()
+        content.addView(page!!.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        shownState = state()
+        refreshChip()
+    }
+
+    /** Builds the tabs and the current page again (the configuration or a permission changed). */
+    internal fun rebuild() {
+        if (tabKeys() != navKeys) buildShell() else select(current)
+    }
+
+    /** What the pages are built from: when it changes (a permission allowed in Android's settings, a new configuration), they are built again. */
+    private fun state(): List<Any?> = listOf(
+        if (Settings.hasConfig(this)) Settings.configFile(this).lastModified() else 0L,
+        hasPermission(Manifest.permission.CAMERA), PhoneSensors.hasLocationPermission(this), PhoneMicrophone.hasPermission(this),
+        Build.VERSION.SDK_INT < 33 || hasPermission(Manifest.permission.POST_NOTIFICATIONS),
+        Build.VERSION.SDK_INT >= 23 && service<android.os.PowerManager>(POWER_SERVICE)?.isIgnoringBatteryOptimizations(packageName) == false,
+        UsbSerialTransport.withoutPermission(this).map { it.deviceName },
+        AgentState.links.map { it.deviceId }, AgentState.running, Settings.enabled(this),
+    )
+
+    private fun refresh() {
+        refreshChip()
+        val s = state()
+        if (s != shownState) { rebuild(); return }
+        page?.refresh()
+    }
+
+    private fun refreshChip() {
+        val links = AgentState.links
+        val (t, bg, fg) = when {
+            !Settings.hasConfig(this) -> Triple("Not set up", Ui.GREY_BG, Ui.MUT)
+            !Settings.enabled(this) || !AgentState.running -> Triple("Stopped", Ui.GREY_BG, Ui.MUT)
+            links.isNotEmpty() && links.all { it.connected } -> Triple("Connected", Ui.OK_BG, Ui.OK)
+            links.any { it.status.startsWith("offline") } -> Triple("Offline", Ui.WARN_BG, Ui.WARN)
+            else -> Triple("Connecting…", Ui.INFO_BG, Ui.ACCENT)
+        }
+        chip.text = "● $t"
+        chip.setTextColor(fg)
+        chip.background = ui.rounded(bg, 999)
+        chip.contentDescription = "Connection: $t"
+    }
+
+    /** A change in the app (a switch in the Phone tab): the agent runs again with it, shortly after the last change. */
+    private val restart = Runnable {
+        if (Settings.enabled(this) && Settings.hasConfig(this)) {
+            AgentService.send(this, AgentService.ACTION_RESTART)
+            ensureCameraAccess()
+        }
+    }
+
+    internal fun applyChanges() {
+        handler.removeCallbacks(restart)
+        handler.postDelayed(restart, 800)
     }
 
     override fun onResume() {
         super.onResume()
         AgentState.screenVisible = true
-        buildCameraSection()
+        rebuild()
         askForNotifications()
         if (Settings.enabled(this) && Settings.hasConfig(this) && !AgentState.running) {
             if (AgentService.send(this)) AgentState.startPending = true // started while visible
         }
         else ensureCameraAccess()
-        ui.post(tick)
+        handler.post(tick)
     }
 
     /**
      * Android 11+ gives the service camera access only if it was started while the app was on the
      * screen; after a reboot (or a new permission) it was not: start it again once, now, from here.
      */
-    private fun ensureCameraAccess() {
+    internal fun ensureCameraAccess() {
         if (Build.VERSION.SDK_INT < 30 || !Settings.enabled(this) || !Settings.hasConfig(this)) return
         // the camera for camera devices, the position for sensors devices with location = true, the
         // microphone for microphone devices: restarted
@@ -162,22 +280,21 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != ASK_CAMERA && requestCode != ASK_LOCATION && requestCode != ASK_MICROPHONE) return
-        cameraFor = null
-        buildCameraSection()
+        rebuild()
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) ensureCameraAccess()
     }
 
-    private fun askForLocation() {
+    internal fun askForLocation() {
         if (Build.VERSION.SDK_INT >= 23 && !PhoneSensors.hasLocationPermission(this)) {
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), ASK_LOCATION)
         }
     }
 
-    private fun askForMicrophone() {
+    internal fun askForMicrophone() {
         if (Build.VERSION.SDK_INT >= 23 && !PhoneMicrophone.hasPermission(this)) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), ASK_MICROPHONE)
     }
 
-    private fun askForCamera() {
+    internal fun askForCamera() {
         if (Build.VERSION.SDK_INT >= 23 && !hasPermission(Manifest.permission.CAMERA)) requestPermissions(arrayOf(Manifest.permission.CAMERA), ASK_CAMERA)
     }
 
@@ -190,133 +307,8 @@ class MainActivity : Activity() {
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), ASK_NOTIFICATIONS)
     }
 
-    /**
-     * Only with camera devices in the configuration (a phone used as a camera; never on the scope):
-     * permission, which camera and rotation (they win over the configuration), and a test picture.
-     */
-    private fun buildCameraSection() {
-        val devices = Settings.cameraDevices(this)
-        // phones (camera or sensors devices; never the scope): permissions and the battery
-        val phone = Settings.phoneDevices(this)
-        val loc = Settings.locationDevices(this)
-        // built again when the devices or a permission changed (also when allowed in Android's settings)
-        val battery = Build.VERSION.SDK_INT >= 23 && service<android.os.PowerManager>(POWER_SERVICE)?.isIgnoringBatteryOptimizations(packageName) == false
-        val mics = Settings.microphoneDevices(this)
-        val serial = Settings.serialDevices(this)
-        val usbAsk = if (serial.isEmpty()) emptyList() else UsbSerialTransport.withoutPermission(this)
-        val shown: List<Any> = listOf(hasPermission(Manifest.permission.CAMERA), battery, PhoneSensors.hasLocationPermission(this), PhoneMicrophone.hasPermission(this), phone, loc, mics, serial, usbAsk.map { it.deviceName })
-        if (devices == cameraFor && shown == cameraStateShown) return
-        cameraFor = devices
-        cameraStateShown = shown
-        cameraBox.removeAllViews()
-        if (phone.isEmpty()) return
-        val pad = (8 * resources.displayMetrics.density).toInt()
-        val cams = PhoneCamera.list(this)
-        val allowed = hasPermission(Manifest.permission.CAMERA)
-        fun text(t: String, size: Float = 14f, bold: Boolean = false) = TextView(this).apply {
-            text = t; textSize = size; if (bold) setTypeface(typeface, Typeface.BOLD); setPadding(0, pad / 2, 0, pad / 2)
-        }
-        if (loc.isNotEmpty() && !PhoneSensors.hasLocationPermission(this)) {
-            cameraBox.addView(text("Position: ${loc.joinToString(", ")} may report the phone's position, but benchlink may not use it yet.", 14f, bold = true))
-            cameraBox.addView(Button(this).apply {
-                text = "Allow location"
-                setOnClickListener { askForLocation() }
-            })
-        }
-        for (d in usbAsk) {
-            cameraBox.addView(text("USB: the adapter ${UsbSerialTransport.hex(d.vendorId)}:${UsbSerialTransport.hex(d.productId)}${d.productName?.let { " ($it)" } ?: ""} is connected, but benchlink may not use it yet.", 14f, bold = true))
-            cameraBox.addView(Button(this).apply {
-                text = "Allow USB device"
-                setOnClickListener { UsbSerialTransport.requestPermission(this@MainActivity, d) }
-            })
-        }
-        if (mics.isNotEmpty() && !PhoneMicrophone.hasPermission(this)) {
-            cameraBox.addView(text("Microphone: ${mics.joinToString(", ")} may record sound, but benchlink may not use the microphone yet.", 14f, bold = true))
-            cameraBox.addView(Button(this).apply {
-                text = "Allow microphone"
-                setOnClickListener { askForMicrophone() }
-            })
-        }
-        if (devices.isNotEmpty() && !allowed) {
-            cameraBox.addView(text("Camera: benchlink may not use the camera yet.", 14f, bold = true))
-            cameraBox.addView(Button(this).apply {
-                text = "Allow camera"
-                setOnClickListener { askForCamera() }
-            })
-        }
-        // phones: battery savers (Samsung, Xiaomi, ...) may end the service, and pictures with it
-        if (battery) {
-            cameraBox.addView(text("Keep benchlink running: set its battery use to \"Unrestricted\" (or \"Don't optimize\"), so the phone does not stop it."))
-            cameraBox.addView(Button(this).apply {
-                text = "Battery settings"
-                setOnClickListener {
-                    try { startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                    catch (e: Exception) { android.widget.Toast.makeText(this@MainActivity, "Open Android's settings → Apps → benchlink → Battery.", android.widget.Toast.LENGTH_LONG).show() }
-                }
-            })
-        }
-        for (dev in devices) {
-            cameraBox.addView(text("Camera device $dev", 16f, bold = true))
-            if (cams.isEmpty()) { cameraBox.addView(text("No camera found on this device.")); continue }
-            val labels = listOf("as configured") + cams.map { c ->
-                val d = c.details
-                val size = (d["max_size"] as? kotlinx.serialization.json.JsonArray)?.joinToString("x") { it.toString() } ?: "?"
-                val mm = (d["focal_length_mm"] as? kotlinx.serialization.json.JsonArray)?.joinToString("/") { it.toString().take(4) }
-                "${c.name} (id ${c.id}, $size${if (mm != null) ", $mm mm" else ""})"
-            }
-            cameraBox.addView(Spinner(this).apply {
-                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, labels)
-                setSelection(cams.indexOfFirst { it.name == Settings.camera(this@MainActivity, dev) } + 1)
-                onItemSelectedListener = selected { i -> Settings.setCamera(this@MainActivity, dev, if (i == 0) null else cams[i - 1].name) }
-            })
-            val rotations = listOf("rotation as configured", "rotate 0°", "rotate 90°", "rotate 180°", "rotate 270°")
-            cameraBox.addView(Spinner(this).apply {
-                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, rotations)
-                setSelection(Settings.rotation(this@MainActivity, dev)?.let { it / 90 + 1 } ?: 0)
-                onItemSelectedListener = selected { i ->
-                    if (i == 0) Settings.setRotation(this@MainActivity, dev, -1) else Settings.setRotation(this@MainActivity, dev, (i - 1) * 90)
-                }
-            })
-            val result = text("")
-            val picture = ImageView(this).apply { adjustViewBounds = true }
-            cameraBox.addView(Button(this).apply {
-                text = "Test picture"
-                setOnClickListener {
-                    isEnabled = false
-                    result.text = "taking a picture..."
-                    scope.launch {
-                        try {
-                            // the same driver and settings as a picture from the dashboard: configured
-                            // camera, rotation and size, unless chosen here
-                            val (bytes, label) = withContext(Dispatchers.IO) {
-                                val devCfg = Settings.load(this@MainActivity).devices.first { it.id == dev }
-                                // a phone device: only its camera
-                                val drv = Drivers.create(if (devCfg.driver == "phone") PhoneDriver.partConfig(devCfg, "camera") else devCfg)
-                                val out = drv.handle("capture", JsonObject(emptyMap()))
-                                val img = out.first { it.strOrNull("type") == "image" }
-                                val meta = out.firstOrNull { it.strOrNull("type") == "json" }?.get("data") as? JsonObject
-                                b64decode(img.strOrNull("data") ?: "") to
-                                    "${meta?.strOrNull("camera")}: ${meta?.get("width")}x${meta?.get("height")}"
-                            }
-                            picture.setImageBitmap(upright(bytes))
-                            result.text = "$label, ${bytes.size / 1024} KB: as the dashboard gets it"
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            result.text = "no picture: ${e.message ?: e.javaClass.simpleName}"
-                        } finally {
-                            isEnabled = true
-                        }
-                    }
-                }
-            })
-            cameraBox.addView(result)
-            cameraBox.addView(picture, LinearLayout.LayoutParams(MATCH_PARENT, (180 * resources.displayMetrics.density).toInt()))
-        }
-    }
-
     /** The picture as a browser shows it: phones may only note the rotation in the JPEG (EXIF). */
-    private fun upright(jpeg: ByteArray): Bitmap? {
+    internal fun upright(jpeg: ByteArray): Bitmap? {
         val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = 2 }) ?: return null
         val deg = try {
             // reading from memory needs Android 7; before that from a file
@@ -336,7 +328,7 @@ class MainActivity : Activity() {
 
     /** Import configuration: the agent config downloaded from the dashboard, picked with Android's file picker. */
     @Suppress("DEPRECATION") // startActivityForResult: the plain-Activity way, from Android 7 on
-    private fun pickConfig() {
+    internal fun pickConfig() {
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/toml", "text/*", "application/octet-stream"))
         try {
@@ -379,8 +371,7 @@ class MainActivity : Activity() {
         val apply = {
             try {
                 importResult("Imported: ${Settings.describe(Settings.install(this, text))}", ok = true)
-                cameraFor = null
-                buildCameraSection()
+                rebuild()
                 // a configuration that now has a camera device: ask for the camera right away, and the
                 // service may need camera access (Android 11+)
                 if (Settings.cameraDevices(this).isNotEmpty()) askForCamera()
@@ -407,29 +398,15 @@ class MainActivity : Activity() {
         android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
     }
 
-    private fun selected(f: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
+    internal fun selected(f: (Int) -> Unit) = object : AdapterView.OnItemSelectedListener {
         override fun onItemSelected(parent: AdapterView<*>?, view: android.view.View?, position: Int, id: Long) = f(position)
         override fun onNothingSelected(parent: AdapterView<*>?) {}
     }
 
     override fun onPause() {
         AgentState.screenVisible = false
-        ui.removeCallbacks(tick)
+        handler.removeCallbacks(tick)
         super.onPause()
-    }
-
-    private fun refresh() {
-        config.text = if (!Settings.hasConfig(this)) {
-            "No configuration yet. Download the device's agent config in the benchlink dashboard, then " +
-                "Import configuration (on a phone: download it there and pick it), or hand it over with the setup script over ADB."
-        } else try {
-            val c = Settings.load(this)
-            "Hub: ${c.hubUrl.substringAfter("://").substringBefore('/')}\nDevices: ${c.devices.joinToString(", ") { "${it.id} (${it.driver})" }}"
-        } catch (e: ConfigException) {
-            "Configuration error: ${e.message}"
-        }
-        status.text = AgentState.summary() + if (!Settings.enabled(this)) "\n(switched off: Start to run it again)" else ""
-        log.text = AgentState.log(200).asReversed().joinToString("\n")
     }
 
     companion object {

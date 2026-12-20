@@ -78,7 +78,54 @@ object Settings {
     /** The app runs on the instrument: a device without a host is this instrument (127.0.0.1). */
     const val THIS_INSTRUMENT = "127.0.0.1"
 
-    fun load(ctx: Context): Config = Config.load(configFile(ctx), env = { null }, defaultHost = THIS_INSTRUMENT)
+    /** The configuration file as imported, without the choices made in the app. */
+    fun loadFile(ctx: Context): Config = Config.load(configFile(ctx), env = { null }, defaultHost = THIS_INSTRUMENT)
+
+    /**
+     * The configuration the agent runs: the file, with what the app's Phone tab chose. A phone shares
+     * what is switched on in the app; a USB instrument switched off there is not started.
+     */
+    fun load(ctx: Context): Config {
+        val cfg = loadFile(ctx)
+        return cfg.copy(devices = cfg.devices.mapNotNull { d ->
+            when (d.driver) {
+                "phone" -> withShare(d, share(ctx, d))
+                "serial" -> usbOverrides(ctx, d)
+                else -> d
+            }
+        })
+    }
+
+    // -- what a phone shares (the Phone tab's switches) ---------------------------------------------
+    /**
+     * What this phone device shares: as switched in the app; before the first switch, what its
+     * configuration file lists (a file from before the app's switches), else nothing.
+     */
+    fun share(ctx: Context, d: io.github.angeeinstein.benchlink.core.DeviceConfig): Set<String> =
+        prefs(ctx).getStringSet("share.${d.id}", null)?.toSet() ?: PhoneDriver.initialShare(d)
+
+    fun setShare(ctx: Context, deviceId: String, on: Set<String>) {
+        prefs(ctx).edit().putStringSet("share.$deviceId", on.intersect(PhoneDriver.SHARE_KEYS.toSet())).apply()
+    }
+
+    fun withShare(d: io.github.angeeinstein.benchlink.core.DeviceConfig, on: Set<String>) = PhoneDriver.withShare(d, on)
+
+    // -- USB instruments (their switch and settings in the Phone tab) --------------------------------
+    /** A USB instrument's settings changed in the app ({enabled, baud, scpi, usb, emergency_stop_commands}). */
+    fun usb(ctx: Context, deviceId: String): JsonObject =
+        prefs(ctx).getString("usb.$deviceId", null)?.let { try { Json.parseToJsonElement(it) as? JsonObject } catch (e: Exception) { null } } ?: JsonObject(emptyMap())
+
+    fun setUsb(ctx: Context, deviceId: String, o: JsonObject) = prefs(ctx).edit().putString("usb.$deviceId", o.toString()).apply()
+
+    /** The serial device with the app's settings; null when switched off in the app. */
+    fun usbOverrides(ctx: Context, d: io.github.angeeinstein.benchlink.core.DeviceConfig): io.github.angeeinstein.benchlink.core.DeviceConfig? {
+        val o = usb(ctx, d.id)
+        if ((o["enabled"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "false") return null
+        val set = o.filterKeys { it in setOf("baud", "scpi", "usb", "emergency_stop_commands") }
+        if (set.isEmpty()) return d
+        val opts = d.raw["options"] as? JsonObject ?: JsonObject(emptyMap())
+        return d.copy(raw = JsonObject(d.raw + ("options" to JsonObject(opts + set))))
+    }
 
     /** Checks the text, then replaces the file atomically. Throws ConfigException. */
     fun save(ctx: Context, text: String): Config {
@@ -153,7 +200,7 @@ object Settings {
     }
 
     /** Devices that make this a phone (a phone feature or a USB serial adapter): the app shows phone settings for them. */
-    fun phoneDevices(ctx: Context): List<String> = devicesWith(ctx) { features(it).isNotEmpty() || it.driver == "serial" }
+    fun phoneDevices(ctx: Context): List<String> = devicesWith(ctx) { it.driver == "phone" || features(it).isNotEmpty() || it.driver == "serial" }
 
     private fun devicesWith(ctx: Context, f: (io.github.angeeinstein.benchlink.core.DeviceConfig) -> Boolean): List<String> = try {
         if (hasConfig(ctx)) load(ctx).devices.filter(f).map { it.id } else emptyList()

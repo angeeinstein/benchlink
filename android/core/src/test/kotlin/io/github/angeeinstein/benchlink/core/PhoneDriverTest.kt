@@ -102,9 +102,46 @@ class PhoneDriverTest {
         d.close()
     }
 
+    @Test fun sensorGroupsAndTheLightFollowTheSwitches() = runBlocking<Unit> {
+        val d = Drivers.create(DeviceConfig("p", "k", "phone", buildJsonObject {
+            put("options", buildJsonObject {
+                put("backend", "sim"); put("features", JsonArray(listOf(JsonPrimitive("sensors"))))
+                put("sensors", buildJsonObject { put("sensors", JsonArray(listOf(JsonPrimitive("light"), JsonPrimitive("battery")))) })
+            })
+        }))
+        val ch = d.manifest()["telemetry"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertEquals(listOf("light", "battery.level", "battery.temp"), ch)
+        assertTrue("get_orientation" !in names(d) && "zero" !in names(d))
+        d.start(); delay(200)
+        assertEquals(setOf("light", "battery.level", "battery.temp"), d.readTelemetry()!!.keys)
+        d.close()
+        assertFailsWith<ConfigException> {
+            Drivers.create(DeviceConfig("p", "k", "sensors", buildJsonObject { put("options", buildJsonObject { put("backend", "sim"); put("sensors", JsonArray(listOf(JsonPrimitive("smell")))) }) }))
+        }
+    }
+
+    @Test fun theAppsSwitchesMakeTheDevice() = runBlocking<Unit> {
+        val file = DeviceConfig("phone", "k", "phone", buildJsonObject { put("options", buildJsonObject { put("backend", "sim") }) })
+        // nothing until switched on
+        assertEquals(emptySet(), PhoneDriver.initialShare(file))
+        assertEquals(listOf("get_info", "emergency_stop"), names(Drivers.create(PhoneDriver.withShare(file, emptySet()))))
+        // camera without its light, two sensor groups, the position
+        val d = Drivers.create(PhoneDriver.withShare(file, setOf("camera", "sensors.light", "sensors.battery", "location")))
+        val m = d.manifest()
+        assertEquals(listOf("camera/1", "telemetry/1"), m["traits"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("light", "battery.level", "battery.temp"), m["telemetry"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content })
+        d.close()
+        // a file from before the switches: its features list is their first state
+        assertEquals(setOf("camera", "camera.light", "microphone"), PhoneDriver.initialShare(phone(listOf("camera", "microphone"))))
+        assertTrue(PhoneDriver.SHARE_KEYS.filter { it.startsWith("sensors.") }.all { it in PhoneDriver.initialShare(phone(listOf("sensors"))) })
+    }
+
     @Test fun badFeaturesAreRefused() {
         assertFailsWith<ConfigException> { Drivers.create(phone(listOf("camera", "laser"))) }
-        assertFailsWith<ConfigException> { Drivers.create(phone(emptyList())) }
+        // nothing switched on yet (the app's default): online, with only get_info and emergency_stop
+        val none = Drivers.create(phone(emptyList()))
+        assertEquals(listOf("get_info", "emergency_stop"), names(none))
+        assertTrue("shares nothing" in none.manifest()["description"]!!.jsonPrimitive.content)
         // without sources (this JVM) and without backend = "sim": a phone has nothing to offer
         val e = assertFailsWith<ConfigException> {
             Drivers.create(DeviceConfig("p", "k", "phone", buildJsonObject { put("options", buildJsonObject {}) }))

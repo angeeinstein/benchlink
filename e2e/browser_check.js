@@ -436,17 +436,13 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the device page's jump bar leads to its Manage section", await until(async () => { const r = await mg.boundingBox(); return !!r && r.y >= 0 && r.y < 300; }));
     await mg.locator("button", { hasText: "New key" }).tap();
     check("browser: the app's device page creates another key and shows it", await until(async () => (await mg.locator(".newkey").count()) === 1 && (await mg.locator(".keyrow").count()) === 2));
-    // an Android phone: one device, the features chosen with checkboxes
+    // an Android phone: one device; what it shares is chosen in the app (no checkboxes here)
     const mk = mg.locator(".newkey");
     await mk.locator("select").selectOption("phone_app");
-    check("browser: an Android phone offers its features as checkboxes, all on", await until(async () => (await mk.locator("[data-phone-features] input[data-feature]:checked").count()) === 3));
-    await mk.locator('input[data-feature="microphone"]').uncheck();
-    await mk.locator('input[data-feature="location"]').check();
     const [pdl] = await Promise.all([ap.waitForEvent("download"), mk.locator("a", { hasText: "Download configuration file" }).tap()]);
     const pcfg = fs.readFileSync(await pdl.path(), "utf8");
-    check("browser: the phone's configuration names the chosen features, the position allowed",
-      pcfg.includes('driver = "phone"') && pcfg.includes('features = ["camera", "sensors"]') && /location = true/.test(pcfg) && !pcfg.includes("[device.options.microphone]"), pcfg.slice(0, 400));
-    check("browser: the steps name the permissions to allow on the phone", /Allow camera.*Allow location/.test(await mk.textContent()) && !(await mk.textContent()).includes("Allow microphone"));
+    check("browser: an Android phone's configuration is one phone device; it shares what the app switches on",
+      pcfg.includes('driver = "phone"') && !pcfg.includes("features") && /Phone tab/.test(await mk.textContent()), pcfg.slice(0, 400));
     await mg.locator(".newkey button", { hasText: "Done" }).tap();
     await mg.locator(".keyrow.old button", { hasText: "Revoke" }).tap();
     check("browser: the older key can be revoked in the app", await until(async () => (await mg.locator(".keyrow").count()) === 1 && (await mg.textContent()).includes("Key revoked")));

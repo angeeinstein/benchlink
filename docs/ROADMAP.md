@@ -281,6 +281,10 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   A USB serial instrument at the phone stays a device of its own.
 - Done: access per category (`actions[].category`: camera, microphone, sensors, location): one
   setting in the dashboard for all actions of a category, within what each allows.
+- Done: the app's own screen in tabs (Dashboard, Phone, Log, Settings; a rail on the scope), the
+  Dashboard tab kept for the web dashboard later. What a phone shares is switched in the app (each
+  sensor on its own, nothing by default), with the values as sent; USB instruments and their
+  settings in the Phone tab. Next: connecting with a link from the dashboard (and its QR code).
 - Later, not needed now (owner, December 2026):
   - **The dashboard inside the Android app**, much as the Home Assistant app wraps its web dashboard:
     the same pages in the app, plus settings for what the phone itself offers as devices (camera,

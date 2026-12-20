@@ -241,6 +241,14 @@ class DeviceLink(
     // Live values (PROTOCOL.md 3.12): while a dashboard page watches, sample faster and send each
     // sample at once, until the hub says off or stops renewing (for_s).
     @Volatile private var liveUntilNs = 0L
+
+    /** The newest telemetry values read from the driver, and when (ms since the epoch): for the app's screen. */
+    @Volatile var lastValues: JsonObject? = null; private set
+    @Volatile var lastValuesAt = 0L; private set
+    /** When telemetry last went to the hub (ms since the epoch; 0: not yet on this connection). */
+    @Volatile var lastSentAt = 0L; private set
+    /** A dashboard page is watching this device's values now (live rate). */
+    val isLive: Boolean get() = live()
     @Volatile private var livePeriodS = 0.25
     private val liveWake = Channel<Unit>(Channel.CONFLATED)
 
@@ -418,7 +426,10 @@ class DeviceLink(
             } catch (e: Throwable) {
                 Log.w(tag, "telemetry read failed: ${ScpiClient.reason(e)}"); null
             }
-            if (values != null && values.isNotEmpty()) batch += driver.now() to values
+            if (values != null && values.isNotEmpty()) {
+                batch += driver.now() to values
+                lastValues = values; lastValuesAt = System.currentTimeMillis()
+            }
             if (batch.isNotEmpty() && (live || (System.nanoTime() - lastSend) / 1e9 >= telemetryIntervalS || batch.size >= MAX_TELEMETRY_BATCH)) {
                 val frames = try {
                     Protocol.telemetryFrames(batch, maxFrameBytes * 3 / 4)
@@ -426,6 +437,7 @@ class DeviceLink(
                     Log.w(tag, "telemetry dropped: ${e.message}"); emptyList()
                 }
                 for (f in frames) send(s, f)
+                if (frames.isNotEmpty()) lastSentAt = System.currentTimeMillis()
                 batch = mutableListOf()
                 lastSend = System.nanoTime()
             }
