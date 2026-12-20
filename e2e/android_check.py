@@ -271,6 +271,13 @@ try:
             adb("shell", "input", "swipe", "150", "400", "150", "250", "300")  # the page scrolls: a small phone screen
         return False
 
+    # the app's tabs (a bar at the bottom on a phone): the camera's test picture is in the Phone tab
+    tabs = wait_for(lambda: all(re.search(f'text="{t}"', app_ui[0]) for t in ("Dashboard", "Phone", "Log", "Settings")) or not ui_has(r'text="Settings"'), 30)
+    check("app: the tabs Dashboard, Phone, Log and Settings are there", tabs, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    wait_for(lambda: ui_has(r'text="Phone"', tap=True), 30)
+    check("app: the Phone tab has a switch per sensor (the emulator's accelerometer: Tilt and motion)",
+          wait_for(lambda: ui_has(r'text="Tilt and motion"'), 30), " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    adb("shell", "input", "swipe", "150", "250", "150", "1200", "200")  # back to the top of the Phone tab
     tapped = wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 60)
     check("app: the camera section has a Test picture button", tapped,
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
@@ -280,6 +287,16 @@ try:
     check("app: Test picture shows the picture the dashboard would get (and the app keeps running)",
           shown and adb("shell", "pidof io.github.angeeinstein.benchlink").strip() != "",
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    # a screenshot of each tab, for people to look at (CI keeps them as the run's artifact)
+    shots = os.environ.get("BENCHLINK_SCREENSHOTS")
+    if shots:
+        os.makedirs(shots, exist_ok=True)
+        for tab in ("Phone", "Dashboard", "Log", "Settings"):
+            ui_has(f'text="{tab}"', tap=True)
+            time.sleep(2)
+            png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout
+            with open(os.path.join(shots, f"api{adb('shell', 'getprop', 'ro.build.version.sdk').strip()}-{tab.lower()}.png"), "wb") as f:
+                f.write(png)
     adb("shell", "input", "keyevent", "3")  # home: the rest runs with the app in the background, as on the scope
 
     res = call("capture", device=CAM)

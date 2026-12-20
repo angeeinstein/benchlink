@@ -186,7 +186,7 @@ object Drivers {
             }
             if (part != null) parts[feature] = part
         }
-        if (parts.isEmpty()) {
+        if (parts.isEmpty() && listed == null) {
             throw ConfigException("device '$id': this program has none of a phone's features (camera, sensors, microphone); backend = \"sim\" gives simulated ones")
         }
         return PhoneDriver(id, dev, parts, model)

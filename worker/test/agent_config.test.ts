@@ -5,17 +5,13 @@ import { agentConfig, guessType } from "../app/src/agentConfig";
 const k = { device_id: "s24", key: "bl_dev_x", hub_url: "wss://hub.example/device/connect" };
 
 describe("agent configuration file", () => {
-  it("a phone is one device with the chosen features and their options", () => {
-    const all = agentConfig(k, "phone_app", "2026-12-19");
-    expect(all).toContain('driver = "phone"');
-    expect(all).toContain('features = ["camera", "sensors", "microphone"]');
-    for (const t of ["[device.options.camera]", "[device.options.sensors]", "[device.options.microphone]"]) expect(all).toContain(t);
-    expect(all).toMatch(/location = false\s+#/);
-    const some = agentConfig(k, "phone_app", "2026-12-19", { features: ["camera", "sensors"], location: true });
-    expect(some).toContain('features = ["camera", "sensors"]');
-    expect(some).not.toContain("[device.options.microphone]");
-    expect(some).toMatch(/location = true\s+#/);
-    expect(some).toContain("For the benchlink app on the phone");
+  it("a phone is one device; what it shares is chosen in the app, not in the file", () => {
+    const f = agentConfig(k, "phone_app", "2026-12-20");
+    expect(f).toContain('driver = "phone"');
+    expect(f).not.toContain("features");
+    expect(f).not.toContain("[device.options");
+    expect(f).toContain("Phone tab");
+    expect(f).toContain("For the benchlink app on the phone");
   });
 
   it("a serial instrument at the phone stays a device of its own", () => {

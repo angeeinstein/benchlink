@@ -17,29 +17,43 @@ Python driver for identical results) and `scpi_raw` (any SCPI instrument: raw `s
 configured emergency-stop commands), `phone` (a phone's camera, sensors and microphone as one device,
 see below) and `serial` (an instrument at the phone's USB port).
 
+**The app's screen:** tabs at the bottom (on a wide screen such as the scope, at the side):
+*Dashboard* (this app's devices, a link to the web dashboard and one STOP; later the dashboard
+itself), *Phone* (on phones only), *Log* (this app's own log, filtered, to share or copy) and
+*Settings* (the connection, import, start and stop, Android's permissions, the battery, the app).
+
 **A phone** (Android 5 or later) is one device with `driver = "phone"` (dashboard: device type
-*Android phone with the benchlink app*, with a checkbox per feature). Its features are the camera,
-the sensors and the microphone described below; the dashboard shows a section for each one the phone
-offers, and the app shows the permission buttons for them. Each feature keeps its own rules (pictures
-and recordings only on explicit request, unless you allow free mode):
+*Android phone with the benchlink app*). **What it shares is chosen in the app**, in the *Phone* tab,
+and nothing is shared until switched on there: the camera (pictures, and the flash light separately),
+each sensor (tilt and motion, compass, light, air pressure, battery; with the value as last sent to
+benchlink), the microphone and the position. A switch that needs Android's permission asks for it.
+The phone then connects again with its new list, and the dashboard shows what it shares within
+seconds. The configuration file only connects it:
 
 ```toml
 [[device]]
 id = "phone"
 driver = "phone"
 key = "..."
-[device.options]
-features = ["camera", "sensors", "microphone"]   # default: every one this phone has
-[device.options.camera]        # the camera's options (below)
-device = "back"
-[device.options.sensors]       # the sensors' options
-location = false
-[device.options.microphone]    # the microphone's options
-sample_rate = 16000
+# [device.options.camera]   # the camera's options (below), e.g. width, height, quality
 ```
 
+A configuration from before the app's switches that lists `features = [...]` is taken over once as
+the switches' first state. `get_info` answers with one section per feature (`camera`, `sensors`,
+`microphone`), and `emergency_stop` stops all of them at once (the light off, a recording stopped).
+
+**USB instruments** (a power supply on a USB serial adapter, see *USB serial* below) stay devices of
+their own: an instrument, not a part of the phone. The *Phone* tab lists them with a switch each,
+the adapter they use and their settings (baud rate, SCPI, emergency stop commands), and asks to
+allow a newly connected adapter.
+
+The older single-feature devices (`driver = "camera"`, `"sensors"`, `"microphone"`) still work; to
+move one to the phone device, create a new key for it in the dashboard (*Manage* → *New key*), choose
+*Android phone* and import that file: the device keeps its id, history and bench elements.
+
 **Permissions per category:** the device page's *Manage* → *Permissions* has one setting each for
-the camera (pictures and light), the microphone, the sensors and the position: *Claude may use it*,
+the camera (pictures and light), the microphone, the sensors and the position, for what the phone
+shares: *Claude may use it*,
 *Claude only when you ask*, *Only in the dashboard* or *Off*, each action as far as it allows. By
 default pictures, recordings and the position need your request in the conversation.
 

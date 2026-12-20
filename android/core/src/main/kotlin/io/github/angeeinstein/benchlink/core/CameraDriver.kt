@@ -113,7 +113,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         }
         if (cameras.isEmpty()) throw ConfigException("device '$deviceId': no camera found on this device")
         val names = cameras.keys.toList()
-        lit = cameras.filter { (_, c) -> source.hasLight(c) }.keys.toList()
+        // light = false: the light is not offered (the app's switch), though the camera has one
+        lit = if ((options["light"] as? JsonPrimitive)?.booleanOrNull == false) emptyList() else cameras.filter { (_, c) -> source.hasLight(c) }.keys.toList()
         action(ActionSpec(
             "capture",
             "Take one picture (JPEG; PNG for the simulated camera). Optional: largest width/height (the aspect " +

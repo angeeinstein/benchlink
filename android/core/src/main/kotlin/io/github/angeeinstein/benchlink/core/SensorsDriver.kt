@@ -66,7 +66,20 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() } ?: DESCRIPTION
     override val traits = listOf("telemetry/1")
 
-    private val has = source.available()
+    /** The sensor groups to share (`sensors` option: motion, compass, light, pressure, battery); null: all. */
+    private val wanted: Set<String>? = (options["sensors"] as? JsonArray)?.map { e ->
+        (e as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it in GROUPS }
+            ?: throw ConfigException("device '$deviceId': sensors must list some of ${GROUPS.joinToString(", ")}")
+    }?.toSet()
+    private fun want(group: String) = wanted == null || group in wanted
+    private val avail = source.available()
+    /** What is shared: tilt and vibration, rotation, heading, light, pressure, battery. */
+    private val motionOn = SensorKind.ACCEL in avail && want("motion")
+    private val gyroOn = SensorKind.GYRO in avail && want("motion")
+    private val compassOn = SensorKind.ACCEL in avail && SensorKind.MAGNETIC in avail && want("compass")
+    private val lightOn = SensorKind.LIGHT in avail && want("light")
+    private val pressureOn = SensorKind.PRESSURE in avail && want("pressure")
+    private val batteryOn = want("battery")
     private val lock = Any()
 
     // newest readings and what is computed from them (guarded by lock)
@@ -99,29 +112,30 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
 
     override val telemetryChannels: List<JsonObject> = buildList {
         fun ch(name: String, unit: String, label: String) = add(buildJsonObject { put("name", name); put("unit", unit); put("label", label) })
-        if (SensorKind.ACCEL in has) {
+        if (motionOn) {
             ch("tilt.pitch", "°", "Pitch"); ch("tilt.roll", "°", "Roll"); ch("tilt.angle", "°", "Tilt")
             ch("vibration", "m/s²", "Vibration")
         }
-        if (SensorKind.ACCEL in has && SensorKind.MAGNETIC in has) ch("heading", "°", "Heading")
-        if (SensorKind.GYRO in has) ch("rotation", "°/s", "Rotation")
-        if (SensorKind.LIGHT in has) ch("light", "lx", "Light")
-        if (SensorKind.PRESSURE in has) ch("pressure", "hPa", "Air pressure")
-        ch("battery.level", "%", "Battery"); ch("battery.temp", "°C", "Battery temp.")
+        if (compassOn) ch("heading", "°", "Heading")
+        if (gyroOn) ch("rotation", "°/s", "Rotation")
+        if (lightOn) ch("light", "lx", "Light")
+        if (pressureOn) ch("pressure", "hPa", "Air pressure")
+        if (batteryOn) { ch("battery.level", "%", "Battery"); ch("battery.temp", "°C", "Battery temp.") }
     }
 
     init {
-        if (SensorKind.ACCEL !in has) Log.w(tag, "this device has no accelerometer: no tilt, vibration or recording")
+        if (SensorKind.ACCEL !in avail) Log.w(tag, "this device has no accelerometer: no tilt, vibration or recording")
         action(ActionSpec("get_info", "The sensors of this device and the zero (level reference), if one is set.", ui = group())) {
             buildJsonObject {
                 put("backend", source.backend)
-                putJsonArray("sensors") { has.sortedBy { it.ordinal }.forEach { add(it.name.lowercase()) } }
+                putJsonArray("sensors") { avail.sortedBy { it.ordinal }.forEach { add(it.name.lowercase()) } }
+                putJsonArray("shared") { GROUPS.filter { g -> when (g) { "motion" -> motionOn || gyroOn; "compass" -> compassOn; "light" -> lightOn; "pressure" -> pressureOn; else -> batteryOn } }.forEach { add(it) } }
                 put("zero_set", synchronized(lock) { zero != null })
                 put("location", source.hasLocation)
                 put("max_rate_hz", MAX_RATE_HZ)
             }
         }
-        if (SensorKind.ACCEL in has) {
+        if (motionOn) {
             action(ActionSpec(
                 "get_orientation",
                 "Current tilt (pitch: top edge up +, roll: right edge down +, tilt: angle from level, all in degrees " +
@@ -355,18 +369,22 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     private fun values(): Map<String, Double?>? {
         val out = LinkedHashMap<String, Double?>()
         val g = gravity
-        if (SensorKind.ACCEL in has) {
+        if (motionOn || compassOn) {
             if (g == null) return null
-            val (p, r, a) = tilt(g, zero).toList()
-            out["tilt.pitch"] = round(p, 2); out["tilt.roll"] = round(r, 2); out["tilt.angle"] = round(a, 2)
-            out["vibration"] = round(if (vib.isEmpty()) 0.0 else sqrt(vib.sumOf { it.second } / vib.size), 3)
-            if (SensorKind.MAGNETIC in has) out["heading"] = mag?.let { round(heading(g, it), 1) }
+            if (motionOn) {
+                val (p, r, a) = tilt(g, zero).toList()
+                out["tilt.pitch"] = round(p, 2); out["tilt.roll"] = round(r, 2); out["tilt.angle"] = round(a, 2)
+                out["vibration"] = round(if (vib.isEmpty()) 0.0 else sqrt(vib.sumOf { it.second } / vib.size), 3)
+            }
+            if (compassOn) out["heading"] = mag?.let { round(heading(g, it), 1) }
         }
-        if (SensorKind.GYRO in has) out["rotation"] = gyroDps.takeIf { !it.isNaN() }?.let { round(it, 2) }
-        if (SensorKind.LIGHT in has) out["light"] = light.takeIf { !it.isNaN() }?.let { round(it, 1) }
-        if (SensorKind.PRESSURE in has) out["pressure"] = pressure.takeIf { !it.isNaN() }?.let { round(it, 2) }
-        val (level, temp) = source.battery()
-        out["battery.level"] = level; out["battery.temp"] = temp
+        if (gyroOn) out["rotation"] = gyroDps.takeIf { !it.isNaN() }?.let { round(it, 2) }
+        if (lightOn) out["light"] = light.takeIf { !it.isNaN() }?.let { round(it, 1) }
+        if (pressureOn) out["pressure"] = pressure.takeIf { !it.isNaN() }?.let { round(it, 2) }
+        if (batteryOn) {
+            val (level, temp) = source.battery()
+            out["battery.level"] = level; out["battery.temp"] = temp
+        }
         // a heading with the field along gravity (NaN), or any other non-finite value: no value, not an invalid number
         for (k in out.keys.toList()) if (out[k]?.isFinite() == false) out[k] = null
         return out
@@ -400,6 +418,9 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     }
 
     companion object {
+        /** Sensor groups for the `sensors` option (the app's switches). */
+        val GROUPS = listOf("motion", "compass", "light", "pressure", "battery")
+
         const val DESCRIPTION = "A phone's motion and environment sensors: tilt (as a spirit level, with a zero you set), " +
             "compass heading, vibration, rotation, light, air pressure; recordings of a movement over time."
         const val IDLE_RATE_HZ = 25.0

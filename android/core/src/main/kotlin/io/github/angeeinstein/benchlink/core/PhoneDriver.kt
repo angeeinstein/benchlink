@@ -42,12 +42,12 @@ class PhoneDriver(
     override val model: String = config.str("model")?.takeIf { it.isNotEmpty() } ?: phoneModel ?: "Android phone"
     override val kind = "phone"
     override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() }
-        ?: "An Android phone with the benchlink app: ${parts.keys.joinToString(", ") { LABELS.getValue(it) }}."
+        ?: if (parts.isEmpty()) "An Android phone with the benchlink app; it shares nothing yet (switched on in the app)."
+        else "An Android phone with the benchlink app: ${parts.keys.joinToString(", ") { LABELS.getValue(it) }}."
     override val traits: List<String> = parts.values.flatMap { it.traits }.distinct()
     override val telemetryChannels: List<JsonObject> = parts.values.flatMap { it.telemetryChannels }
 
     init {
-        require(parts.isNotEmpty()) { "a phone needs at least one feature" }
         for (p in parts.values) p.eventTarget = this
         val seen = mutableMapOf<String, String>()
         for ((feature, part) in parts) {
@@ -127,7 +127,7 @@ class PhoneDriver(
             }
         }
 
-        /** The `features` list of a phone's options, checked; null when not given. */
+        /** The `features` list of a phone's options, checked; null when not given, empty: nothing shared (yet). */
         fun listedFeatures(dev: DeviceConfig): List<String>? {
             val opts = dev.raw["options"] as? JsonObject ?: return null
             val raw = opts["features"] ?: return null
@@ -135,8 +135,45 @@ class PhoneDriver(
             if (list == null || list.any { it == null || it !in FEATURES }) {
                 throw ConfigException("device '${dev.id}': features must be a list of ${FEATURES.joinToString(", ")}")
             }
-            if (list.isEmpty()) throw ConfigException("device '${dev.id}': features is empty: name at least one of ${FEATURES.joinToString(", ")}")
             return list.filterNotNull().distinct()
+        }
+
+        /** The app's switches (Phone tab): what a phone shares; nothing unless switched on. */
+        val SHARE_KEYS = listOf("camera", "camera.light", "sensors.motion", "sensors.compass", "sensors.light", "sensors.pressure", "sensors.battery", "microphone", "location")
+
+        /** The switches' first state for a configuration from before them: what its `features` list names, else nothing. */
+        fun initialShare(dev: DeviceConfig): Set<String> {
+            val listed = try { listedFeatures(dev) } catch (e: ConfigException) { null } ?: return emptySet()
+            val opts = dev.raw["options"] as? JsonObject
+            val out = mutableSetOf<String>()
+            if ("camera" in listed) out += listOf("camera", "camera.light")
+            if ("sensors" in listed) {
+                out += SHARE_KEYS.filter { it.startsWith("sensors.") }
+                if (((opts?.get("sensors") as? JsonObject)?.get("location") as? JsonPrimitive)?.content == "true") out += "location"
+            }
+            if ("microphone" in listed) out += "microphone"
+            return out
+        }
+
+        /** The phone device as the switches make it: its features list and each one's options (light, sensor groups, location). */
+        fun withShare(dev: DeviceConfig, on: Set<String>): DeviceConfig {
+            val opts = dev.raw["options"] as? JsonObject ?: JsonObject(emptyMap())
+            val groups = SensorsDriver.GROUPS.filter { "sensors.$it" in on }
+            val features = buildList {
+                if ("camera" in on) add("camera")
+                if (groups.isNotEmpty() || "location" in on) add("sensors")
+                if ("microphone" in on) add("microphone")
+            }
+            fun table(name: String) = opts[name] as? JsonObject ?: JsonObject(emptyMap())
+            val newOpts = JsonObject(opts.filterKeys { it !in setOf("features", "camera", "sensors") } + mapOf(
+                "features" to JsonArray(features.map { JsonPrimitive(it) }),
+                "camera" to JsonObject(table("camera") + ("light" to JsonPrimitive("camera.light" in on))),
+                "sensors" to JsonObject(table("sensors") + mapOf(
+                    "sensors" to JsonArray(groups.map { JsonPrimitive(it) }),
+                    "location" to JsonPrimitive("location" in on),
+                )),
+            ))
+            return dev.copy(raw = JsonObject(dev.raw + ("options" to newOpts)))
         }
 
         /** A feature's options: its own table, plus the phone's backend unless the table has one. */
