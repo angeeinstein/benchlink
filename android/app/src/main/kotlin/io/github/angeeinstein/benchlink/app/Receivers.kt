@@ -48,6 +48,11 @@ class ConfigReceiver : BroadcastReceiver() {
             false to "error: ${e.message ?: e.javaClass.simpleName}"
         }
         Log.log(if (ok) Log.Level.INFO else Log.Level.WARNING, "benchlink.adb", text.lineSequence().first())
+        // a refused configuration: the old one runs on. The setup script installs the app first, which
+        // stops it, so start it here rather than wait for Android's update broadcast (no-op if it runs)
+        if (!ok && intent.hasExtra("config") && Settings.enabled(context) && Settings.hasConfig(context)) {
+            AgentService.send(context)
+        }
         if (isOrderedBroadcast) {
             resultCode = if (ok) Activity.RESULT_OK else 1
             resultData = text

@@ -129,7 +129,8 @@ adb shell am broadcast -f 0x20 -n io.github.angeeinstein.benchlink/.app.ConfigRe
 adb shell am broadcast -f 0x20 -n io.github.angeeinstein.benchlink/.app.ConfigReceiver --es command status|start|stop|restart
 ```
 
-The app checks a configuration before saving it (a broken one is refused, the old one stays) and
+The app checks a configuration before saving it (a broken one is refused, the old one stays and is started again,
+since the script installs the app first) and
 answers in the broadcast result. The scripts are `android/scripts/benchlink-android-setup.sh` and
 `.ps1`; how to use them: `android/README.md`.
 
