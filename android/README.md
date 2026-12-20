@@ -182,7 +182,16 @@ USB serial adapter and an OTG cable, Android 5 or later): a device with `driver 
 
 ## Install and configure
 
-**On a phone** no PC is needed: download `benchlink-agent.apk` from the
+**On a phone, with a link** (the easiest way): in the dashboard, *Add device*, choose *Android phone*
+(or *Serial instrument on a phone's USB port*). The new key's card shows a link and its QR code. Open
+the link on the phone, or scan the code with the phone's camera: the benchlink app opens (or, if it is
+missing, the page offers its download first) and asks before it connects, naming the benchlink and
+the device. A second device (a USB instrument) is added next to the phone; a link for another
+benchlink replaces the configuration after saying so. The key is in the part of the link after `#`,
+which browsers never send to a server; keep the link private like the key. The configuration file
+stays available as a backup.
+
+**On a phone, with the file:** download `benchlink-agent.apk` from the
 [android-latest release](https://github.com/angeeinstein/benchlink/releases/tag/android-latest) in the
 phone's browser and install it (Android asks once to allow installs from the browser). Download the
 device's agent config from the dashboard on the phone too, open the benchlink app and tap

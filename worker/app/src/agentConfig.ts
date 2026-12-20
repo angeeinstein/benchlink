@@ -61,3 +61,18 @@ export function agentConfig(k: NewKeyInfo, t: DeviceType, today = new Date().toI
   if (t === "camera") L.push("", "[device.options]", 'backend = "auto"      # webcam via ffmpeg, Raspberry Pi camera via rpicam, or "sim"', 'device = ""           # which camera: see  benchlink-agent cameras', "width = 1280", "height = 720");
   return L.join("\n") + "\n";
 }
+
+/**
+ * The connect link for a phone or a USB instrument at a phone: the hub's /connect page with the
+ * device's address, id and key after '#' (never sent to the server), the same for the app directly
+ * (benchlink://connect?…) and as an Android intent (opens the app, else downloads it).
+ */
+export function connectLinks(k: NewKeyInfo, t: DeviceType, origin: string, apkUrl: string): { page: string; app: string; intent: string } | null {
+  if (!onPhone(t)) return null;
+  const q = new URLSearchParams({ hub: k.hub_url, id: k.device_id, key: k.key, type: t === "serial_app" ? "serial" : "phone" }).toString();
+  return {
+    page: origin.replace(/\/+$/, "") + "/connect#" + q,
+    app: "benchlink://connect?" + q,
+    intent: "intent://connect?" + q + "#Intent;scheme=benchlink;package=io.github.angeeinstein.benchlink;S.browser_fallback_url=" + encodeURIComponent(apkUrl) + ";end",
+  };
+}

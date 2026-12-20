@@ -104,6 +104,20 @@ object Settings {
     fun share(ctx: Context, d: io.github.angeeinstein.benchlink.core.DeviceConfig): Set<String> =
         prefs(ctx).getStringSet("share.${d.id}", null)?.toSet() ?: PhoneDriver.initialShare(d)
 
+    /**
+     * Forgets what the app chose for these devices (what a phone shares, a USB instrument's settings):
+     * a device connected anew, or to another benchlink, starts with nothing shared.
+     */
+    fun forgetChoices(ctx: Context, ids: Collection<String>? = null) {
+        val p = prefs(ctx)
+        val e = p.edit()
+        for (k in p.all.keys) {
+            val id = k.substringAfter('.', "")
+            if ((k.startsWith("share.") || k.startsWith("usb.")) && (ids == null || id in ids)) e.remove(k)
+        }
+        e.apply()
+    }
+
     fun setShare(ctx: Context, deviceId: String, on: Set<String>) {
         prefs(ctx).edit().putStringSet("share.$deviceId", on.intersect(PhoneDriver.SHARE_KEYS.toSet())).apply()
     }
@@ -148,8 +162,10 @@ object Settings {
     }
 
     /** A new configuration, over ADB (ConfigReceiver) or picked in the app: checked, saved, the agent restarted with it. */
-    fun install(ctx: Context, text: String): Config {
+    fun install(ctx: Context, text: String, afterSave: () -> Unit = {}): Config {
         val cfg = save(ctx, text)
+        // only once the new configuration is checked and saved, and before the agent runs with it
+        afterSave()
         setEnabled(ctx, true)
         AgentService.send(ctx, AgentService.ACTION_RESTART)
         return cfg

@@ -1,6 +1,7 @@
 // Default handler: OAuth consent + GitHub login for MCP clients, the dashboard, and the device
 // WebSocket endpoint. Everything under /mcp is handled by the OAuth provider's apiHandler.
 
+import { connectPage } from "./connect";
 import { Hono } from "hono";
 import {
   LOGIN_STATE_COOKIE,
@@ -676,6 +677,15 @@ app.get("/device/connect/app-update/:file", async (c) => {
   const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("Authorization") ?? "");
   if (!m || !(await db.lookupKey(c.env.DB, m[1]))) return new Response("unauthorized", { status: 401 });
   return appUpdateFile(c.req.param("file"), c.env.ANDROID_RELEASE_URL);
+});
+
+/** A connect link's page: hands the device's address, id and key (after '#': never sent here) to the app. */
+app.get("/connect", (c) => {
+  const base = c.env.ANDROID_RELEASE_URL ?? "";
+  const r = html(connectPage(/^https?:\/\//.test(base) ? base.replace(/\/+$/, "") + "/benchlink-agent.apk" : "https://github.com/angeeinstein/benchlink/releases/tag/android-latest"));
+  r.headers.set("Referrer-Policy", "no-referrer");
+  r.headers.set("Cache-Control", "no-store");
+  return r;
 });
 
 app.get("/healthz", (c) => c.text("ok"));
