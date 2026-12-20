@@ -15,6 +15,7 @@ export function connectPage(apkUrl: string): string {
 <meta name="robots" content="noindex">
 <title>Connect to benchlink</title>
 <style>
+[hidden]{display:none!important}
 body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f6f6f3;color:#1d1d1b}
 main{max-width:480px;margin:0 auto;padding:24px 16px;display:flex;flex-direction:column;gap:16px}
 h1{margin:0;font-size:24px}
@@ -44,6 +45,8 @@ dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px}dt{color:#6
 </main>
 <script>
 (function () {
+  // another link pasted into this tab: only the part after '#' changes, so read it again
+  window.addEventListener("hashchange", function () { location.reload(); });
   var p = new URLSearchParams(location.hash.slice(1));
   var hub = p.get("hub") || "", id = p.get("id") || "", key = p.get("key") || "", type = p.get("type") || "phone";
   var host = (hub.match(/^wss?:\\/\\/([^\\/]+)/) || [])[1];

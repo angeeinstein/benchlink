@@ -460,10 +460,11 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await open.waitFor({ timeout: 5000 }).catch(() => {});
     const openHref = (await open.getAttribute("href")) || "";
     check("browser: the connect page shows which benchlink and device, and hands the key only to the app",
-      (await cp.locator("#dev").textContent()).startsWith(nid) && openHref.startsWith("intent://connect?") && openHref.includes(";scheme=benchlink;package=io.github.angeeinstein.benchlink;") && openHref.includes(qp.get("key")) && !requested.some((u) => u.includes(qp.get("key"))),
+      await cp.locator("#ok").isVisible() && !(await cp.locator("#bad").isVisible()) && (await cp.locator("#dev").textContent()).startsWith(nid) && openHref.startsWith("intent://connect?") && openHref.includes(";scheme=benchlink;package=io.github.angeeinstein.benchlink;") && openHref.includes(qp.get("key")) && !requested.some((u) => u.includes(qp.get("key"))),
       `${openHref.slice(0, 60)} · ${requested.length} requests`);
     await cp.goto(`${HUB}/connect#id=x`);
-    check("browser: an incomplete connect link says so", await cp.locator("#bad").isVisible());
+    await cp.locator("#bad").waitFor({ timeout: 5000 }).catch(() => {}); // the page reloads for the new link
+    check("browser: an incomplete connect link says so (and offers no button)", await cp.locator("#bad").isVisible() && !(await cp.locator("#ok").isVisible()));
     await droid.close();
     await mg.locator(".newkey button", { hasText: "Done" }).tap();
     await mg.locator(".keyrow.old button", { hasText: "Revoke" }).tap();

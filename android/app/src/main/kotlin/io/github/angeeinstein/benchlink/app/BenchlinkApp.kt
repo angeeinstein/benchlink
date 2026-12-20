@@ -104,6 +104,20 @@ object Settings {
     fun share(ctx: Context, d: io.github.angeeinstein.benchlink.core.DeviceConfig): Set<String> =
         prefs(ctx).getStringSet("share.${d.id}", null)?.toSet() ?: PhoneDriver.initialShare(d)
 
+    /**
+     * Forgets what the app chose for these devices (what a phone shares, a USB instrument's settings):
+     * a device connected anew, or to another benchlink, starts with nothing shared.
+     */
+    fun forgetChoices(ctx: Context, ids: Collection<String>? = null) {
+        val p = prefs(ctx)
+        val e = p.edit()
+        for (k in p.all.keys) {
+            val id = k.substringAfter('.', "")
+            if ((k.startsWith("share.") || k.startsWith("usb.")) && (ids == null || id in ids)) e.remove(k)
+        }
+        e.apply()
+    }
+
     fun setShare(ctx: Context, deviceId: String, on: Set<String>) {
         prefs(ctx).edit().putStringSet("share.$deviceId", on.intersect(PhoneDriver.SHARE_KEYS.toSet())).apply()
     }
