@@ -176,6 +176,14 @@ class CameraDriverTest {
         assertFailsWith<ActionException> { d.handle("capture", args("""{"camera":"side"}""")) }
     }
 
+    @Test fun onlyOneSideKeepsTheDefaultAspectRatio() = runBlocking<Unit> {
+        val phone = FakePhone()
+        val d = CameraDriver("cam", cfg(buildJsonObject { put("warmup_s", 0) }), phone) // default 1280 x 720
+        d.handle("capture", args("""{"width": 960}"""))
+        d.handle("capture", args("""{"height": 360}"""))
+        assertEquals(listOf("0 960x540 q80 r0", "0 640x360 q80 r0"), phone.calls)
+    }
+
     @Test fun theCameraChosenInTheAppWinsOverTheConfiguration() = runBlocking<Unit> {
         val phone = FakePhone(chosen = "back2", rot = 270)
         val d = CameraDriver("cam", cfg(buildJsonObject { put("device", "front"); put("warmup_s", 0) }), phone)

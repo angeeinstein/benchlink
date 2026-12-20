@@ -24,6 +24,11 @@ const num = (x: unknown): x is number => typeof x === "number";
 
 function asSeries(d: Record<string, unknown>): Series | null {
   if (Array.isArray(d.t_s) && Array.isArray(d.v) && d.t_s.length === d.v.length) return d as unknown as Series;
+  // {t_s, channels: {name: [...]}} (a phone's recording): its first channel
+  if (Array.isArray(d.t_s) && d.channels && typeof d.channels === "object") {
+    const first = Object.values(d.channels as Record<string, unknown>).find((c) => Array.isArray(c) && c.length === (d.t_s as unknown[]).length);
+    if (first) return { t_s: d.t_s as number[], v: first as (number | null)[] };
+  }
   if (Array.isArray(d.v) && num(d.t0_s) && num(d.dt_s)) return { t_s: (d.v as unknown[]).map((_, i) => (d.t0_s as number) + i * (d.dt_s as number)), v: d.v as number[] };
   if (Array.isArray(d.v_min) && Array.isArray(d.v_max) && num(d.t0_s) && num(d.bucket_s))
     return { t_s: (d.v_min as unknown[]).map((_, i) => (d.t0_s as number) + (i + 0.5) * (d.bucket_s as number)), v: d.v_max as number[], v_lo: d.v_min as number[] };
