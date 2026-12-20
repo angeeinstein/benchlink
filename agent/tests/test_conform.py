@@ -56,6 +56,8 @@ class SharedCasesTest(unittest.TestCase):
                     self.assertEqual({a["name"]: a["access"] for a in m["actions"] if "access" in a}, e["access"])
                 if "access_min" in e:
                     self.assertEqual({a["name"]: a["access_min"] for a in m["actions"] if "access_min" in a}, e["access_min"])
+                if "category" in e:
+                    self.assertEqual({a["name"]: a["category"] for a in m["actions"] if "category" in a}, e["category"])
                 if "mutating" in e:
                     self.assertEqual({a["name"]: a["mutating"] for a in m["actions"]}, e["mutating"])
                 for name, schema in e.get("schemas", {}).items():

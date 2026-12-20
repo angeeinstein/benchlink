@@ -44,6 +44,9 @@ class PhoneDriverTest {
         val acts = m["actions"]!!.jsonArray.associate { it.jsonObject["name"]!!.jsonPrimitive.content to it.jsonObject }
         assertEquals("explicit", acts["capture"]!!["access"]!!.jsonPrimitive.content)
         assertEquals("explicit", acts["record_audio"]!!["access"]!!.jsonPrimitive.content)
+        // each feature's actions carry its category (the owner sets access per category); the phone's own don't
+        val cat = { n: String -> acts[n]!!["category"]?.jsonPrimitive?.content }
+        assertEquals(listOf("camera", "sensors", "microphone", null, null), listOf(cat("capture"), cat("zero"), cat("record_audio"), cat("get_info"), cat("emergency_stop")))
         val channels = m["telemetry"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
         assertTrue("sound.level" in channels && channels.any { it.startsWith("tilt") }, "channels: $channels")
         d.close()

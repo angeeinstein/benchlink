@@ -140,6 +140,7 @@ class CameraDriver(Driver):
     vendor = "benchlink"
     model = "Camera"
     kind = "camera"
+    category = "camera"
     description = "A camera for single pictures, e.g. to look at a screen or a board while debugging."
     traits = ["camera/1"]
 

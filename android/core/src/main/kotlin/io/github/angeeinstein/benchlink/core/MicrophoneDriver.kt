@@ -56,6 +56,7 @@ class MicrophoneDriver(deviceId: String, config: DeviceConfig, private val sourc
     override val vendor = "benchlink"
     override val model: String = config.str("model") ?: source.model ?: if (source.backend == "sim") "Simulated microphone" else "Microphone"
     override val kind = "microphone"
+    override val category: String get() = "microphone"
     override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() } ?: DESCRIPTION
     private val level = (options["level"] as? JsonPrimitive)?.booleanOrNull == true
     override val traits = if (level) listOf("audio/1", "telemetry/1") else listOf("audio/1")

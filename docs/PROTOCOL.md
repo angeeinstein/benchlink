@@ -138,6 +138,7 @@ before.
 | `actions[].access` | string | who may run the action, enforced by the hub (table below). Default `"normal"`. |
 | `actions[].access_min` | string | the loosest level the device's owner may choose in the dashboard (e.g. a camera: `access` `"explicit"`, `access_min` `"normal"` for its free mode). Only a known level looser than `access` counts. Without it the owner can only make the action stricter. |
 | `actions[].confirm` | bool | the dashboard asks before running it |
+| `actions[].category` | string | what the action uses, e.g. `"camera"`, `"microphone"`, `"sensors"`, `"location"` (`[a-z][a-z0-9_]{0,31}`): the owner can set access for a whole category at once. Optional; ignored on `emergency_stop` and when not such a name. |
 | `actions[].history` | bool | keep the results in the measurement history although the action is `mutating` (e.g. a measurement that also switches a channel on); optional |
 | `actions[].ui` | object | dashboard hints: `group` (section name), `widget` (`readout`: show the result inside the action), `unit`, `label`, `order` |
 | `input_schema.properties.<arg>.ui` | object | per-argument hints: `widget` (`slider` for numbers with `minimum` and `maximum`, `toggle` for booleans), `unit`, `step` |
@@ -161,6 +162,10 @@ before.
   *Who may run what*): stricter at any time, looser only down to `access_min`. The hub stores the
   setting, applies it to every call, shows it to Claude (`describe_device`; `access_default` is the
   device's own level) and logs every change in the audit log as `set_access`.
+- **Per category** (device page → *Manage* → *Permissions*): one setting for all actions of a
+  `category`, each as far as it allows (never looser than its `access_min`). The hub keeps the
+  category's setting and applies it again to actions the device adds later; setting one of its
+  actions by hand ends it (the category then shows as set per action).
 - The audit log marks confirmed calls (tool `call+confirm`).
 - **The device must still enforce its own safety.** Access levels decide who may *ask*; hard limits
   belong in the firmware, which refuses setpoints beyond them whoever asks. Raw SCPI (section 4)

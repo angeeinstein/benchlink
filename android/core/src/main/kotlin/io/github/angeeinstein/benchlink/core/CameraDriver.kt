@@ -79,6 +79,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     override val vendor = "benchlink"
     override val model: String = config.str("model") ?: source.model ?: if (source.backend == "sim") "Simulated camera" else "Camera"
     override val kind = "camera"
+    override val category: String get() = "camera"
     override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() } ?: DESCRIPTION
     override val traits = listOf("camera/1")
 

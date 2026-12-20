@@ -62,6 +62,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     override val vendor = "benchlink"
     override val model: String = config.str("model") ?: source.model ?: if (source.backend == "sim") "Simulated sensors" else "Phone sensors"
     override val kind = "sensors"
+    override val category: String get() = "sensors"
     override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() } ?: DESCRIPTION
     override val traits = listOf("telemetry/1")
 
@@ -247,6 +248,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
                 access = "explicit",
                 accessMin = "normal",
                 ui = group(),
+                category = "location",
             )) {
                 try {
                     source.location(LOCATION_TIMEOUT_MS)

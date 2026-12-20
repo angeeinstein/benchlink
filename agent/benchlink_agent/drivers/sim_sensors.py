@@ -24,6 +24,7 @@ class SimSensorsDriver(Driver):
     vendor = "benchlink"
     model = "Simulated sensors"
     kind = "sensors"
+    category = "sensors"
     description = (
         "Simulated phone sensors on a slowly rocking surface: tilt (as a spirit level, with a zero you set), "
         "heading, light, air pressure. Nothing real is connected."

@@ -21,6 +21,7 @@ DEVICE_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 ACTION_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 TRAIT_RE = re.compile(r"[a-z][a-z0-9_]{0,40}/[0-9]{1,3}")
 CHANNEL_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+CATEGORY_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 ACCESS_LEVELS = ("normal", "explicit", "dashboard", "none")
 EVENT_LEVELS = ("info", "warning", "alarm")
 SCHEMA_TYPES = ("string", "integer", "number", "boolean", "object", "array", "null")
@@ -130,6 +131,11 @@ def validate_manifest(raw: Any) -> tuple[dict, list[Finding]]:
             spec["access_min"] = lo
         if a.get("confirm") is True:
             spec["confirm"] = True
+        if a.get("history") is True:
+            spec["history"] = True
+        cat = a.get("category")
+        if name != "emergency_stop" and isinstance(cat, str) and _full(CATEGORY_RE, cat):
+            spec["category"] = cat
         ui = _sanitize_ui(a.get("ui"))
         if ui:
             spec["ui"] = ui
