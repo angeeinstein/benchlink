@@ -380,9 +380,18 @@ try:
     link_key = e2e.add_device(b, csrf, LINK)
     q = urllib.parse.urlencode({"hub": hub_ws, "id": LINK, "key": link_key, "type": "phone"})
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'benchlink://connect?{q}'")
-    asked = wait_for(lambda: ui_has(r'text="Connect"', tap=True, unless="Connect to benchlink"), 30)
+    asked = wait_for(lambda: ui_has(r"Connect to benchlink", unless="Connect to benchlink"), 30)
     check("link: the app opens and asks before it connects (naming the device)", asked and LINK in app_ui[0],
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    # the screen turns while the question is open: it is asked again, not lost
+    adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+    adb("shell", "settings", "put", "system", "user_rotation", "1")
+    time.sleep(3)
+    kept = wait_for(lambda: ui_has(r"Connect to benchlink", unless="Connect to benchlink"), 15) and LINK in app_ui[0]
+    adb("shell", "settings", "put", "system", "user_rotation", "0")
+    time.sleep(3)
+    check("link: the question stays when the screen turns", kept, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    wait_for(lambda: ui_has(r'text="Connect"', tap=True, unless="Connect to benchlink"), 30)
     check("link: after Connect the new phone device comes online, next to the others",
           wait_for(lambda: call("get_info", device=LINK).get("ok") is True, 90), json.dumps(call("get_info", device=LINK))[:300])
     check("link: the scope keeps working", wait_for(lambda: call("identify").get("ok") is True, 60))

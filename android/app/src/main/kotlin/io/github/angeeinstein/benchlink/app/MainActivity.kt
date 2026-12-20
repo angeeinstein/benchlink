@@ -62,7 +62,10 @@ class MainActivity : Activity() {
         ui = Ui(this)
         current = savedInstanceState?.getString("tab") ?: "home"
         buildShell()
-        if (savedInstanceState == null) handleLink(intent)
+        // a connect link's question that was open when the screen turned: asked again
+        val pending = savedInstanceState?.getString("pending_link")
+        if (pending != null) handleLinkUri(android.net.Uri.parse(pending))
+        else if (savedInstanceState == null) handleLink(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -76,10 +79,18 @@ class MainActivity : Activity() {
      * app asks, saying which benchlink and which device, before it connects. Nobody can connect the
      * app to a server of theirs by sending a link.
      */
+    /** A connect link whose question is open (kept when the screen turns, until Connect or Cancel). */
+    private var pendingLink: android.net.Uri? = null
+    private var linkDialog: android.app.AlertDialog? = null
+
     private fun handleLink(i: Intent?) {
         val uri = i?.data ?: return
         if (uri.scheme != "benchlink" || uri.host != "connect") return
         i.data = null // once: not again after the screen turns
+        handleLinkUri(uri)
+    }
+
+    private fun handleLinkUri(uri: android.net.Uri) {
         val link = try {
             io.github.angeeinstein.benchlink.core.ConnectLink.parse(uri.queryParameterNames.associateWith { uri.getQueryParameter(it) })
         } catch (e: ConfigException) {
@@ -97,10 +108,14 @@ class MainActivity : Activity() {
             append("Only connect if you just created this device yourself in your benchlink dashboard.")
             if (phone) append(" Nothing is shared until you switch it on in the Phone tab.")
         }
-        android.app.AlertDialog.Builder(this)
+        pendingLink = uri
+        linkDialog?.dismiss()
+        linkDialog = android.app.AlertDialog.Builder(this)
             .setTitle("Connect to benchlink?")
             .setMessage(msg)
+            .setOnCancelListener { pendingLink = null }
             .setPositiveButton("Connect") { _, _ ->
+                pendingLink = null
                 try {
                     // another benchlink: nothing of what was shared before carries over; a device new to
                     // this app starts with nothing shared; the same device with a new key keeps its choices
@@ -117,13 +132,14 @@ class MainActivity : Activity() {
                     importResult("Not connected: ${e.message}", ok = false)
                 }
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Cancel") { _, _ -> pendingLink = null }
             .show()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("tab", current)
+        pendingLink?.let { outState.putString("pending_link", it.toString()) }
     }
 
     /** The tabs this app shows: the Phone tab only with a phone or a USB instrument in the configuration. */
@@ -330,6 +346,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        linkDialog?.dismiss() // not a cancel: a pending question is asked again after the screen turns
         scope.cancel()
         super.onDestroy()
     }
