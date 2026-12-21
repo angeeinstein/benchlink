@@ -46,6 +46,21 @@ def adb(*args: str, timeout: float = 120) -> str:
     return subprocess.run(["adb", *args], capture_output=True, text=True, timeout=timeout).stdout
 
 
+def ui_dump() -> str:
+    """The screen's UI hierarchy, freshly dumped: never an earlier dump's file (on Android 14 a dump can
+    fail while the screen keeps changing, e.g. the Phone tab's live values); tried a few times."""
+    last = ""
+    for _ in range(4):
+        adb("shell", "rm", "-f", "/sdcard/ui.xml")
+        last = adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+        ui = adb("shell", "cat", "/sdcard/ui.xml")
+        if "<hierarchy" in ui:
+            return ui
+        time.sleep(1)
+    print(f"note: uiautomator dump failed: {last.strip()[:200]}")
+    return ""
+
+
 def script(*args: str, timeout: float = 300) -> subprocess.CompletedProcess:
     """The setup script; one that hangs is a failed check (and exit code 124 for its caller), with where it
     stopped and what Android logged, instead of ending the whole run."""
@@ -169,8 +184,7 @@ def screenshots() -> None:
     time.sleep(3)
     level = adb("shell", "getprop", "ro.build.version.sdk").strip()
     for tab in ("Phone", "Dashboard", "Log", "Settings"):
-        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-        node = next((n for n in re.findall(r"<node [^>]*>", adb("shell", "cat", "/sdcard/ui.xml")) if f'text="{tab}"' in n), None)
+        node = next((n for n in re.findall(r"<node [^>]*>", ui_dump()) if f'text="{tab}"' in n), None)
         if node is None:
             continue
         x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
@@ -324,8 +338,7 @@ try:
     def ui_has(pattern: str, tap: bool = False, unless: str | None = None) -> bool:
         """True once a node matching pattern is on the screen (tapped if asked); else scrolls the app down a
         bit, unless a node matching `unless` is on the screen (waiting for it to change)."""
-        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-        app_ui[0] = adb("shell", "cat", "/sdcard/ui.xml")
+        app_ui[0] = ui_dump()
         for node in re.findall(r"<node [^>]*>", app_ui[0]):
             if re.search(pattern, node, re.IGNORECASE):
                 if tap:
@@ -354,8 +367,7 @@ try:
           wait_for(lambda: on_phone_tab(r'text="Tilt and motion"'), 45), " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     # a switch tapped: the Phone tab is built again where it was scrolled to (not back at the top)
     def dump() -> None:
-        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-        app_ui[0] = adb("shell", "cat", "/sdcard/ui.xml")
+        app_ui[0] = ui_dump()
 
     def tilt_row() -> tuple[int, int, int] | None:
         """The y of the "Tilt and motion" title and the centre of its row's switch, if on the screen."""
@@ -615,13 +627,12 @@ try:
             """Taps Install (or Next) in Android's installer, as the owner would; True once it is gone."""
             adb("shell", "input", "keyevent", "224")  # the screen may have gone dark and locked again
             adb("shell", "input", "keyevent", "82")
-            adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-            ui = adb("shell", "cat", "/sdcard/ui.xml")
+            ui = ui_dump()
             last_ui[0] = ui
             for node in re.findall(r"<node [^>]*>", ui):
                 # Android 6 and 7: the installer's own button; newer ones: a dialog's (Install, Update)
                 ok = ('packageinstaller:id/ok_button"' in node
-                      or ('resource-id="android:id/button1"' in node and "packageinstaller" in ui))
+                      or (re.search(r'resource-id="[\w.]*:id/button1"', node) is not None and "packageinstaller" in ui))
                 if ok and 'enabled="true"' in node:
                     x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
                     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
@@ -635,8 +646,7 @@ try:
             def tap_notification() -> bool:
                 adb("shell", "cmd", "statusbar", "expand-notifications")
                 time.sleep(1)
-                adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-                ui = adb("shell", "cat", "/sdcard/ui.xml")
+                ui = ui_dump()
                 node = next((n for n in re.findall(r"<node [^>]*>", ui) if 'text="benchlink update ready"' in n), None)
                 if node is None:
                     return False
