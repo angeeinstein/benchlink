@@ -203,8 +203,10 @@ class MeasureEngine(
         for (i in 0 until n) {
             values[slot] = v[i].toDouble()
             tick(clock, t0 + i * dt)
+            // per sample: a start or stop to the sample, and nothing counted after the end
+            conditions(t0 + i * dt)
+            if (state == State.DONE) return
         }
-        conditions(t0 + (n - 1) * dt)
     }
 
     private fun tick(clock: String, time: Double) {
@@ -574,7 +576,7 @@ class StatsStep(id: String, clock: String, private val f: Formula) : Step(id, cl
 }
 
 /**
- * Moments its input crosses a threshold: rising (above `above` after having been at or below
+ * Moments its input crosses a threshold: rising (at or above `above` after having been below
  * `below`), falling (below `below` after having been at or above `above`) or both; at most one per
  * min_gap_s. The moment is interpolated between the two samples around the crossing. The newest
  * [MAX_TIMES] moments are kept; count, first, last and the interval statistics cover all of them.
@@ -618,12 +620,14 @@ class EventsStep(
         val x = f.eval()
         if (x.isNaN()) return
         val h = high
+        // high from above upwards, low only strictly below below: a signal held at the threshold
+        // (below = above) stays in its state instead of counting a crossing per sample
         if (h == null) {
-            high = if (x >= above) true else if (x <= below) false else null
+            high = if (x >= above) true else if (x < below) false else null
         } else if (!h && x >= above) {
             high = true
             if (edge != "falling") hit(cross(above, x, t))
-        } else if (h && x <= below) {
+        } else if (h && x < below) {
             high = false
             if (edge != "rising") hit(cross(below, x, t))
         }

@@ -248,6 +248,28 @@ class MeasureEngineTest {
         assertEquals(1.0, e.step("ref")!!.output("ready")!!())
     }
 
+    @Test fun aSignalAtTheThresholdIsNoCrossing() {
+        val e = MeasureEngine(spec("""{"steps": [{"id": "z", "type": "events", "input": "light", "above": 0}], "duration_s": 10}"""), inputs)
+        for (i in 0 until 50) e.feed("light", i * 0.1, doubleArrayOf(0.0))
+        assertEquals(0.0, e.step("z")!!.value())
+        e.feed("light", 5.0, doubleArrayOf(-1.0)); e.feed("light", 5.1, doubleArrayOf(0.0))
+        assertEquals(1.0, e.step("z")!!.value())
+    }
+
+    @Test fun conditionsOnTheSoundHoldToTheSample() {
+        // a pulse of one sample in the middle of a block starts the measurement there
+        val e = MeasureEngine(spec("""{
+            "steps": [{"id": "n", "type": "stats", "input": "audio"}],
+            "start": "audio > 0.5", "stop": "n.count >= 10", "timeout_s": 10
+        }"""), mapOf("audio" to listOf("audio")))
+        val block = FloatArray(160) { if (it == 40) 0.9f else 0.1f }
+        e.feedBlock("audio", 0.0, 1.0 / 16000, block, block.size)
+        assertEquals(40 / 16000.0, e.startedAt, 1e-9)
+        assertEquals(MeasureEngine.State.DONE, e.state)
+        // stopped at the tenth sample: nothing after it counted
+        assertEquals(10.0, e.step("n")!!.output("count")!!())
+    }
+
     @Suppress("unused")
     private fun JsonObject.d(k: String) = this[k]!!.jsonPrimitive.double
 }
