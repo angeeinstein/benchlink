@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The phone's dark mode: Android's own parts (dialogs, menus, text fields) dark too. -->
+    <style name="Benchlink" parent="@android:style/Theme.Material.NoActionBar" />
+</resources>
