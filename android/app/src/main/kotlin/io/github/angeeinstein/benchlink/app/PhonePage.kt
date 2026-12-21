@@ -34,6 +34,8 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
     /** device id -> (switch key -> value text): filled from the newest values every second. */
     private val values = mutableMapOf<String, MutableMap<String, TextView>>()
     private val headers = mutableMapOf<String, TextView>()
+    /** The list of open connections on the Bluetooth page, filled again by refresh() when it changes (set by build(): declared before it). */
+    private var btList: LinearLayout? = null
     override val view: View = build()
 
     private fun build(): View {
@@ -222,8 +224,6 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
     }
 
     // -- Bluetooth: one switch, the connections open now ------------------------------------------
-    /** The list of open connections on the Bluetooth page, filled again by refresh() when it changes. */
-    private var btList: LinearLayout? = null
 
     private fun bluetooth(col: LinearLayout, on: Boolean, toggle: (Boolean) -> Unit) {
         val c = ui.card()

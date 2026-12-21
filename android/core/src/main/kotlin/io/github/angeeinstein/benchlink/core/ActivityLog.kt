@@ -6,6 +6,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * What benchlink did on this device (docs/DEVICE_MODEL.md section 6): every request the hub sent,
@@ -55,6 +57,35 @@ class ActivityLog(private val clock: () -> Long = System::currentTimeMillis) {
         /** "benchlink" when the hub did not say who (an older hub). */
         val byText get() = by?.text() ?: "benchlink"
     }
+
+    /**
+     * Who the work in a coroutine is for: DeviceLink adds it around a request; work that outlives the
+     * request (a measurement from measure_start) takes it along.
+     */
+    class Caller(val by: By?) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<Caller>
+    }
+
+    /** The phone's camera, microphone or position in use now, and for whom ("in use now"). */
+    data class Use(val id: Long, val resource: String, val by: By?, val since: Long)
+
+    private val uses = ArrayList<Use>()
+
+    /** Runs [block] while it uses [resource] (camera, microphone, location), for the caller in the coroutine. */
+    suspend fun <T> track(resource: String, block: suspend () -> T): T {
+        val by = kotlin.coroutines.coroutineContext[Caller]?.by
+        val use = synchronized(this) { Use(nextId++, resource, by, clock()).also { uses += it } }
+        changed()
+        try {
+            return block()
+        } finally {
+            synchronized(this) { uses.remove(use) }
+            changed()
+        }
+    }
+
+    /** What is in use now, oldest first. */
+    fun inUse(): List<Use> = synchronized(this) { uses.toList() }
 
     private val entries = ArrayList<Entry>() // oldest first
     private var nextId = 1L

@@ -456,9 +456,11 @@ class DeviceLink(
         var ok = true
         var content: List<JsonObject> = emptyList()
         var err: String? = null
-        val entry = activity.begin(dev.id, action, driver.actionSpecs()[action]?.category, ActivityLog.By.of(msg["by"] as? JsonObject))
+        val by = ActivityLog.By.of(msg["by"] as? JsonObject)
+        val entry = activity.begin(dev.id, action, driver.actionSpecs()[action]?.category, by)
         try {
-            content = withTimeout((timeoutS * 1000).toLong()) { driver.handle(action, msg["args"]) }
+            // who it is for goes along (the "in use now" line, and work that outlives the request)
+            content = withContext(ActivityLog.Caller(by)) { withTimeout((timeoutS * 1000).toLong()) { driver.handle(action, msg["args"]) } }
         } catch (e: ActionException) {
             ok = false; err = e.message
         } catch (e: TimeoutCancellationException) {

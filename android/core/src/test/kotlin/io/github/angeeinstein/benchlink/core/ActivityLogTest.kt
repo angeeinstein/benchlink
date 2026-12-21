@@ -1,5 +1,6 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlin.test.Test
@@ -66,5 +67,20 @@ class ActivityLogTest {
         assertEquals(claude, all[1].by)
         again.load("not json") // ignored
         assertEquals(2, again.all().size)
+    }
+
+    @Test fun whatIsInUseNowAndForWhom() = kotlinx.coroutines.runBlocking {
+        assertTrue(log.inUse().isEmpty())
+        kotlinx.coroutines.withContext(ActivityLog.Caller(claude)) {
+            log.track("camera") {
+                assertEquals(listOf("camera" to claude), log.inUse().map { it.resource to it.by })
+            }
+            // work that outlives the request (a measurement from measure_start) takes the caller along
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+            val caller = kotlin.coroutines.coroutineContext[ActivityLog.Caller]!!
+            scope.launch(caller) { log.track("microphone") { assertEquals(claude, log.inUse().single().by) } }.join()
+        }
+        log.track("location") { assertNull(log.inUse().single().by) } // the app itself (a test picture)
+        assertTrue(log.inUse().isEmpty())
     }
 }

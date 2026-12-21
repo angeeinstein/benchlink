@@ -112,8 +112,15 @@ object ActivityStore {
         }
     }
 
-    /** What an AI agent uses now, for the "in use now" banner: the camera or the microphone. */
-    fun inUseNow(): ActivityLog.Entry? = ActivityLog.shared.running().firstOrNull { it.by?.isAi == true && it.category in BANNER }
-
-    private val BANNER = setOf("camera", "microphone", "location")
+    /**
+     * What AI agents use now, for the "in use now" line: the camera, the microphone, the position,
+     * also for a measurement that runs on after measure_start (ActivityLog.track).
+     */
+    fun inUseNow(): String? {
+        val ai = ActivityLog.shared.inUse().filter { it.by?.isAi == true }
+        if (ai.isEmpty()) return null
+        val what = ai.map { it.resource }.distinct().joinToString(", ") { if (it == "location") "position" else it }
+        val who = ai.mapNotNull { it.by }.distinct().joinToString(", ") { it.text() }
+        return "In use now: $what · $who"
+    }
 }

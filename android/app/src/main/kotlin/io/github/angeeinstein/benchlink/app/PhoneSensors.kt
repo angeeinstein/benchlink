@@ -102,7 +102,11 @@ class PhoneSensors(private val ctx: Context, dev: DeviceConfig) : SensorSource {
         get() = wantLocation && ctx.service<LocationManager>(Context.LOCATION_SERVICE)?.allProviders?.any { it == LocationManager.GPS_PROVIDER || it == LocationManager.NETWORK_PROVIDER } == true
 
     @SuppressLint("MissingPermission") // checked right before, with a message saying how to allow it
-    override suspend fun location(timeoutMs: Long): JsonObject {
+    override suspend fun location(timeoutMs: Long): JsonObject =
+        io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("location") { locationNow(timeoutMs) }
+
+    @SuppressLint("MissingPermission") // checked right before, with a message saying how to allow it
+    private suspend fun locationNow(timeoutMs: Long): JsonObject {
         if (!hasLocationPermission(ctx)) {
             throw IOException("no permission for the position: open the benchlink app on the phone and allow it (Allow location)")
         }

@@ -570,8 +570,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshInUse() {
-        val e = ActivityStore.inUseNow()
-        val t = e?.let { "In use now: ${it.byText} · ${it.category} (${it.action})" }
+        val t = ActivityStore.inUseNow()
         if (inUse.tag == t) return
         inUse.tag = t
         inUse.text = t ?: ""
