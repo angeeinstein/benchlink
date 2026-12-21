@@ -12,12 +12,6 @@ import android.widget.TextView
 import io.github.angeeinstein.benchlink.core.ConfigException
 import io.github.angeeinstein.benchlink.core.DeviceConfig
 import io.github.angeeinstein.benchlink.core.PhoneDriver
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import io.github.angeeinstein.benchlink.core.strOrNull
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** One tab's content: built once when shown (and again when the configuration or a permission changes), refreshed every second. */
 abstract class TabPage(val a: MainActivity) {
@@ -53,9 +47,10 @@ class HomePage(a: MainActivity) : TabPage(a) {
         if (!Settings.hasConfig(a)) {
             val c = ui.card()
             ui.add(c, ui.text("Connect this app to benchlink", 20f, bold = true), 0)
-            ui.add(c, ui.text("In the benchlink dashboard: Add device, then download its configuration file here and import it. " +
-                "On an instrument without a browser (the scope), hand it over with the setup script (ADB).", 14f, color = Ui.MUT))
-            ui.add(c, ui.button("Import configuration…", primary = true) { a.pickConfig() })
+            ui.add(c, ui.text("In the benchlink dashboard: Devices, + Add device. Scan its QR code with this phone's camera, " +
+                "or open its link here: the app asks before it pairs. The scope is paired by the setup script on a PC (ADB).", 14f, color = Ui.MUT))
+            ui.add(c, ui.button("Paste a pairing link", primary = true) { a.pastePairingLink() })
+            ui.add(c, ui.button("Import a configuration file…") { a.pickConfig() })
             ui.add(col, c, 0)
             return ui.page(col)
         }
@@ -89,31 +84,9 @@ class HomePage(a: MainActivity) : TabPage(a) {
             try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (e: Exception) { toast(a, "No browser on this device: open $url elsewhere.") }
         })
         ui.add(col, dash)
-        ui.add(col, ui.button(if (file.size == 1) "STOP" else "STOP all of this app's devices", danger = true) { stopAll() })
+        ui.add(col, ui.button(if (file.size == 1) "STOP" else "STOP all of this app's devices", danger = true) { a.stopAll() })
         refresh()
         return ui.page(col)
-    }
-
-    /** Every device of this app to its safe state at once (each driver's emergency_stop), as the dashboard's STOP. */
-    private fun stopAll() {
-        val links = AgentState.links
-        if (links.isEmpty()) { toast(a, "Nothing runs: no device to stop."); return }
-        a.scope.launch {
-            // all at once: one slow instrument must not hold up the others; each driver's own answer is
-            // shown (a device without stop commands says that nothing was sent)
-            val results = withContext(Dispatchers.IO) {
-                links.map { l ->
-                    async {
-                        l.deviceId to try {
-                            l.driver.handle("emergency_stop", null).joinToString(" ") { it.strOrNull("text") ?: "done" }
-                        } catch (e: Exception) { "FAILED: ${e.message}" }
-                    }
-                }.awaitAll()
-            }
-            val text = results.joinToString("; ") { (id, r) -> "$id: $r" }
-            io.github.angeeinstein.benchlink.core.Log.w("benchlink.app", "STOP from the app: $text")
-            toast(a, text)
-        }
     }
 
     override fun refresh() {
@@ -274,15 +247,16 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
         val col = ui.column(16)
         val cfg = if (Settings.hasConfig(a)) try { Settings.loadFile(a) } catch (e: ConfigException) { null } else null
 
-        // connection: where, and on or off
+        // connection: where, whether it runs in the background, and what lets it keep running
         val conn = section(ui, col, "Connection")
         when {
-            !Settings.hasConfig(a) -> entry(ui, conn, "Not connected yet", "add a device below: open its link from the dashboard, or import its file")
-            cfg == null -> entry(ui, conn, "Configuration", "has an error: import it again")
+            !Settings.hasConfig(a) -> entry(ui, conn, "Not paired yet", "pair below with a link from the dashboard, or import a file")
+            cfg == null -> entry(ui, conn, "Configuration", "has an error: pair again or import it again")
             else -> {
-                entry(ui, conn, "benchlink", cfg.hubUrl.substringAfter("://").substringBefore('/'))
+                entry(ui, conn, cfg.hubUrl.substringAfter("://").substringBefore('/'), "benchlink")
                 // on or off: the page is built again when that changes (MainActivity.state)
-                val (row, _, _) = ui.switchRow("Connected", "off: this app's devices stay offline, also after a restart", Settings.enabled(a) && AgentState.running) { on ->
+                val (row, _, _) = ui.switchRow("Run in the background", "On: stays connected with the app closed and after a restart. " +
+                    "Off: disconnects now and stays offline until you switch this on (the same as Pause).", Settings.enabled(a) && AgentState.running) { on ->
                     if (on) {
                         Settings.setEnabled(a, true)
                         AgentService.send(a, AgentService.ACTION_RESTART)
@@ -297,6 +271,19 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
                 ui.add(conn, row, 0)
             }
         }
+        if (Settings.hasConfig(a)) {
+            val battery = android.os.Build.VERSION.SDK_INT >= 23 && a.service<android.os.PowerManager>(Context.POWER_SERVICE)?.isIgnoringBatteryOptimizations(a.packageName) == false
+            entry(ui, conn, "Battery use", if (battery) "restricted: Android may stop benchlink" else "not restricted: Android lets it run", if (!battery) ui.text("OK", 13f, bold = true, color = Ui.OK) else ui.pill("Change", Ui.WARN_BG, Ui.WARN).apply {
+                textSize = 14f; setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8)); isClickable = true
+                setOnClickListener {
+                    try { a.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                    catch (e: Exception) { toast(a, "Open Android's settings → Apps → benchlink → Battery.") }
+                }
+            })
+            if (android.os.Build.VERSION.SDK_INT >= 33) entry(ui, conn, "Notifications", "that benchlink runs, and app updates", allowed(a.hasPermission(android.Manifest.permission.POST_NOTIFICATIONS)) {
+                a.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, a.packageName))
+            })
+        }
 
         // the devices: each opens its page (status, what it is, Remove)
         val dev = section(ui, col, if (cfg?.devices?.size == 1) "This app's device" else "This app's devices")
@@ -306,40 +293,30 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
                 states[d.id] = entry(ui, dev, d.id, describeDevice(d, effective[d.id])) { a.openSub("device:${d.id}") }
             }
         }
-        entry(ui, dev, "Add a device", "import its configuration file (a link from the dashboard opens here by itself)") { a.pickConfig() }
+        entry(ui, dev, "Pair with benchlink", "a pairing link from the dashboard (its QR code opens here by itself)") { a.pastePairingLink() }
+        entry(ui, dev, "Import a configuration file", "the older way, for example from a PC") { a.pickConfig() }
 
-        // on a phone: what Android allows benchlink
-        if (a.isPhone()) {
-            val ph = section(ui, col, "Android permissions")
-            entry(ui, ph, "What this phone shares", "camera, sensors, microphone, position") { a.select("phone") }
-            if (Settings.cameraDevices(a).isNotEmpty()) entry(ui, ph, "Camera", "for pictures", allowed(a.hasPermission(android.Manifest.permission.CAMERA)) { a.askForCamera() })
-            if (Settings.microphoneDevices(a).isNotEmpty()) entry(ui, ph, "Microphone", "for recordings", allowed(PhoneMicrophone.hasPermission(a)) { a.askForMicrophone() })
-            if (Settings.locationDevices(a).isNotEmpty()) entry(ui, ph, "Position", "where the phone is", allowed(PhoneSensors.hasLocationPermission(a)) { a.askForLocation() })
-            if (Settings.bluetoothDevices(a).isNotEmpty()) entry(ui, ph, "Bluetooth", if (android.os.Build.VERSION.SDK_INT >= 31) "nearby devices" else "scanning needs the position", allowed(PhoneBluetooth.hasPermission(a)) { a.askForBluetooth() })
-            if (android.os.Build.VERSION.SDK_INT >= 33) entry(ui, ph, "Notifications", "the status notification", allowed(a.hasPermission(android.Manifest.permission.POST_NOTIFICATIONS)) {
-                a.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, a.packageName))
-            })
-            val battery = android.os.Build.VERSION.SDK_INT >= 23 && a.service<android.os.PowerManager>(Context.POWER_SERVICE)?.isIgnoringBatteryOptimizations(a.packageName) == false
-            entry(ui, ph, "Battery use", if (battery) "restricted: the phone may stop benchlink" else "not restricted: keeps running", if (!battery) ui.text("OK", 13f, bold = true, color = Ui.OK) else ui.pill("Change", Ui.WARN_BG, Ui.WARN).apply {
-                textSize = 14f; setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8)); isClickable = true
-                setOnClickListener {
-                    try { a.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                    catch (e: Exception) { toast(a, "Open Android's settings → Apps → benchlink → Battery.") }
+        // the dashboard: a tab in the app (optional), always the browser
+        if (cfg != null) {
+            val dash = section(ui, col, "Dashboard")
+            if (a.isPhone() && DashboardWeb.supported(a)) {
+                val (row, _, _) = ui.switchRow("Dashboard in the app", "its own tab; off: it opens in the browser", Settings.webDashboard(a)) { on ->
+                    Settings.setWebDashboard(a, on)
+                    a.handler.post { a.rebuild() }
                 }
-            })
+                row.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
+                ui.add(dash, row, 0)
+            }
+            val url = HomePage.dashboardUrl(cfg.hubUrl)
+            if (url != null) entry(ui, dash, "Open in the browser", url.substringAfter("://").trimEnd('/')) {
+                try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (e: Exception) { toast(a, "No browser on this device: open $url elsewhere.") }
+            }
         }
 
         // the app itself
         val app = section(ui, col, "App")
-        if (a.isPhone() && DashboardWeb.supported(a)) {
-            val (row, _, _) = ui.switchRow("Dashboard in the app", "off: the Dashboard tab has a button to the browser", Settings.webDashboard(a)) { on ->
-                Settings.setWebDashboard(a, on)
-                a.handler.post { a.rebuild() }
-            }
-            row.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
-            ui.add(app, row, 0)
-        }
-        entry(ui, app, "Version ${io.github.angeeinstein.benchlink.BuildConfig.VERSION_NAME}", "updates: in the dashboard, this device's page → App update")
+        entry(ui, app, "Version ${io.github.angeeinstein.benchlink.BuildConfig.VERSION_NAME}", "updates are started from the dashboard: this device's page, App update")
+        entry(ui, app, "Log", "what the app did and why, for troubleshooting") { a.openSub("log") }
         entry(ui, app, "About benchlink", "open source: github.com/angeeinstein/benchlink") {
             try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/angeeinstein/benchlink"))) } catch (e: Exception) { toast(a, "No browser on this device.") }
         }
@@ -371,7 +348,8 @@ class DevicePage(a: MainActivity, private val id: String) : TabPage(a) {
         val effective = try { Settings.load(a).devices.firstOrNull { it.id == id } } catch (e: ConfigException) { null }
         val st = section(ui, col, "State")
         state = entry(ui, st, describeDevice(d, effective), "…")
-        if (d.driver == "phone" || d.driver in Settings.USB_DRIVERS) entry(ui, st, "What it shares and its settings", "in the Phone tab") { a.select("phone") }
+        if (d.driver == "phone") entry(ui, st, "What it shares and its settings", "in the This phone tab") { a.goTo("phone") }
+        if (d.driver in Settings.USB_DRIVERS) entry(ui, st, "Its settings", "in the Instruments tab (baud rate, emergency stop commands)") { a.goTo("instruments") }
         val host = (d.raw["host"] as? kotlinx.serialization.json.JsonPrimitive)?.content
         if (host != null && host != Settings.THIS_INSTRUMENT) entry(ui, st, "Instrument", host)
         // Remove here, near the top (a small screen shows it without scrolling); it asks first
@@ -385,7 +363,7 @@ class DevicePage(a: MainActivity, private val id: String) : TabPage(a) {
         // one line each, not wrapped (scrolls sideways): a few lines, and Remove stays close below
         lines = ui.text("", 12f).apply { typeface = Typeface.MONOSPACE; setHorizontallyScrolling(true); setLineSpacing(0f, 1.2f); setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8)) }
         ui.add(log, android.widget.HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false; addView(lines) }, 0)
-        entry(ui, log, "The whole log", "Log tab") { a.select("log") }
+        entry(ui, log, "The whole log", "Settings, Log") { a.openSub("log") }
 
         refresh()
         return ui.page(col)
@@ -399,7 +377,7 @@ class DevicePage(a: MainActivity, private val id: String) : TabPage(a) {
             .setMessage(buildString {
                 append("This app stops connecting as $id")
                 append(if (last) ". It is the only device here: the app is then not connected until you import a configuration or open a link again." else "; the other devices run on.")
-                append(" What it shared and its settings in the Phone tab are forgotten.\n\n")
+                append(" What it shared and its settings (This phone) are forgotten.\n\n")
                 append("Its key stays valid in benchlink: delete the device in the dashboard (or give it a new key) to revoke it.")
             })
             .setPositiveButton("Remove") { _, _ ->

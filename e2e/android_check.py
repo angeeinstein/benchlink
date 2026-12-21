@@ -350,38 +350,37 @@ try:
         return False
 
     # the app's tabs (a bar at the bottom on a phone): the camera's test picture is in the Phone tab
-    tabs = wait_for(lambda: all(re.search(f'text="{t}"', app_ui[0]) for t in ("Dashboard", "Phone", "Log", "Settings")) or not ui_has(r'text="Settings"'), 30)
-    check("app: the tabs Dashboard, Phone, Log and Settings are there", tabs, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
-    wait_for(lambda: ui_has(r'text="Phone"', tap=True), 30)
+    tabs = wait_for(lambda: all(re.search(f'content-desc="{t}"', app_ui[0]) for t in ("This phone", "Instruments", "Dashboard", "Settings"))
+                    or not ui_has(r'content-desc="Settings"'), 30)
+    check("app: the tabs This phone, Instruments and Dashboard are there, Settings behind the gear", tabs,
+          " | ".join(re.findall(r'(?:text|content-desc)="([^"]+)"', app_ui[0]))[:600])
+    wait_for(lambda: ui_has(r'content-desc="This phone"', tap=True), 30)
 
     def on_phone_tab(pattern: str) -> bool:
         """True once [pattern] shows; else the Phone tab is tapped again (on Android 14 the app showed the
         dashboard after the first tap: it may still have been loading, or the app opened on it again)."""
         if ui_has(pattern):
             return True
-        ui_has(r'text="Phone"', tap=True)
+        ui_has(r'content-desc="This phone"', tap=True)
         time.sleep(1)
         return False
 
-    check("app: the Phone tab has a switch per sensor (the emulator's accelerometer: Tilt and motion)",
+    check("app: This phone has a tile per sensor, with its switch (the emulator's accelerometer: Tilt and motion)",
           wait_for(lambda: on_phone_tab(r'text="Tilt and motion"'), 45), " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     # a switch tapped: the Phone tab is built again where it was scrolled to (not back at the top)
     def dump() -> None:
         app_ui[0] = ui_dump()
 
     def tilt_row() -> tuple[int, int, int] | None:
-        """The y of the "Tilt and motion" title and the centre of its row's switch, if on the screen."""
+        """The y of the "Tilt and motion" tile's title and the centre of its switch, if on the screen."""
         nodes = re.findall(r"<node [^>]*>", app_ui[0])
         t = next((n for n in nodes if 'text="Tilt and motion"' in n), None)
-        if t is None:
+        sw = next((n for n in nodes if 'class="android.widget.Switch"' in n and 'content-desc="Tilt and motion"' in n), None)
+        if t is None or sw is None:
             return None
-        y1, y2 = map(int, re.search(r'bounds="\[\d+,(\d+)\]\[\d+,(\d+)\]"', t).groups())
-        for n in nodes:
-            if 'class="android.widget.Switch"' in n:
-                a1, b1, a2, b2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n).groups())
-                if b1 <= y2 and b2 >= y1:
-                    return y1, (b1 + b2) // 2, (a1 + a2) // 2
-        return None
+        y1 = int(re.search(r'bounds="\[\d+,(\d+)\]', t).group(1))
+        a1, b1, a2, b2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', sw).groups())
+        return y1, (b1 + b2) // 2, (a1 + a2) // 2
     if 'text="Camera"' in app_ui[0]:  # still at the top: scrolled a bit, so that a jump back would show
         adb("shell", "input", "swipe", "150", "400", "150", "250", "300")
         dump()
@@ -398,11 +397,12 @@ try:
         dump()
         after = tilt_row()
         kept.append(after is not None and abs(after[0] - before[0]) < 60)
-    check("app: a switch in the Phone tab keeps the page where it was scrolled to", kept == [True, True],
+    check("app: a tile's switch keeps the page where it was scrolled to", kept == [True, True],
           f"{kept} " + " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:400])
-    adb("shell", "input", "swipe", "150", "250", "150", "1200", "200")  # back to the top of the Phone tab
-    tapped = wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 60)
-    check("app: the camera section has a Test picture button", tapped,
+    adb("shell", "input", "swipe", "150", "250", "150", "1200", "200")  # back to the top of This phone
+    opened = wait_for(lambda: ui_has(r'text="Camera"', tap=True) and wait_for(lambda: ui_has(r'text="Test picture"'), 10), 60)
+    tapped = opened and wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 60)
+    check("app: the Camera tile opens its page, with a Test picture button", tapped,
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     shown = wait_for(lambda: ui_has(r"as the dashboard gets it", unless=r"taking a picture|no picture:"), 60)
     if not shown and emulator_camera_crashed("Test picture") and wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 30):
@@ -528,7 +528,7 @@ try:
     def link_online() -> bool:
         st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/devices?id={LINK}")
         return st == 200 and bool(json.loads(body)) and bool(json.loads(body)[0].get("online"))
-    wait_for(lambda: ui_has(r'text="Settings"', tap=True), 20)
+    wait_for(lambda: ui_has(r'content-desc="Settings"', tap=True), 20)  # the gear in the top bar
     # Settings lists the devices; each opens its own page, which has Remove
     opened = wait_for(lambda: ui_has(f'content-desc="{LINK}"', tap=True) and wait_for(lambda: ui_has(f'content-desc="Remove {LINK}"'), 30), 60)
     check("remove: Settings lists the devices, each opens its page", opened,
@@ -678,6 +678,60 @@ try:
         res = call("app_update")
         check("...and nothing older or equal is installed", res.get("ok") is False and "no newer version" in json.dumps(res), json.dumps(res)[:300])
         check("identify works after the update", call("identify").get("ok") is True)
+    # pairing in the app (docs/DEVICE_MODEL.md section 1): a one-time link from the dashboard, as its QR
+    # code's page hands it over; the app asks with this phone's name, pairs, and becomes that phone device
+    st, pr = e2e.jpost(b, "/dashboard/api/pairings", csrf)
+    token = pr.get("link", "").partition("#")[2]
+    q = urllib.parse.urlencode({"hub": hub_ws, "t": token})
+    adb("shell", "input", "keyevent", "224")
+    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'benchlink://pair?{q}'")
+    asked = wait_for(lambda: ui_has(r"Pair with benchlink", unless="Pair with benchlink"), 30)
+    check("pair: the app asks first, naming the benchlink, with a name for this phone", st == 200 and asked and HOST_FROM_EMULATOR in app_ui[0]
+          and any('class="android.widget.EditText"' in n and re.search(r' text="[^"]+"', n) for n in re.findall(r"<node [^>]*>", app_ui[0])),
+          " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    wait_for(lambda: ui_has(r'text="Pair"', tap=True, unless="Pair with benchlink"), 30)
+
+    def paired_id() -> str | None:
+        stt, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/pairings/{pr.get('id')}")
+        d = json.loads(body) if stt == 200 else {}
+        return d.get("device_id") if d.get("state") == "paired" else None
+
+    pid = [None]
+    check("pair: benchlink has the new device", wait_for(lambda: bool(pid.__setitem__(0, paired_id()) or pid[0]), 60), str(pid[0]))
+    if pid[0]:
+        check("pair: the paired phone comes online and answers", wait_for(lambda: call("get_info", device=pid[0]).get("ok") is True, 90),
+              json.dumps(call("get_info", device=pid[0]))[:300])
+        status = script("status").stdout.split("--- log ---")[0]
+        check("pair: it replaced the app's earlier phone device; the scope stays", pid[0] in status and CAM not in status and DEVICE in status, status[:500])
+        check("pair: the scope keeps working", wait_for(lambda: call("identify").get("ok") is True, 60))
+
+    # pairing the scope from a PC: the setup script pairs with the link and hands the result to the app
+    st, pr2 = e2e.jpost(b, "/dashboard/api/pairings", csrf)
+    # the link is the dashboard's own (localhost here): benchlink's answer names that address, which the
+    # emulator reaches only through adb reverse (a real scope reaches benchlink's public address)
+    hub_port = urllib.parse.urlparse(e2e.HUB).port or 80
+    adb("reverse", f"tcp:{hub_port}", f"tcp:{hub_port}")
+    # the APK installed now (the self-update's newer one, when that ran): the release on GitHub is signed differently
+    r = script("-a", UPDATE_APK or APK, "-n", "E2E Scope", "--arb-upload", pr2.get("link", ""))
+    check("setup script: pairs the scope with a link from the dashboard", r.returncode == 0 and "Paired: the scope is e2e-scope" in r.stdout,
+          (r.stdout + r.stderr)[-500:])
+    key_leak = any(len(w) >= 40 and re.fullmatch(r"[A-Za-z0-9_-]+", w) for w in re.findall(r"\S+", r.stdout + r.stderr))
+    check("setup script: the key is not printed", not key_leak)
+
+    def scope_paired() -> dict:
+        stt, _, body = b.request("GET", e2e.HUB + "/dashboard/api/device/e2e-scope")
+        return json.loads(body) if stt == 200 else {}
+
+    check("setup script: the paired scope comes online, with what the script switched on (upload_arb)",
+          wait_for(lambda: scope_paired().get("device", {}).get("online") is True
+                   and any(a.get("name") == "upload_arb" for a in (scope_paired().get("manifest") or {}).get("actions", [])), 90),
+          json.dumps(scope_paired().get("device"))[:300])
+    r = script("https://example.invalid/device/connect/pair#tooshort")
+    check("setup script: an incomplete pairing link is refused", r.returncode != 0 and "incomplete" in r.stderr, (r.stdout + r.stderr)[-300:])
+    for extra in (pid[0], "e2e-scope"):
+        if extra:
+            e2e.delete_device(b, csrf, extra)
+
     try:
         screenshots()
     except Exception as e:  # noqa: BLE001 - pictures for people, not a check

@@ -1,18 +1,13 @@
 package io.github.angeeinstein.benchlink.app
 
 import android.Manifest
-import android.content.Context
-import android.hardware.usb.UsbManager
-import android.text.InputType
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.ArrayAdapter
-import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
-import io.github.angeeinstein.benchlink.core.ConfigException
 import io.github.angeeinstein.benchlink.core.DeviceConfig
 import io.github.angeeinstein.benchlink.core.DeviceLink
 import io.github.angeeinstein.benchlink.core.Drivers
@@ -29,12 +24,13 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 
 /**
- * Tab 2, on phones: what this phone shares with benchlink (a switch per feature and per sensor, with
- * the values as sent), its camera settings and test picture, and the USB instruments at its port.
- * A switch changes the app's own setting (Settings.share); the agent then connects again with the
- * new list, and the dashboard shows it within seconds.
+ * The "This phone" tab (docs/DEVICE_MODEL.md section 6): what this phone shares with benchlink, as
+ * tiles. A tile's switch decides whether benchlink may use the feature at all; it shows the value as
+ * sent and Android's permission (a tap asks for it); a tap on a tile with more opens its page
+ * ([detail]: camera, motion, bluetooth, sound). A switch changes the app's own setting
+ * (Settings.share); the agent then connects again with the new list.
  */
-class PhonePage(a: MainActivity) : TabPage(a) {
+class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a) {
     /** device id -> (switch key -> value text): filled from the newest values every second. */
     private val values = mutableMapOf<String, MutableMap<String, TextView>>()
     private val headers = mutableMapOf<String, TextView>()
@@ -44,34 +40,59 @@ class PhonePage(a: MainActivity) : TabPage(a) {
         val col = ui.column(16)
         val file = a.fileDevices()
         val phones = file.filter { it.driver == "phone" }
-        if (phones.isNotEmpty()) {
-            ui.add(col, ui.note("Turn on what benchlink may use. Whether Claude may use it freely or only when you ask: in the dashboard, " +
-                "the device's Manage → Permissions.").apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) }, 0)
+        for (p in phones) if (detail == null) tiles(col, p) else detailOf(col, p, detail)
+        if (phones.isEmpty() && detail == null && file.none { it.driver in LEGACY }) {
+            // only instruments here so far: this phone itself shares nothing until it is paired
+            val c = ui.card()
+            ui.add(c, ui.title("This phone is not paired yet"), 0)
+            ui.add(c, ui.note("Its camera, sensors and microphone can be in benchlink too: in the dashboard, Add device, " +
+                "Phone, tablet or scope, then scan the code or paste the link here. Its instruments stay as they are."))
+            ui.add(c, ui.button("Paste a pairing link", primary = true) { a.pastePairingLink() })
+            ui.add(col, c, 0)
         }
-        for (p in phones) phone(col, p)
         // devices set up before the phone device: their camera settings stay here
-        for (d in file.filter { it.driver in setOf("camera", "sensors", "microphone") }) {
+        if (detail == null) for (d in file.filter { it.driver in LEGACY }) {
             val c = ui.card()
             ui.add(c, ui.title("${d.id} (${d.driver})"), 0)
-            ui.add(c, ui.note("Set up as a single ${d.driver} device. To choose here what the phone shares, create a new key for it in the dashboard (Manage → New key), choose Android phone and import that file: it keeps its history."))
+            ui.add(c, ui.note("Set up as a single ${d.driver} device. To choose here what the phone shares, pair this phone in the dashboard (Add device, Phone, tablet or scope): it becomes one device."))
             if (d.driver == "camera") cameraControls(c, d)
-            ui.add(col, c)
+            // Android's permissions for it: here, since such a device has no tiles
+            if (d.id in Settings.cameraDevices(a) && !a.hasPermission(Manifest.permission.CAMERA)) ui.add(c, ui.button("Allow camera") { a.askForCamera() })
+            if (d.id in Settings.microphoneDevices(a) && !PhoneMicrophone.hasPermission(a)) ui.add(c, ui.button("Allow microphone") { a.askForMicrophone() })
+            if (d.id in Settings.locationDevices(a) && !PhoneSensors.hasLocationPermission(a)) ui.add(c, ui.button("Allow location") { a.askForLocation() })
+            if (d.id in Settings.bluetoothDevices(a) && !PhoneBluetooth.hasPermission(a)) ui.add(c, ui.button("Allow Bluetooth") { a.askForBluetooth() })
+            ui.add(col, c, 12)
         }
-        usb(col, file.filter { it.driver in Settings.USB_DRIVERS })
         refresh()
         return ui.page(col)
     }
 
-    // -- a phone device: its switches -----------------------------------------------------------------
-    private fun phone(col: LinearLayout, p: DeviceConfig) {
-        val on = Settings.share(a, p).toMutableSet()
-        val vals = mutableMapOf<String, TextView>()
-        values[p.id] = vals
-        val head = ui.text("", 13f, color = Ui.MUT).apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) }
-        headers[p.id] = head
-        ui.add(col, head, 10)
+    /** One feature of the phone as a tile. */
+    private class Feature(val key: String, val title: String, val about: String, val detail: String? = null,
+                          val allowed: (() -> Boolean)? = null, val ask: (() -> Unit)? = null, val value: String? = null, val live: Boolean = false)
 
-        fun toggle(key: String, enable: Boolean) {
+    private fun features(p: DeviceConfig): List<Feature> {
+        val cams = PhoneCamera.list(a)
+        val has = try { PhoneSensors(a, PhoneDriver.partConfig(p, "sensors")).available() } catch (e: Exception) { emptySet() }
+        return buildList {
+            if (cams.isNotEmpty()) add(Feature("camera", "Camera", "pictures, flash", "camera", { a.hasPermission(Manifest.permission.CAMERA) }, { a.askForCamera() },
+                if (cams.size == 1) "1 camera" else "${cams.size} cameras"))
+            if (SensorKind.ACCEL in has) add(Feature("sensors.motion", "Tilt and motion", "spirit level, vibration", "motion", live = true))
+            if (SensorKind.ACCEL in has && SensorKind.MAGNETIC in has) add(Feature("sensors.compass", "Compass", "heading", live = true))
+            if (SensorKind.LIGHT in has) add(Feature("sensors.light", "Light", "brightness", live = true))
+            if (SensorKind.PRESSURE in has) add(Feature("sensors.pressure", "Air pressure", "barometer", live = true))
+            add(Feature("sensors.battery", "Battery", "charge, temperature", live = true))
+            add(Feature("microphone", "Microphone", "recordings, sound level", null, { PhoneMicrophone.hasPermission(a) }, { a.askForMicrophone() }))
+            add(Feature("location", "Position", "where the phone is (GPS)", null, { PhoneSensors.hasLocationPermission(a) }, { a.askForLocation() }))
+            add(Feature("generator", "Sound output", "tones and sweeps from the jack", "sound"))
+            add(Feature("bluetooth", "Bluetooth", "devices in range", "bluetooth", { PhoneBluetooth.hasPermission(a) }, { a.askForBluetooth() }))
+        }
+    }
+
+    /** The switches of a phone device: turned on or off in the app's own settings, then the agent runs again. */
+    private fun toggler(p: DeviceConfig): (String, Boolean) -> Unit {
+        val on = Settings.share(a, p).toMutableSet()
+        return { key, enable ->
             if (enable) on += key else on -= key
             if (key == "camera" && !enable) on -= "camera.light"
             if (key == "camera" && enable) on += "camera.light"
@@ -86,73 +107,118 @@ class PhonePage(a: MainActivity) : TabPage(a) {
             a.applyChanges()
             a.handler.post { a.rebuild() }
         }
+    }
 
-        // camera
-        val cams = PhoneCamera.list(a)
-        val cam = ui.card()
-        ui.add(cam, ui.title("Camera"), 0)
-        if (cams.isEmpty()) ui.add(cam, ui.note("This phone has no camera benchlink can use."))
-        else {
-            val allowed = a.hasPermission(Manifest.permission.CAMERA)
-            val names = cams.joinToString(", ") { it.name }
-            ui.add(cam, ui.switchRow("Pictures", names + if ("camera" in on && !allowed) " · not allowed yet" else "", "camera" in on) { toggle("camera", it) }.first)
-            if ("camera" in on) {
-                if (!allowed) ui.add(cam, ui.button("Allow camera") { a.askForCamera() })
-                val source = PhoneCamera(a, p.id)
-                if (cams.any { source.hasLight(it) }) {
-                    ui.add(cam, ui.switchRow("Flash light", "on for a picture, or as a torch", "camera.light" in on) { toggle("camera.light", it) }.first)
-                }
-                cameraControls(cam, p)
+    // -- the tiles ------------------------------------------------------------------------------------
+    private fun tiles(col: LinearLayout, p: DeviceConfig) {
+        val on = Settings.share(a, p)
+        val toggle = toggler(p)
+        val vals = mutableMapOf<String, TextView>()
+        values[p.id] = vals
+        val head = ui.text("", 13f, color = Ui.MUT).apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) }
+        headers[p.id] = head
+        ui.add(col, head, 0)
+        val count = features(p).count { it.key in on }
+        val label = ui.row()
+        ui.addInRow(label, ui.text("WHAT THIS PHONE SHARES", 12f, bold = true, color = Ui.MUT).apply { letterSpacing = 0.05f }, 1f)
+        ui.addInRow(label, ui.text("$count of ${features(p).size} on", 12f, color = Ui.MUT))
+        label.setPadding(ui.dp(4), 0, ui.dp(4), 0)
+        ui.add(col, label, 10)
+        val perRow = if (a.resources.configuration.screenWidthDp >= 600) 3 else 2
+        var row: LinearLayout? = null
+        for ((n, f) in features(p).withIndex()) {
+            if (n % perRow == 0) row = ui.row(10).also { ui.add(col, it, 10) }
+            ui.addInRow(row!!, tile(f, f.key in on, toggle, vals), 1f, gap = 10)
+        }
+        // an incomplete last row: the tiles keep their width
+        val rest = features(p).size % perRow
+        if (rest != 0) repeat(perRow - rest) { ui.addInRow(row!!, View(a), 1f, gap = 10) }
+        ui.add(col, ui.note("Off: benchlink cannot use it at all. On: the dashboard can use it, and AI agents as far as the dashboard allows them. " +
+            "Measurements use the sensors that are on.").apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) }, 12)
+    }
+
+    private fun tile(f: Feature, on: Boolean, toggle: (String, Boolean) -> Unit, vals: MutableMap<String, TextView>): View {
+        val ask = on && f.allowed?.invoke() == false
+        val c = ui.column(12)
+        c.background = ui.touch(ui.rounded(Ui.CARD, 16, stroke = if (ask) Ui.WARN else Ui.LINE), 16)
+        c.minimumHeight = ui.dp(124)
+        val top = ui.row()
+        ui.addInRow(top, ui.text(f.title, 15f, bold = true), 1f)
+        ui.addInRow(top, ui.toggle(on, f.title) { toggle(f.key, it) })
+        c.addView(top)
+        val value = ui.text(if (!on) "off" else f.value ?: "", 17f, bold = true, color = if (on) Ui.FG else Ui.MUT).apply {
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+        }
+        if (on && f.live) vals[f.key] = value
+        c.addView(value)
+        val (status, colour) = when {
+            !on -> "benchlink cannot use it" to Ui.MUT
+            ask -> "Android: tap to allow" to Ui.WARN
+            f.allowed != null -> "Android: allowed" to Ui.OK
+            else -> f.about to Ui.MUT
+        }
+        c.addView(ui.text(status, 12f, color = colour).apply { setPadding(0, ui.dp(2), 0, 0) })
+        c.isClickable = true
+        c.isFocusable = true
+        c.contentDescription = "${f.title}: ${if (on) "on" else "off"}, $status"
+        c.setOnClickListener {
+            when {
+                ask -> f.ask?.invoke()
+                f.detail != null -> a.openSub("feature:${f.detail}")
             }
         }
-        ui.add(col, cam)
+        return c
+    }
 
-        // sensors: one switch per group, with its value as sent
-        val has = try { PhoneSensors(a, PhoneDriver.partConfig(p, "sensors")).available() } catch (e: Exception) { emptySet() }
-        val sens = ui.card()
-        val head2 = ui.row()
-        ui.addInRow(head2, ui.title("Sensors"), 1f)
-        ui.addInRow(head2, ui.text("value as sent", 12f, color = Ui.MUT))
-        ui.add(sens, head2, 0)
-        fun sensor(key: String, title: String, sub: String) {
-            val (row, _, v) = ui.switchRow(title, sub, key in on) { toggle(key, it) }
-            vals[key] = v
-            ui.add(sens, row, 4)
+    // -- a feature's own page ----------------------------------------------------------------------------
+    private fun detailOf(col: LinearLayout, p: DeviceConfig, which: String) {
+        val on = Settings.share(a, p)
+        val toggle = toggler(p)
+        val vals = mutableMapOf<String, TextView>()
+        values[p.id] = vals
+        when (which) {
+            "camera" -> {
+                val cams = PhoneCamera.list(a)
+                val cam = ui.card()
+                if (cams.isEmpty()) ui.add(cam, ui.note("This phone has no camera benchlink can use."), 0)
+                else {
+                    val allowed = a.hasPermission(Manifest.permission.CAMERA)
+                    ui.add(cam, ui.switchRow("Pictures", cams.joinToString(", ") { it.name } + if ("camera" in on && !allowed) " · not allowed yet" else "", "camera" in on) { toggle("camera", it) }.first, 0)
+                    if ("camera" in on) {
+                        if (!allowed) ui.add(cam, ui.button("Allow camera") { a.askForCamera() })
+                        val source = PhoneCamera(a, p.id)
+                        if (cams.any { source.hasLight(it) }) {
+                            ui.add(cam, ui.switchRow("Flash light", "for pictures, and as a lamp", "camera.light" in on) { toggle("camera.light", it) }.first)
+                        }
+                        cameraControls(cam, p)
+                    }
+                }
+                ui.add(col, cam, 0)
+            }
+            "motion" -> {
+                val c = ui.card()
+                val (row, _, v) = ui.switchRow("Tilt and motion", "spirit level, vibration, rotation · no Android permission needed", "sensors.motion" in on) { toggle("sensors.motion", it) }
+                vals["sensors.motion"] = v
+                ui.add(c, row, 0)
+                if ("sensors.motion" in on) {
+                    val r = ui.row()
+                    ui.addInRow(r, ui.button("Zero here", primary = true) { level(p.id, "zero") }, 1f)
+                    ui.addInRow(r, ui.button("True level") { level(p.id, "clear_zero") }, 1f)
+                    ui.add(c, r)
+                    ui.add(c, ui.note("Zero here: this position counts as level from now on. True level: back to the phone's own level."))
+                }
+                ui.add(col, c, 0)
+            }
+            "sound" -> {
+                val c = ui.card()
+                ui.add(c, ui.switchRow("Tones and sweeps", "from the headset jack (or the speaker): sine, square, noise, sweeps" +
+                    if ("generator" in on && "microphone" in on) "; with the microphone: frequency response" else "", "generator" in on) { toggle("generator", it) }.first, 0)
+                ui.add(c, ui.note("The level is a share of full scale; the phone's media volume scales it. AC only, about 1 V at most. " +
+                    "For a circuit: a headset cable (TRRS) from the jack; with the microphone shared too, benchlink can measure its frequency response."))
+                ui.add(col, c, 0)
+            }
+            "bluetooth" -> bluetooth(col, "bluetooth" in on) { toggle("bluetooth", it) }
         }
-        if (SensorKind.ACCEL in has) sensor("sensors.motion", "Tilt and motion", "spirit level, vibration, rotation")
-        if (SensorKind.ACCEL in has && SensorKind.MAGNETIC in has) sensor("sensors.compass", "Compass", "heading")
-        if (SensorKind.LIGHT in has) sensor("sensors.light", "Light", "brightness")
-        if (SensorKind.PRESSURE in has) sensor("sensors.pressure", "Air pressure", "barometer")
-        sensor("sensors.battery", "Battery", "charge and temperature")
-        if ("sensors.motion" in on) {
-            val r = ui.row()
-            ui.addInRow(r, ui.button("Zero here") { level(p.id, "zero") }, 1f)
-            ui.addInRow(r, ui.button("True level") { level(p.id, "clear_zero") }, 1f)
-            ui.add(sens, r)
-        }
-        ui.add(col, sens)
-
-        // microphone and position: each asks Android when switched on
-        val mp = ui.card()
-        ui.add(mp, ui.title("Microphone and position"), 0)
-        val mic = PhoneMicrophone.hasPermission(a)
-        ui.add(mp, ui.switchRow("Microphone", "recordings, sound level" + if ("microphone" in on && !mic) " · not allowed yet" else " · asks Android when turned on", "microphone" in on) { toggle("microphone", it) }.first)
-        if ("microphone" in on && !mic) ui.add(mp, ui.button("Allow microphone") { a.askForMicrophone() })
-        val loc = PhoneSensors.hasLocationPermission(a)
-        ui.add(mp, ui.switchRow("Position (GPS)", "where the phone is" + if ("location" in on && !loc) " · not allowed yet" else " · asks Android when turned on", "location" in on) { toggle("location", it) }.first)
-        if ("location" in on && !loc) ui.add(mp, ui.button("Allow location") { a.askForLocation() })
-        ui.add(col, mp)
-
-        bluetooth(col, "bluetooth" in on) { toggle("bluetooth", it) }
-
-        // signal output: tones and sweeps from the headset jack (no permission needed)
-        val out = ui.card()
-        ui.add(out, ui.title("Signal output"), 0)
-        ui.add(out, ui.switchRow("Tones and sweeps", "from the headset jack (or the speaker): sine, square, noise, sweeps" +
-            if ("generator" in on && "microphone" in on) "; with the microphone: frequency response" else "", "generator" in on) { toggle("generator", it) }.first)
-        if ("generator" in on) ui.add(out, ui.note("The level is a share of full scale; the phone's media volume scales it. AC only, about 1 V at most. " +
-            "For a circuit: a headset cable (TRRS) from the jack; with the microphone shared too, Claude can measure its frequency response."))
-        ui.add(col, out)
     }
 
     // -- Bluetooth: the switch, and which devices Claude may use ------------------------------------
@@ -222,8 +288,10 @@ class PhonePage(a: MainActivity) : TabPage(a) {
                     setSpan(android.text.style.ForegroundColorSpan(colour), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
             }
-            val v = l?.lastValues
-            val map = values[id] ?: continue
+        }
+        // the values: on the tiles and on a feature's page (which has no header line)
+        for ((id, map) in values) {
+            val v = link(id)?.lastValues
             fun num(k: String) = (v?.get(k) as? JsonPrimitive)?.doubleOrNull
             fun show(key: String, x: Double?, unit: String, digits: Int = 1) {
                 val t = if (x == null) "" else "%.${digits}f %s".format(java.util.Locale.ROOT, x, unit).trim()
@@ -324,67 +392,12 @@ class PhonePage(a: MainActivity) : TabPage(a) {
         d.show()
     }
 
-    // -- USB instruments ------------------------------------------------------------------------------
-    private fun usb(col: LinearLayout, serials: List<DeviceConfig>) {
-        val mgr = a.service<UsbManager>(Context.USB_SERVICE)
-        val adapters = mgr?.deviceList?.values?.filter { UsbSerialTransport.isSerial(it) || UsbTmcBulk.isTmc(it) }.orEmpty()
-        if (serials.isEmpty() && adapters.isEmpty()) return
-        val c = ui.card()
-        ui.add(c, ui.title("USB instruments"), 0)
-        for (d in UsbSerialTransport.withoutPermission(a)) {
-            ui.add(c, ui.text("Adapter ${UsbSerialTransport.hex(d.vendorId)}:${UsbSerialTransport.hex(d.productId)}${d.productName?.let { " ($it)" } ?: ""}: benchlink may not use it yet.", 14f, bold = true))
-            ui.add(c, ui.button("Allow USB device") { UsbSerialTransport.requestPermission(a, d) })
-        }
-        if (serials.isEmpty()) {
-            ui.add(c, ui.note("A USB device is connected. To use it: in the dashboard, Add device → Serial instrument (a USB serial adapter) or USBTMC instrument on a phone's USB port, and open its link here."))
-        }
-        for (d in serials) serial(c, d, mgr)
-        ui.add(col, c)
-    }
-
-    private fun serial(c: LinearLayout, d: DeviceConfig, mgr: UsbManager?) {
-        val saved = Settings.usb(a, d.id)
-        val opts = (d.raw["options"] as? JsonObject).orEmpty() + saved
-        fun str(k: String) = (opts[k] as? JsonPrimitive)?.content
-        val enabled = str("enabled") != "false"
-        val want = str("usb") ?: ""
-        // a USBTMC instrument: no baud rate, always SCPI
-        val tmc = d.driver == "usbtmc"
-        val adapter = if (mgr == null) null else try { if (tmc) UsbTmcBulk.find(mgr, want) else UsbSerialTransport.find(mgr, want) } catch (e: Exception) { null }
-        val where = adapter?.let { "${it.productName ?: if (tmc) "instrument" else "adapter"} ${UsbSerialTransport.hex(it.vendorId)}:${UsbSerialTransport.hex(it.productId)}" }
-            ?: if (tmc) "no USBTMC instrument connected" else "no adapter connected"
-        ui.add(c, ui.switchRow(d.id, if (tmc) "$where · USBTMC" else "$where · ${str("baud") ?: "9600"} baud", enabled) { on ->
-            Settings.setUsb(a, d.id, JsonObject(Settings.usb(a, d.id) + ("enabled" to JsonPrimitive(on))))
-            a.applyChanges()
-            a.handler.post { a.rebuild() }
-        }.first, 14)
-        if (!enabled) return
-        fun field(label: String, value: String, type: Int): EditText {
-            ui.add(c, ui.text(label, 12f, color = Ui.MUT), 6)
-            return EditText(a).apply { setText(value); inputType = type; setSingleLine(true); textSize = 15f }.also { ui.add(c, it, 2) }
-        }
-        val baud = if (tmc) null else field("Baud rate", str("baud") ?: "9600", InputType.TYPE_CLASS_NUMBER)
-        val scpi = if (tmc) null else ui.switchRow("SCPI", "the instrument understands SCPI (*IDN?)", str("scpi") != "false") {}
-        scpi?.let { ui.add(c, it.first, 6) }
-        val stops = (opts["emergency_stop_commands"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
-        val stop = field("Emergency stop commands (one per line)", stops.joinToString("\n"), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply { setSingleLine(false); minLines = 2 }
-        ui.add(c, ui.button("Save ${d.id}") {
-            val b = baud?.text?.toString()?.trim()?.toIntOrNull()
-            if (baud != null && (b == null || b !in 50..4_000_000)) { toast(a, "Baud rate: a number between 50 and 4000000"); return@button }
-            val cmds = stop.text.toString().lines().map { it.trim() }.filter { it.isNotEmpty() }
-            Settings.setUsb(a, d.id, JsonObject(Settings.usb(a, d.id) + buildMap {
-                if (b != null) put("baud", JsonPrimitive(b))
-                if (scpi != null) put("scpi", JsonPrimitive(scpi.second.isChecked))
-                put("emergency_stop_commands", JsonArray(cmds.map { JsonPrimitive(it) }))
-            }))
-            toast(a, "${d.id}: saved; it connects again with these settings")
-            a.applyChanges()
-        }, 8)
-    }
-
     private fun JsonObject?.orEmpty(): JsonObject = this ?: JsonObject(emptyMap())
 
     companion object {
+        /** Older single-feature devices (before the phone device): a card each, with their permissions. */
+        private val LEGACY = setOf("camera", "sensors", "microphone", "bluetooth")
+
         /** The devices the last "Look for devices" found (kept while the app runs). */
         @Volatile var lastScan: List<io.github.angeeinstein.benchlink.core.BtDevice> = emptyList()
     }

@@ -24,11 +24,16 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.angeeinstein.benchlink.core.ConfigException
 import io.github.angeeinstein.benchlink.core.Log
+import io.github.angeeinstein.benchlink.core.PairLink
+import io.github.angeeinstein.benchlink.core.strOrNull
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 
 /**
  * The app's screen: a top bar with the connection, and tabs. On a phone a bar at the bottom
@@ -45,12 +50,16 @@ class MainActivity : Activity() {
 
     private var current = "home"
     /** A page opened from a tab (a device's page: "device:<id>"), shown with a back arrow; null: the tab itself. */
-    private var sub: String? = null
+    /** Pages opened over the tab (Settings, a device, a feature), the newest last; Back closes the newest. */
+    private val subs = ArrayList<String>()
+    private val sub: String? get() = subs.lastOrNull()
     private lateinit var content: FrameLayout
     private lateinit var chip: TextView
     private lateinit var title: TextView
     private lateinit var back: View
     private lateinit var logo: View
+    private lateinit var gear: View
+    private lateinit var stopButton: View
     private val nav = mutableMapOf<String, Pair<ImageView, TextView>>()
     private var navKeys: List<String> = emptyList()
     private var page: TabPage? = null
@@ -69,7 +78,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         ui = Ui(this)
         current = savedInstanceState?.getString("tab") ?: "home"
-        sub = savedInstanceState?.getString("sub")
+        savedInstanceState?.getString("sub")?.split('|')?.filter { it.isNotEmpty() }?.let { subs.addAll(it) }
         buildShell()
         // a connect link's question that was open when the screen turned: asked again
         val pending = savedInstanceState?.getString("pending_link")
@@ -94,12 +103,20 @@ class MainActivity : Activity() {
 
     private fun handleLink(i: Intent?) {
         val uri = i?.data ?: return
-        if (uri.scheme != "benchlink" || uri.host != "connect") return
+        if (uri.scheme != "benchlink" || (uri.host != "connect" && uri.host != "pair")) return
         i.data = null // once: not again after the screen turns
         handleLinkUri(uri)
     }
 
     internal fun handleLinkUri(uri: android.net.Uri) {
+        // a pairing link (benchlink://pair?…, or the dashboard's https link pasted): pair, after asking
+        val pairing = try {
+            PairLink.parse(uri.toString())
+        } catch (e: ConfigException) {
+            importResult("Not paired: ${e.message}", ok = false)
+            return
+        }
+        if (pairing != null) { askPair(uri, pairing); return }
         val link = try {
             io.github.angeeinstein.benchlink.core.ConnectLink.parse(uri.queryParameterNames.associateWith { uri.getQueryParameter(it) })
         } catch (e: ConfigException) {
@@ -115,7 +132,7 @@ class MainActivity : Activity() {
             plan.replacesHub?.let { append("This app is connected to ${it.substringAfter("://").substringBefore('/')} now: that connection is replaced, and its devices stop here.\n\n") }
             if (plan.replacesDevice) append("${link.id} is set up here already: it gets the new key.\n\n")
             append("Only connect if you just created this device yourself in your benchlink dashboard.")
-            if (phone) append(" Nothing is shared until you switch it on in the Phone tab.")
+            if (phone) append(" Nothing is shared until you switch it on in the app (This phone).")
         }
         pendingLink = uri
         linkDialog?.dismiss()
@@ -134,8 +151,8 @@ class MainActivity : Activity() {
                     }
                     importResult("Connected: ${link.id} to $host", ok = true)
                     // the new device's tab, not a device's page that was open before
-                    sub = null
-                    current = if (phone || link.driver in Settings.USB_DRIVERS) "phone" else "home"
+                    subs.clear()
+                    current = when { phone -> "phone"; link.driver in Settings.USB_DRIVERS -> "instruments"; else -> "home" }
                     rebuild()
                     ensureCameraAccess()
                 } catch (e: ConfigException) {
@@ -148,18 +165,144 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /**
+     * Pairing (docs/DEVICE_MODEL.md section 1): asks first, naming the benchlink and this phone's name
+     * there (which can be changed), then sends the link's secret and gets this phone's id and key.
+     * The app is one device: pairing again replaces this phone's earlier device and keeps what it shares.
+     */
+    private fun askPair(uri: android.net.Uri, target: PairLink.Target) {
+        val text = if (Settings.hasConfig(this)) try { Settings.configFile(this).readText() } catch (e: java.io.IOException) { null } else null
+        val preview = PairLink.plan(text, target.hubUrl, PairLink.Paired("this-phone", "x".repeat(43), ""))
+        val name = android.widget.EditText(this).apply {
+            setSingleLine()
+            setText(PairLink.suggestName(
+                if (Build.VERSION.SDK_INT >= 25) android.provider.Settings.Global.getString(contentResolver, "device_name") else null,
+                Build.MANUFACTURER, Build.MODEL))
+            contentDescription = "This phone's name in benchlink"
+        }
+        val msg = buildString {
+            append("benchlink: ${target.host}\n\n")
+            preview.replacesHub?.let { append("This app is paired with ${it.substringAfter("://").substringBefore('/')} now: that ends here, with its devices.\n\n") }
+            val old = preview.replacesPhones.filter { it != "this-phone" }
+            if (old.isNotEmpty()) append("This phone is ${old.joinToString()} in benchlink now: it pairs anew (delete ${if (old.size == 1) "it" else "them"} in the dashboard if no longer needed).\n\n")
+            append("Only pair with your own benchlink. Nothing is shared until you switch it on in the app (This phone).\n\nThis phone's name in benchlink:")
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, 0, pad, 0)
+            addView(name)
+        }
+        pendingLink = uri
+        linkDialog?.dismiss()
+        linkDialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Pair with benchlink?")
+            .setMessage(msg)
+            .setView(box)
+            .setOnCancelListener { pendingLink = null }
+            .setPositiveButton("Pair") { _, _ ->
+                pendingLink = null
+                pair(target, name.text.toString().trim().ifEmpty { "phone" })
+            }
+            .setNegativeButton("Cancel") { _, _ -> pendingLink = null }
+            .show()
+    }
+
+    /**
+     * Pairs, then saves the configuration: in the app's own scope, so that it completes even when this
+     * screen is closed meanwhile (the link works once: its key must not be lost). Only the messages
+     * and the page need the screen.
+     */
+    private fun pair(target: PairLink.Target, name: String) {
+        toast(this, "Pairing with ${target.host}…")
+        val app = applicationContext
+        AppScope.io.launch {
+            val outcome: Result<PairLink.Paired> = try {
+                val paired = PairLink.pair(target, name)
+                val text = if (Settings.hasConfig(app)) try { Settings.configFile(app).readText() } catch (e: java.io.IOException) { null } else null
+                val plan = PairLink.plan(text, target.hubUrl, paired)
+                Settings.install(app, plan.text) {
+                    // another benchlink: nothing of what was shared before carries over; the same one:
+                    // what this phone shared goes to its new device
+                    if (plan.replacesHub != null) Settings.forgetChoices(app)
+                    else {
+                        plan.replacesPhones.firstOrNull { it != paired.deviceId }?.let { Settings.moveChoices(app, it, paired.deviceId) }
+                        Settings.forgetChoices(app, plan.replacesPhones.filter { it != paired.deviceId })
+                    }
+                }
+                Result.success(paired)
+            } catch (e: ConfigException) {
+                Result.failure(e)
+            } catch (e: java.io.IOException) {
+                Result.failure(e)
+            } catch (e: RuntimeException) { // anything unforeseen: a message, never a crash of the app-wide scope
+                Result.failure(Exception(e.message ?: e.javaClass.simpleName))
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                val text = outcome.fold({ "Paired: this phone is ${it.deviceId} in ${target.host}" }, { "Not paired: ${it.message}" })
+                if (isDestroyed) { toast(app, text); return@withContext }
+                importResult(text, ok = outcome.isSuccess)
+                if (outcome.isSuccess) {
+                    subs.clear()
+                    current = "phone"
+                    rebuild()
+                    ensureCameraAccess()
+                }
+            }
+        }
+    }
+
+    /** Paste a pairing link (the dashboard's Copy link): from the clipboard if one is there. */
+    internal fun pastePairingLink() {
+        val clip = (getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.primaryClip
+        val copied = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        val field = android.widget.EditText(this).apply {
+            hint = "https://…/device/connect/pair#…"
+            if ("/device/connect/pair#" in copied || copied.startsWith("benchlink://pair")) setText(copied)
+            contentDescription = "Pairing link"
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, 0, pad, 0)
+            addView(field)
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Paste a pairing link")
+            .setMessage("In the benchlink dashboard: Devices, + Add device, then Copy link.")
+            .setView(box)
+            .setPositiveButton("Next") { _, _ ->
+                val t = field.text.toString().trim()
+                val target = try { PairLink.parse(t) } catch (e: ConfigException) { importResult("Not paired: ${e.message}", ok = false); null }
+                if (target != null) askPair(android.net.Uri.parse(t), target)
+                else if (t.isNotEmpty()) importResult("Not paired: this is no pairing link", ok = false)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("tab", current)
-        sub?.let { outState.putString("sub", it) }
+        if (subs.isNotEmpty()) outState.putString("sub", subs.joinToString("|"))
         pendingLink?.let { outState.putString("pending_link", it.toString()) }
     }
 
     /** The tabs this app shows: the Phone tab only with a phone or a USB instrument in the configuration. */
+    /**
+     * The tabs (docs/DEVICE_MODEL.md section 6): on a phone This phone, Instruments and the dashboard;
+     * on an instrument (the scope) its status, and Instruments when it has USB instruments. Settings
+     * is behind the gear in the top bar.
+     */
     private fun tabKeys(): List<String> = buildList {
-        add("home")
-        if (Settings.phoneDevices(this@MainActivity).isNotEmpty() || fileDevices().any { it.driver in Settings.USB_DRIVERS }) add("phone")
-        add("log"); add("settings")
+        val usb = fileDevices().any { it.driver in Settings.USB_DRIVERS }
+        if (isPhone()) {
+            // the dashboard: in the app, or (WebView too old, or switched off) a button to the browser
+            add("phone"); add("instruments"); add("home")
+        } else {
+            add("home")
+            if (usb) add("instruments")
+        }
     }
 
     internal fun fileDevices(): List<io.github.angeeinstein.benchlink.core.DeviceConfig> =
@@ -185,7 +328,8 @@ class MainActivity : Activity() {
 
     private fun label(key: String) = when (key) {
         "home" -> if (isPhone() || !Settings.hasConfig(this)) "Dashboard" else "Status"
-        "phone" -> "Phone"
+        "phone" -> "This phone"
+        "instruments" -> "Instruments"
         "log" -> "Log"
         else -> "Settings"
     }
@@ -193,14 +337,27 @@ class MainActivity : Activity() {
     private fun icon(key: String) = when (key) {
         "home" -> R.drawable.ic_tab_dashboard
         "phone" -> R.drawable.ic_tab_phone
+        "instruments" -> R.drawable.ic_tab_instruments
         "log" -> R.drawable.ic_tab_log
         else -> R.drawable.ic_tab_settings
+    }
+
+    /** The top bar's title: the open page's, else the tab's. */
+    private fun titleOf(s: String?, key: String): String = when {
+        s == null -> if (key == "home" && !isPhone()) "benchlink" else label(key)
+        s == "settings" -> "Settings"
+        s == "log" -> "Log"
+        s.startsWith("device:") -> s.removePrefix("device:")
+        s.startsWith("feature:") -> when (s.removePrefix("feature:")) {
+            "camera" -> "Camera"; "motion" -> "Tilt and motion"; "bluetooth" -> "Bluetooth"; "sound" -> "Sound output"; else -> "This phone"
+        }
+        else -> label(key)
     }
 
     /** Top bar, content and the tabs: at the bottom on a phone, at the side on a wide screen (the scope). */
     private fun buildShell() {
         navKeys = tabKeys()
-        if (current !in navKeys) { current = "home"; sub = null }
+        if (current !in navKeys) { current = navKeys.first(); subs.clear() }
         nav.clear()
         val wide = resources.configuration.screenWidthDp >= 600
         content = FrameLayout(this)
@@ -219,13 +376,31 @@ class MainActivity : Activity() {
             if (!wide) ui.addInRow(this, logo)
             title = ui.text("benchlink", 19f, bold = true).apply { setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END }
             ui.addInRow(this, title, 1f, gap = 10)
-            ui.addInRow(this, chip)
+            // the chip: tap to pause benchlink on this device (or resume it)
+            ui.addInRow(this, ui.tappable(chip) { askPause() }.also { chip.background = ui.rounded(Ui.GREY_BG, 999) })
+            stopButton = ui.pill("STOP", Ui.STOP, 0xffffffff.toInt()).apply {
+                textSize = 13f
+                setPadding(ui.dp(12), ui.dp(7), ui.dp(12), ui.dp(7))
+                contentDescription = "Emergency stop for this app's devices"
+                isClickable = true
+                setOnClickListener { askStop() }
+            }
+            ui.addInRow(this, stopButton)
+            gear = ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_tab_settings)
+                setColorFilter(Ui.FG)
+                contentDescription = "Settings"
+                setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+                ui.tappable(this) { openSub("settings") }
+            }
+            ui.addInRow(this, gear, gap = 4)
         }
         val tabs = LinearLayout(this).apply {
             orientation = if (wide) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             setBackgroundColor(Ui.CARD)
             if (wide) setPadding(ui.dp(10), ui.dp(16), ui.dp(10), ui.dp(16))
         }
+        if (navKeys.size < 2) tabs.visibility = View.GONE // one page: no tabs
         for (k in navKeys) {
             // the selected tab's icon sits on a pill (as Android's navigation bars)
             val icon = ImageView(this).apply {
@@ -283,13 +458,14 @@ class MainActivity : Activity() {
 
     /** Opens a page from the current tab (a device's page), with a back arrow. */
     internal fun openSub(key: String) {
-        sub = key
+        if (sub == key) return
+        subs.add(key)
         select(current)
     }
 
     internal fun closeSub() {
-        if (sub == null) return
-        sub = null
+        if (subs.isEmpty()) return
+        subs.removeAt(subs.size - 1)
         select(current)
     }
 
@@ -303,8 +479,14 @@ class MainActivity : Activity() {
         }
     }
 
+    /** A tab, with the pages over it closed (a link from Settings or a device's page to a tab). */
+    internal fun goTo(key: String) {
+        subs.clear()
+        select(key)
+    }
+
     internal fun select(key: String) {
-        if (key != current) sub = null
+        if (key != current) subs.clear()
         current = key
         for ((k, v) in nav) {
             val on = k == key
@@ -321,15 +503,19 @@ class MainActivity : Activity() {
         val s = sub
         page = when {
             s != null && s.startsWith("device:") && fileDevices().any { it.id == s.removePrefix("device:") } -> DevicePage(this, s.removePrefix("device:"))
+            s == "settings" -> SettingsPage(this)
+            s == "log" -> LogPage(this)
+            s != null && s.startsWith("feature:") -> PhonePage(this, s.removePrefix("feature:"))
             key == "phone" -> PhonePage(this)
-            key == "log" -> LogPage(this)
-            key == "settings" -> SettingsPage(this)
+            key == "instruments" -> InstrumentsPage(this)
             else -> webDashboardUrl()?.let { url -> try { DashboardPage(this, dashboardFor(url)) } catch (e: Exception) { null } } ?: HomePage(this)
         }
-        if (s != null && page !is DevicePage) sub = null // that device is gone (removed)
+        if (s != null && s.startsWith("device:") && page !is DevicePage) subs.removeAt(subs.size - 1) // that device is gone (removed)
         back.visibility = if (sub != null) View.VISIBLE else View.GONE
         logo.visibility = if (sub != null) View.GONE else View.VISIBLE
-        title.text = sub?.removePrefix("device:") ?: "benchlink"
+        title.text = titleOf(sub, key)
+        gear.visibility = if (sub == null) View.VISIBLE else View.GONE
+        stopButton.visibility = if (Settings.hasConfig(this) && (sub == null || sub!!.startsWith("feature:")) && key != "home") View.VISIBLE else View.GONE
         content.removeAllViews()
         content.addView(page!!.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         if (keepY > 0) (page!!.view as? android.widget.ScrollView)?.let { v ->
@@ -372,7 +558,8 @@ class MainActivity : Activity() {
         val links = AgentState.links
         val (t, bg, fg) = when {
             !Settings.hasConfig(this) -> Triple("Not set up", Ui.GREY_BG, Ui.MUT)
-            !Settings.enabled(this) || !AgentState.running -> Triple("Stopped", Ui.GREY_BG, Ui.MUT)
+            !Settings.enabled(this) -> Triple("Paused", Ui.GREY_BG, Ui.MUT)
+            !AgentState.running -> Triple("Stopped", Ui.GREY_BG, Ui.MUT)
             links.isNotEmpty() && links.all { it.connected } -> Triple("Connected", Ui.OK_BG, Ui.OK)
             links.any { it.status.startsWith("offline") } -> Triple("Offline", Ui.WARN_BG, Ui.WARN)
             else -> Triple("Connecting…", Ui.INFO_BG, Ui.ACCENT)
@@ -383,7 +570,58 @@ class MainActivity : Activity() {
         chip.text = "● $t"
         chip.setTextColor(fg)
         chip.background = ui.rounded(bg, 999)
-        chip.contentDescription = "Connection: $t"
+        chip.contentDescription = "Connection: $t. Tap to ${if (t == "Paused") "resume" else "pause"}"
+    }
+
+    /**
+     * Pause (docs/DEVICE_MODEL.md section 5): ends what runs and keeps benchlink off on this device, for AI
+     * agents and the dashboard, until Resume (the same as "Run in the background" off in Settings).
+     */
+    private fun askPause() {
+        if (!Settings.hasConfig(this)) return
+        val paused = !Settings.enabled(this)
+        android.app.AlertDialog.Builder(this)
+            .setTitle(if (paused) "Resume benchlink?" else "Pause benchlink?")
+            .setMessage(if (paused) "This app connects again and its devices are back in benchlink."
+                else "Everything running here ends (measurements, recordings, Bluetooth connections), and this app's devices stay offline for AI agents and the dashboard until you resume.")
+            .setPositiveButton(if (paused) "Resume" else "Pause") { _, _ ->
+                Settings.setEnabled(this, paused)
+                AgentService.send(this, if (paused) AgentService.ACTION_RESTART else AgentService.ACTION_STOP)
+                handler.postDelayed({ rebuild() }, 300)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun askStop() {
+        val ids = AgentState.links.map { it.deviceId }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Stop everything here?")
+            .setMessage(if (ids.isEmpty()) "Nothing runs: benchlink is paused or stopped here." else "Emergency stop for ${ids.joinToString()}: outputs off, what runs ends.")
+            .setPositiveButton("STOP") { _, _ -> stopAll() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Every device of this app to its safe state at once (each driver's emergency_stop), as the dashboard's STOP. */
+    internal fun stopAll() {
+        val links = AgentState.links
+        if (links.isEmpty()) { toast(this, "Nothing runs: no device to stop."); return }
+        scope.launch {
+            // all at once: one slow instrument must not hold up the others; each driver's own answer is shown
+            val results = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                links.map { l ->
+                    async {
+                        l.deviceId to try {
+                            l.driver.handle("emergency_stop", null).joinToString(" ") { it.strOrNull("text") ?: "done" }
+                        } catch (e: Exception) { "FAILED: ${e.message}" }
+                    }
+                }.awaitAll()
+            }
+            val text = results.joinToString("; ") { (id, r) -> "$id: $r" }
+            Log.w("benchlink.app", "STOP from the app: $text")
+            toast(this@MainActivity, text)
+        }
     }
 
     /** A change in the app (a switch in the Phone tab): the agent runs again with it, shortly after the last change. */

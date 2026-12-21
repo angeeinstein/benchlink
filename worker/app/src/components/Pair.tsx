@@ -94,6 +94,13 @@ export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => vo
           <Qr text={p.link} label="QR code with the pairing link" />
         </div>
       ) : !err && <p class="mut">Making a pairing link…</p>}
+      {p && st !== "paired" && !expired && (
+        <details class="adv" data-pair-scope>
+          <summary class="mut small">The scope (no camera, no browser): pair it from a PC</summary>
+          <p class="mut small">With ADB on the PC, run the <a href="https://github.com/angeeinstein/benchlink/blob/main/android/README.md" target="_blank" rel="noopener">setup script</a> with this link (add <code>--remote-screen</code> for its screen in the dashboard):</p>
+          <code class="key">benchlink-android-setup.sh -s &lt;scope address&gt; "{p.link}"</code>
+        </details>
+      )}
       {st !== "paired" && <p class="mut small">The device names itself (the name can be changed when it pairs) and gets its key straight from benchlink: no file to download, and the key is never shown. Keep the link private while it works.</p>}
       {st !== "paired" && !expired && <div class="row"><button type="button" onClick={onClose}>Cancel</button></div>}
     </section>

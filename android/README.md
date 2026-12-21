@@ -17,12 +17,16 @@ Python driver for identical results) and `scpi_raw` (any SCPI instrument: raw `s
 configured emergency-stop commands), `phone` (a phone's camera, sensors and microphone as one device,
 see below) and `serial` (an instrument at the phone's USB port).
 
-**The app's screen:** tabs at the bottom (on a wide screen such as the scope, at the side):
-*Dashboard* (on a phone: the web dashboard itself, see below; on an instrument such as the scope:
-this app's devices, a button to the browser and one STOP), *Phone* (on phones only), *Log* (this app's own log, filtered, to share or copy) and
-*Settings* (the connection and a switch to take it offline, this app's devices: each opens its own
-page with its state, newest log lines and *Remove*; adding a device, Android's permissions, the
-battery, the app). The app follows the phone's dark mode, as the dashboard does.
+**The app's screen** (docs/DEVICE_MODEL.md section 6): tabs at the bottom (on a wide screen such as
+the scope, at the side). On a phone: *This phone* (what it shares, as tiles: a tile's switch decides
+whether benchlink may use the feature at all, it shows the value as sent and Android's permission,
+which a tap asks for; Camera, Tilt and motion, Bluetooth and Sound output open their own page),
+*Instruments* (USB instruments at the phone) and *Dashboard* (the web dashboard itself, see below).
+On an instrument such as the scope: its status (this app's devices, a button to the browser, one
+STOP). The top bar has the connection chip (a tap pauses benchlink here, or resumes it), *STOP* for
+this app's devices and the gear for *Settings*: the connection with *Run in the background*, battery
+and notifications; this app's devices (each opens its page with its state, newest log lines and
+*Remove*), pairing and importing; the dashboard; the app's version and its *Log*. The app follows the phone's dark mode, as the dashboard does.
 
 **The dashboard in the app** (phones whose Android System WebView is version 94 or later, i.e.
 any phone with updates since 2021): the first tab shows the web dashboard, as the Home Assistant app
@@ -33,11 +37,11 @@ shows its own.
 - A device's configuration file it offers can be imported right away, or saved; other files (CSV)
   are saved where you choose.
 - Other websites open in the browser.
-- Settings → App → *Dashboard in the app* turns it off; the tab then has a button to the browser.
+- Settings → Dashboard → *Dashboard in the app* turns it off; the tab then has a button to the browser.
   Phones with an older WebView and instruments keep that button.
 
 **A phone** (Android 5 or later) is one device with `driver = "phone"` (dashboard: device type
-*Android phone with the benchlink app*). **What it shares is chosen in the app**, in the *Phone* tab,
+*Android phone with the benchlink app*). **What it shares is chosen in the app**, in *This phone*,
 and nothing is shared until switched on there: the camera (pictures, and the flash light separately),
 each sensor (tilt and motion, compass, light, air pressure, battery; with the value as last sent to
 benchlink), the microphone and the position. A switch that needs Android's permission asks for it.
@@ -57,7 +61,7 @@ the switches' first state. `get_info` answers with one section per feature (`cam
 `microphone`), and `emergency_stop` stops all of them at once (the light off, a recording stopped).
 
 **USB instruments** (a power supply on a USB serial adapter, see *USB serial* below) stay devices of
-their own: an instrument, not a part of the phone. The *Phone* tab lists them with a switch each,
+their own: an instrument, not a part of the phone. The *Instruments* tab lists them with a switch each,
 the adapter they use and their settings (baud rate, SCPI, emergency stop commands), and asks to
 allow a newly connected adapter.
 
@@ -170,8 +174,8 @@ position (GPS; the dashboard's checkbox *Position*).
   the camera, open the app once after a restart.
 - Nothing is recorded or sent beyond these values; sensors are read only while the agent runs.
 
-**Bluetooth** (Android 5 or later; the phone's feature `bluetooth`, switched on in the Phone tab):
-Claude can scan for Bluetooth devices and, with the devices you switch on in the Phone tab's
+**Bluetooth** (Android 5 or later; the phone's feature `bluetooth`, switched on in the This phone tab):
+Claude can scan for Bluetooth devices and, with the devices you switch on in the This phone tab's
 Bluetooth card (*Look for devices* lists them), use Bluetooth LE (services, read, write,
 notifications) and classic serial (SPP) as raw bytes (docs/traits/README.md, `bluetooth/1`).
 - Android 12+ asks for *Nearby devices*; Android 6 to 11 need the position permission for scanning.
@@ -179,7 +183,7 @@ notifications) and classic serial (SPP) as raw bytes (docs/traits/README.md, `bl
 - Classic devices (an HC-05 module, an older meter) are paired in Android's Bluetooth settings first.
 
 **Signal output** (the headset jack as a tone generator, Android 5 or later): the phone's feature
-`generator`, switched on in the Phone tab (*Signal output*), never on by default.
+`generator`, switched on in the app (This phone, *Sound output*), never on by default.
 - `play` (sine, square, triangle or noise; frequency, level, left/right/both; up to 10 minutes in
   the background), `sweep` (logarithmic or linear) and `stop`; `emergency_stop` stops it too.
 - With the microphone shared as well, `frequency_response`: a tone at each frequency out of the jack
@@ -219,7 +223,7 @@ whenever the phone shares its sensors, microphone or camera, in their own catego
 on the phone's USB port through an OTG adapter): a device of its own, `driver = "usbtmc"`
 (dashboard: *USBTMC instrument on a phone's USB port*; open its link on the phone). It offers the
 same as a SCPI serial instrument: `scpi`, `identify` and `emergency_stop_commands`. Android asks
-once whether benchlink may use the instrument (Phone tab, *Allow USB device*); the Phone tab has a
+once whether benchlink may use the instrument (Instruments tab, *Allow USB device*); the Instruments tab has a
 switch and the stop commands for it. `usb = "VID:PID"` picks one of several.
 
 **USB serial** (an instrument, a microcontroller board or a logger on the phone's USB port, with a
@@ -243,8 +247,18 @@ USB serial adapter and an OTG cable, Android 5 or later): a device with `driver 
 
 ## Install and configure
 
-**On a phone, with a link** (the easiest way): in the dashboard, *Add device*, choose *Android phone*
-(or *Serial instrument on a phone's USB port*). The new key's card shows a link and its QR code. Open
+**On a phone, by pairing** (the easiest way, docs/DEVICE_MODEL.md): in the dashboard, *Devices*,
+*+ Add device*, *Phone, tablet or scope*. The card shows a one-time pairing link (it works once, for
+10 minutes) and its QR code. Scan the code with the phone's camera, or open the link on the phone: the
+benchlink app opens (or the page offers its download first) and asks *Pair with benchlink?*, naming
+the benchlink and suggesting this phone's name there, which can be changed. After *Pair* benchlink
+creates the device and gives the app its key directly: no file, and the key is never shown. The app
+is one device: pairing it again replaces its earlier phone device (what it shares carries over);
+pairing with another benchlink starts anew. Without a camera at hand: *Copy link* in the dashboard,
+then *Paste a pairing link* in the app (first screen, or *Settings*).
+
+**On a phone, with a connect link** (the older way, with a device key): in the dashboard, *Add device*,
+*With a device key*, choose *Android phone* (or *Serial instrument on a phone's USB port*). The new key's card shows a link and its QR code. Open
 the link on the phone, or scan the code with the phone's camera: the benchlink app opens (or, if it is
 missing, the page offers its download first) and asks before it connects, naming the benchlink and
 the device. A second device (a USB instrument) is added next to the phone; a link for another
@@ -261,13 +275,30 @@ before it replaces a configuration, and starts. The steps below (ADB) are for in
 browser, such as the scope; the import works there too, on the scope's screen.
 
 **Removing a device from the app:** *Settings*, the device, *Remove* (the app asks first).
-The other devices run on; what it shared and its settings in the *Phone* tab are forgotten. The last
+The other devices run on; what it shared and its settings in *This phone* are forgotten. The last
 device removed leaves the app unconfigured until a new import or link. Its key stays valid in
 benchlink: delete the device in the dashboard (or give it a new key) to revoke it.
 
 You need ADB on your computer ([Android platform-tools](https://developer.android.com/tools/releases/platform-tools))
 and ADB access to the instrument (USB, or over the network: on the MHO900 with ADB switched on in
 its settings).
+
+**The scope, by pairing** (no file): in the dashboard, *+ Add device*, *Phone, tablet or scope*, then
+*Copy link*, and run the setup script (step 3 below) with the link in quotes instead of a file. The
+script pairs the scope from the computer (it becomes `mho934` or what `-n` names it), writes its
+configuration (`rigol_mho` at `127.0.0.1:5555`) and hands it to the app. `--remote-screen` and
+`--arb-upload` (Windows: `-RemoteScreen`, `-ArbUpload`) switch on its remote screen and the waveform
+upload; they are set only there, at the scope, never from the dashboard:
+
+```bash
+sh benchlink-android-setup.sh -s 192.0.2.10:5555 --remote-screen "https://bench.example.com/device/connect/pair#..."
+```
+
+```bat
+benchlink-android-setup.cmd -Serial 192.0.2.10:5555 -RemoteScreen "https://bench.example.com/device/connect/pair#..."
+```
+
+**The scope, with a device file** (the older way):
 
 1. In the benchlink dashboard, add the instrument as a device (or give it a new key) and download
    its agent config with the device type **Rigol MHO900, benchlink app on the scope itself**

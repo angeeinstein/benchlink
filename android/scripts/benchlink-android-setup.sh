@@ -2,14 +2,19 @@
 # Installs and configures the benchlink app on an Android instrument over ADB
 # (docs/ANDROID_AGENT.md, "Setup without a touchscreen"). Linux and macOS.
 #
-#   ./benchlink-android-setup.sh [-s SERIAL|HOST:PORT] [-a benchlink-agent.apk] [benchlink-<id>.toml]
+#   ./benchlink-android-setup.sh [-s SERIAL|HOST:PORT] [-a benchlink-agent.apk] [-n NAME]
+#                                [--remote-screen] [--arb-upload] PAIRING-LINK | benchlink-<id>.toml
 #
 #   -s   the instrument: an ADB serial, or HOST:PORT for ADB over the network (adb connect)
 #   -a   the APK; default: download the latest release from GitHub
-#   benchlink-<id>.toml   the device file from the dashboard (Devices > + Add device, or the device >
-#                Manage > New key; type "Rigol MHO900 oscilloscope, benchlink app on the scope itself",
-#                then Download configuration file);
-#                without it, the app is installed or updated and keeps its settings
+#   PAIRING-LINK   https://<benchlink>/device/connect/pair#... from the dashboard (Devices >
+#                + Add device > Phone, tablet or scope > Copy link), in quotes: this computer pairs
+#                the scope with it and hands the result to the app (docs/DEVICE_MODEL.md)
+#   -n   the scope's name in benchlink with a pairing link (default: its model, e.g. MHO934)
+#   --remote-screen   with a pairing link: its screen in the dashboard (docs/SETUP.md section 10)
+#   --arb-upload      with a pairing link: upload_arb may write new waveform files (docs/ANDROID_AGENT.md)
+#   benchlink-<id>.toml   instead of a link: a device file (the older way, with a device key)
+#   without either, the app is installed or updated and keeps its settings
 #
 # Other commands:  ./benchlink-android-setup.sh [-s ...] status|start|stop|restart|uninstall
 set -eu
@@ -17,17 +22,29 @@ set -eu
 PKG=io.github.angeeinstein.benchlink
 RECEIVER="$PKG/.app.ConfigReceiver"
 APK_URL=https://github.com/angeeinstein/benchlink/releases/download/android-latest/benchlink-agent.apk
-SERIAL="" APK="" CMD="" CONFIG=""
+SERIAL="" APK="" CMD="" CONFIG="" LINK="" NAME="" REMOTE_SCREEN="" ARB_UPLOAD=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     -s) SERIAL="$2"; shift 2 ;;
     -a) APK="$2"; shift 2 ;;
-    -h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -n) NAME="$2"; shift 2 ;;
+    --remote-screen) REMOTE_SCREEN=1; shift ;;
+    --arb-upload) ARB_UPLOAD=1; shift ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     status|start|stop|restart|uninstall) CMD="$1"; shift ;;
+    *://*/device/connect/pair#*) LINK="$1"; shift ;;
     *) CONFIG="$1"; shift ;;
   esac
 done
+
+# a pairing link is checked before anything is installed
+if [ -n "$LINK" ]; then
+  TOKEN=${LINK#*#}
+  PAIR_URL=${LINK%%#*}
+  case "$TOKEN" in *[!A-Za-z0-9_-]*|"") TOKEN="" ;; esac
+  [ ${#TOKEN} -eq 22 ] || { echo "The pairing link is incomplete: copy it again from the dashboard." >&2; exit 2; }
+fi
 
 command -v adb >/dev/null 2>&1 || { echo "adb not found: install Android platform-tools first" >&2; exit 2; }
 case "$SERIAL" in *:*) echo "Connecting to $SERIAL ..."; adb connect "$SERIAL" || true ;; esac
@@ -89,6 +106,39 @@ API=$($ADB shell getprop ro.build.version.sdk | tr -d '\r')
 if [ "${API:-0}" -ge 31 ] 2>/dev/null; then
   echo "Android 12+: battery optimization off for benchlink (so it can run in the background)"
   $ADB shell dumpsys deviceidle whitelist +"$PKG" >/dev/null || echo "  could not: switch it off in Android's settings (Apps, benchlink, Battery)" >&2
+fi
+
+# A pairing link: this computer pairs the scope (benchlink creates it and its key) and writes its
+# configuration: the app on the scope itself (rigol_mho at 127.0.0.1), with the switches given here.
+if [ -n "$LINK" ]; then
+  [ -n "$NAME" ] || NAME=$($ADB shell getprop ro.product.model | tr -d '\r')
+  NAME=$(printf '%s' "${NAME:-scope}" | tr -cd 'A-Za-z0-9 ._-' | cut -c1-60)
+  echo "Pairing with ${PAIR_URL%/device/connect/pair} as \"$NAME\""
+  BODY=$(printf '{"token":"%s","name":"%s","label":""}' "$TOKEN" "$NAME")
+  if command -v curl >/dev/null 2>&1; then
+    RESP=$(curl -sS -X POST -H 'Content-Type: application/json' --data "$BODY" "$PAIR_URL" || true)
+  else
+    RESP=$(wget -qO- --header='Content-Type: application/json' --post-data="$BODY" --content-on-error "$PAIR_URL" || true)
+  fi
+  ID=$(printf '%s' "$RESP" | sed -n 's/.*"device_id":"\([a-z0-9_-]*\)".*/\1/p')
+  KEY=$(printf '%s' "$RESP" | sed -n 's/.*"key":"\([A-Za-z0-9_.-]*\)".*/\1/p')
+  HUB=$(printf '%s' "$RESP" | sed -n 's/.*"hub_url":"\(wss*:\/\/[^"]*\)".*/\1/p')
+  if [ -z "$ID" ] || [ -z "$KEY" ] || [ -z "$HUB" ]; then
+    WHY=$(printf '%s' "$RESP" | sed -n 's/.*"error":"\([^"]*\)".*/\1/p')
+    echo "Not paired: ${WHY:-no answer from benchlink ($PAIR_URL)}" >&2
+    exit 1
+  fi
+  echo "Paired: the scope is $ID in benchlink"
+  CONFIG=$(mktemp "${TMPDIR:-/tmp}/benchlink-config.XXXXXX")
+  trap 'rm -f "$CONFIG"' EXIT
+  chmod 600 "$CONFIG"
+  {
+    printf '# benchlink app on the scope itself, paired by benchlink-android-setup.sh\n[hub]\nurl = "%s"\n\n' "$HUB"
+    printf '[[device]]\nid = "%s"\ndriver = "rigol_mho"\nkey = "%s"\nhost = "127.0.0.1"\nport = 5555\n' "$ID" "$KEY"
+    [ -n "$REMOTE_SCREEN" ] && printf 'remote_screen = true\n'
+    [ -n "$ARB_UPLOAD" ] && printf 'arb_upload = true\n'
+    true
+  } > "$CONFIG"
 fi
 
 if [ -n "$CONFIG" ]; then

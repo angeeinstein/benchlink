@@ -253,7 +253,7 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
                     if (d.manufacturer.isNotEmpty()) putJsonObject("manufacturer_data") { for ((id, hex) in d.manufacturer) put("0x%04x".format(id), hex) }
                 })
             }
-            if (found.none { it.address in allowed }) put("note", "Connecting needs a device allowed in the benchlink app (Phone tab → Bluetooth): ask the owner to allow it.")
+            if (found.none { it.address in allowed }) put("note", "Connecting needs a device allowed in the benchlink app (This phone, Bluetooth): ask the owner to allow it.")
         }
     }
 
@@ -261,7 +261,7 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
         bt.problem()?.let { throw ActionException(it) }
         val addr = need(a, "address").uppercase()
         if (!ADDRESS_RE.matches(addr)) throw ActionException("address must look like AA:BB:CC:DD:EE:FF")
-        if (addr !in bt.allowed()) throw ActionException("$addr is not allowed: the owner allows a device in the benchlink app (Phone tab → Bluetooth) before Claude may connect to it")
+        if (addr !in bt.allowed()) throw ActionException("$addr is not allowed: the owner allows a device in the benchlink app (This phone, Bluetooth) before Claude may connect to it")
         return addr
     }
 
