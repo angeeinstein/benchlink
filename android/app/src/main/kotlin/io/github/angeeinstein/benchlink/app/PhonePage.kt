@@ -287,8 +287,10 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
                     setSpan(android.text.style.ForegroundColorSpan(colour), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
             }
-            val v = l?.lastValues
-            val map = values[id] ?: continue
+        }
+        // the values: on the tiles and on a feature's page (which has no header line)
+        for ((id, map) in values) {
+            val v = link(id)?.lastValues
             fun num(k: String) = (v?.get(k) as? JsonPrimitive)?.doubleOrNull
             fun show(key: String, x: Double?, unit: String, digits: Int = 1) {
                 val t = if (x == null) "" else "%.${digits}f %s".format(java.util.Locale.ROOT, x, unit).trim()
