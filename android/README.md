@@ -18,11 +18,23 @@ configured emergency-stop commands), `phone` (a phone's camera, sensors and micr
 see below) and `serial` (an instrument at the phone's USB port).
 
 **The app's screen:** tabs at the bottom (on a wide screen such as the scope, at the side):
-*Dashboard* (this app's devices, a link to the web dashboard and one STOP; later the dashboard
-itself), *Phone* (on phones only), *Log* (this app's own log, filtered, to share or copy) and
+*Dashboard* (on a phone: the web dashboard itself, see below; on an instrument such as the scope:
+this app's devices, a button to the browser and one STOP), *Phone* (on phones only), *Log* (this app's own log, filtered, to share or copy) and
 *Settings* (the connection and a switch to take it offline, this app's devices: each opens its own
 page with its state, newest log lines and *Remove*; adding a device, Android's permissions, the
 battery, the app). The app follows the phone's dark mode, as the dashboard does.
+
+**The dashboard in the app** (phones whose Android System WebView is version 94 or later, i.e.
+any phone with updates since 2021): the first tab shows the web dashboard, as the Home Assistant app
+shows its own.
+- You sign in once with GitHub inside the app; the login stays as in a browser.
+- Back goes to the page before, and tapping the tab again opens the dashboard's start page.
+- Connect links from it (Add device → Android phone) open the app's own question at once.
+- A device's configuration file it offers can be imported right away, or saved; other files (CSV)
+  are saved where you choose.
+- Other websites open in the browser.
+- Settings → App → *Dashboard in the app* turns it off; the tab then has a button to the browser.
+  Phones with an older WebView and instruments keep that button.
 
 **A phone** (Android 5 or later) is one device with `driver = "phone"` (dashboard: device type
 *Android phone with the benchlink app*). **What it shares is chosen in the app**, in the *Phone* tab,

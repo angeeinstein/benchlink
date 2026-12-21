@@ -54,6 +54,8 @@ class MainActivity : Activity() {
     private val nav = mutableMapOf<String, Pair<ImageView, TextView>>()
     private var navKeys: List<String> = emptyList()
     private var page: TabPage? = null
+    /** The web dashboard, kept while the app is open (DashboardWeb); null until first shown. */
+    private var dashboard: DashboardWeb? = null
     private var pageKey: String? = null
     private var shownState: List<Any?>? = null
     private val tick = object : Runnable {
@@ -97,7 +99,7 @@ class MainActivity : Activity() {
         handleLinkUri(uri)
     }
 
-    private fun handleLinkUri(uri: android.net.Uri) {
+    internal fun handleLinkUri(uri: android.net.Uri) {
         val link = try {
             io.github.angeeinstein.benchlink.core.ConnectLink.parse(uri.queryParameterNames.associateWith { uri.getQueryParameter(it) })
         } catch (e: ConfigException) {
@@ -163,6 +165,21 @@ class MainActivity : Activity() {
     internal fun fileDevices(): List<io.github.angeeinstein.benchlink.core.DeviceConfig> =
         try { if (Settings.hasConfig(this)) Settings.loadFile(this).devices else emptyList() } catch (e: ConfigException) { emptyList() }
 
+    /**
+     * The web dashboard in the first tab: on a phone with a configuration, a WebView that runs it and
+     * the owner's choice (Settings → App); else the app's own page with a button to the browser.
+     */
+    internal fun webDashboardUrl(): String? {
+        if (!isPhone() || !Settings.hasConfig(this) || !Settings.webDashboard(this) || !DashboardWeb.supported(this)) return null
+        return try { HomePage.dashboardUrl(Settings.loadFile(this).hubUrl) } catch (e: ConfigException) { null }
+    }
+
+    /** The dashboard for [url] (made once; again only for another benchlink). */
+    internal fun dashboardFor(url: String): DashboardWeb {
+        dashboard?.let { if (it.home == url) return it; it.destroy() }
+        return DashboardWeb(this, url).also { dashboard = it }
+    }
+
     /** A phone (camera, sensors, microphone or a USB instrument): Dashboard, else (an instrument) Status. */
     internal fun isPhone() = Settings.phoneDevices(this).isNotEmpty()
 
@@ -226,7 +243,11 @@ class MainActivity : Activity() {
                 addView(lbl, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = ui.dp(2) })
                 contentDescription = label(k)
                 // the tab again: back to its own page (from a device's page)
-                ui.tappable(this) { if (k == current) closeSub() else select(k) }
+                ui.tappable(this) {
+                    if (k != current) select(k)
+                    else if (sub != null) closeSub()
+                    else (page as? DashboardPage)?.web?.goHome()
+                }
             }
             if (wide) tabs.addView(item, LinearLayout.LayoutParams(ui.dp(80), WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
             else tabs.addView(item, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -274,7 +295,12 @@ class MainActivity : Activity() {
 
     @Deprecated("Activity's Back on Android before 13; also used by the system on later ones")
     override fun onBackPressed() {
-        if (sub != null) closeSub() else @Suppress("DEPRECATION") super.onBackPressed()
+        when {
+            sub != null -> closeSub()
+            // inside the dashboard: its page before
+            (page as? DashboardPage)?.web?.back() == true -> {}
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
     }
 
     internal fun select(key: String) {
@@ -298,7 +324,7 @@ class MainActivity : Activity() {
             key == "phone" -> PhonePage(this)
             key == "log" -> LogPage(this)
             key == "settings" -> SettingsPage(this)
-            else -> HomePage(this)
+            else -> webDashboardUrl()?.let { url -> try { DashboardPage(this, dashboardFor(url)) } catch (e: Exception) { null } } ?: HomePage(this)
         }
         if (s != null && page !is DevicePage) sub = null // that device is gone (removed)
         back.visibility = if (sub != null) View.VISIBLE else View.GONE
@@ -380,6 +406,14 @@ class MainActivity : Activity() {
         }
         else ensureCameraAccess()
         handler.post(tick)
+        dashboard?.resume()
+    }
+
+    /** The screen turned (or its size changed): laid out again, the dashboard kept as it is (no reload). */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ui = Ui(this)
+        buildShell()
     }
 
     /**
@@ -409,6 +443,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         linkDialog?.dismiss() // not a cancel: a pending question is asked again after the screen turns
+        dashboard?.destroy()
+        dashboard = null
         scope.cancel()
         super.onDestroy()
     }
@@ -479,6 +515,20 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
+        if (requestCode == SAVE_FILE) {
+            val pending = pendingSave()
+            try {
+                if (resultCode != RESULT_OK || uri == null) return
+                if (!pending.isFile) { toast(this, "Not saved: the file is gone, download it again"); return }
+                contentResolver.openOutputStream(uri)?.use { out -> pending.inputStream().use { it.copyTo(out) } } ?: throw java.io.IOException("cannot write there")
+                toast(this, "Saved")
+            } catch (e: Exception) {
+                toast(this, "Not saved: ${e.message}")
+            } finally {
+                pending.delete()
+            }
+            return
+        }
         if (requestCode != PICK_CONFIG || resultCode != RESULT_OK || uri == null) return
         val text = try {
             contentResolver.openInputStream(uri)?.use { inp ->
@@ -497,6 +547,11 @@ class MainActivity : Activity() {
             importResult("Not imported: ${e.message}", ok = false)
             return
         }
+        importConfig(text)
+    }
+
+    /** A configuration's text (picked, or offered by the dashboard): checked, then imported, asking before it replaces one. */
+    internal fun importConfig(text: String) {
         // checked before anything is replaced; the same checks as the setup script's
         val cfg = try {
             io.github.angeeinstein.benchlink.core.Config.parse(text, filesDir, env = { null }, defaultHost = Settings.THIS_INSTRUMENT)
@@ -531,6 +586,45 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // -- files the dashboard offers (DashboardWeb) -----------------------------------------------------
+    /** A file waiting for Android's "save as": in the app's own storage, so it survives the app being ended meanwhile. */
+    private fun pendingSave() = java.io.File(cacheDir, "pending-save.bin")
+
+    /**
+     * A file from the dashboard: a device's configuration can go straight into this app; any file can
+     * be saved where the owner chooses (Android's "save as", no storage permission needed).
+     */
+    internal fun offerFile(name: String, mime: String, bytes: ByteArray) {
+        val text = if (bytes.size <= MAX_CONFIG_BYTES) String(bytes, Charsets.UTF_8) else ""
+        val save = save@{
+            // one file at a time waits for the picker (a leftover older than 10 minutes is stale)
+            val waiting = pendingSave()
+            if (waiting.isFile && System.currentTimeMillis() - waiting.lastModified() < 600_000) {
+                toast(this, "Another file is waiting to be saved: finish that first, then download this one again")
+                return@save
+            }
+            try {
+                waiting.writeBytes(bytes)
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, name), SAVE_FILE)
+            } catch (e: android.content.ActivityNotFoundException) {
+                pendingSave().delete()
+                toast(this, "No app on this phone saves files")
+            } catch (e: java.io.IOException) {
+                toast(this, "Not saved: ${e.message}")
+            }
+        }
+        if (text.startsWith("# benchlink agent config")) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("A device's configuration")
+                .setMessage("$name\n\nImport it into this app (the app asks before it replaces anything), or save the file?")
+                .setPositiveButton("Import") { _, _ -> importConfig(text) }
+                .setNeutralButton("Save file") { _, _ -> save() }
+                .setNegativeButton("Cancel", null)
+                .show()
+        } else save()
+    }
+
     private fun importResult(text: String, ok: Boolean) {
         Log.log(if (ok) io.github.angeeinstein.benchlink.core.Log.Level.INFO else io.github.angeeinstein.benchlink.core.Log.Level.WARNING, "benchlink.import", text)
         android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
@@ -544,11 +638,13 @@ class MainActivity : Activity() {
     override fun onPause() {
         AgentState.screenVisible = false
         handler.removeCallbacks(tick)
+        dashboard?.pause()
         super.onPause()
     }
 
     companion object {
         private const val PICK_CONFIG = 7
+        private const val SAVE_FILE = 8
         private const val ASK_CAMERA = 1
         private const val ASK_NOTIFICATIONS = 2
         private const val ASK_LOCATION = 3

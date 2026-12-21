@@ -288,11 +288,13 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
 - Done: connecting with a link from the dashboard (and its QR code for the phone's camera): the
   app opens, asks, and adds the device; the configuration file stays as a backup.
 - Done: removing a single device in the app's Settings (after asking); the others run on.
+- Done: the app follows the phone's dark mode; Settings in sections with a page per device.
+- Started: **the dashboard inside the Android app**, much as the Home Assistant app wraps its web
+  dashboard. The first tab on a phone shows it, with login inside, connect links and files handled
+  by the app. The web dashboard stays usable as it is, and as a PWA for anyone who does not want the
+  app, and on iPhones. Next: what only an installed app can do (see the ideas discussed with the
+  owner, December 2026).
 - Later, not needed now (owner, December 2026):
-  - **The dashboard inside the Android app**, much as the Home Assistant app wraps its web dashboard:
-    the same pages in the app, plus settings for what the phone itself offers as devices (camera,
-    sensors, microphone, USB serial). The web dashboard stays usable as it is, and as a PWA for
-    anyone who does not want the app, and on iPhones.
   - **Notifications**, opt-in per kind of event and none by default: not for a device going
     offline or a power supply's protection tripping on the bench, which happen in everyday use.
     Native push in the app; Web Push for the browser could come too.

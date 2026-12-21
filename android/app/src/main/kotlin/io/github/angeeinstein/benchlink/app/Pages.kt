@@ -77,7 +77,11 @@ class HomePage(a: MainActivity) : TabPage(a) {
         ui.add(col, devices, 0)
         val dash = ui.card()
         ui.add(dash, ui.title("Your benchlink dashboard"), 0)
-        ui.add(dash, ui.text("Benches, devices, their history and Claude's activity. For now it opens in the browser; later it appears right here.", 14f, color = Ui.MUT))
+        ui.add(dash, ui.text("Benches, devices, their history and Claude's activity." + when {
+            !a.isPhone() -> ""
+            !DashboardWeb.supported(a) -> " It opens in the browser: this phone's Android System WebView is too old to show it here (update it in the Play Store)."
+            else -> " It opens in the browser (Settings → App → Dashboard in the app is off)."
+        }, 14f, color = Ui.MUT))
         val url = try { dashboardUrl(Settings.loadFile(a).hubUrl) } catch (e: ConfigException) { null }
         if (url != null) ui.add(dash, ui.button("Open the dashboard", primary = true) {
             try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (e: Exception) { toast(a, "No browser on this device: open $url elsewhere.") }
@@ -324,6 +328,14 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
 
         // the app itself
         val app = section(ui, col, "App")
+        if (a.isPhone() && DashboardWeb.supported(a)) {
+            val (row, _, _) = ui.switchRow("Dashboard in the app", "off: the Dashboard tab has a button to the browser", Settings.webDashboard(a)) { on ->
+                Settings.setWebDashboard(a, on)
+                a.handler.post { a.rebuild() }
+            }
+            row.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
+            ui.add(app, row, 0)
+        }
         entry(ui, app, "Version ${io.github.angeeinstein.benchlink.BuildConfig.VERSION_NAME}", "updates: in the dashboard, this device's page → App update")
         entry(ui, app, "About benchlink", "open source: github.com/angeeinstein/benchlink") {
             try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/angeeinstein/benchlink"))) } catch (e: Exception) { toast(a, "No browser on this device.") }

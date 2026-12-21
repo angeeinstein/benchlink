@@ -194,7 +194,7 @@ async function jsonPost(c: { env: Env; req: { raw: Request; header(n: string): s
   return s;
 }
 
-const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data:; connect-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 /** The app's files: the shell (index.html) for every page path, assets by name. Logged in only. */
 // Icons and the web app manifest are public: the login page and the browser's tab need them.
