@@ -105,6 +105,15 @@ if (-not $Apk) {
 "Installing $Apk"
 Invoke-Adb install -r $Apk
 
+# Android 12+ lets an app start its service from the background (this script's hand-over, the
+# watchdog, a restart) only when battery optimization is off for it: as the owner would switch it off
+# in Android's settings (Apps, benchlink, Battery, Unrestricted). Older Android needs nothing.
+if ([int]$sdk -ge 31) {
+    "Android 12+: battery optimization off for benchlink (so it can run in the background)"
+    try { Invoke-Adb shell dumpsys deviceidle whitelist "+$Pkg" | Out-Null }
+    catch { Write-Warning "could not: switch it off in Android's settings (Apps, benchlink, Battery)" }
+}
+
 if ($Config) {
     if (-not (Test-Path $Config)) { Write-Error "no such file: $Config" }
     $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path $Config)))

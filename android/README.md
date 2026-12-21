@@ -299,7 +299,10 @@ install does not run downloaded `.ps1` files directly.) The Windows script finds
 Android SDK, winget or scoop); otherwise pass `-AdbPath C:\path\to\platform-tools`.
 
 The script downloads the app, installs it, hands over the configuration and shows the connection
-state. The device card in the dashboard turns online. The app starts again by itself after a
+state. On Android 12 and later it also switches battery optimization off for benchlink (as Android's
+settings do under Apps, benchlink, Battery, Unrestricted): only then may Android start the app in the
+background for the hand-over and by its watchdog (after the phone starts, it may anyway). Set up
+without the script, switch it off there yourself, or open the app after handing over a configuration. The device card in the dashboard turns online. The app starts again by itself after a
 reboot of the instrument.
 
 Other commands (same `-s` / `-Serial`):

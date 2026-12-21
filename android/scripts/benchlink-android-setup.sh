@@ -82,6 +82,15 @@ else
   $ADB install -r "$APK"
 fi
 
+# Android 12+ lets an app start its service from the background (this script's hand-over, the
+# watchdog, a restart) only when battery optimization is off for it: as the owner would switch it off
+# in Android's settings (Apps, benchlink, Battery, Unrestricted). Older Android needs nothing.
+API=$($ADB shell getprop ro.build.version.sdk | tr -d '\r')
+if [ "${API:-0}" -ge 31 ] 2>/dev/null; then
+  echo "Android 12+: battery optimization off for benchlink (so it can run in the background)"
+  $ADB shell dumpsys deviceidle whitelist +"$PKG" >/dev/null || echo "  could not: switch it off in Android's settings (Apps, benchlink, Battery)" >&2
+fi
+
 if [ -n "$CONFIG" ]; then
   [ -f "$CONFIG" ] || { echo "no such file: $CONFIG" >&2; exit 2; }
   B64=$(base64 < "$CONFIG" | tr -d '\n\r')
