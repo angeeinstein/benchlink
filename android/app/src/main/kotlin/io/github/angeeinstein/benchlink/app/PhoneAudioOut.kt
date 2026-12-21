@@ -27,6 +27,7 @@ class PhoneAudioOut(private val ctx: Context) : AudioSink {
         @Suppress("DEPRECATION") // the stream-type constructor: the one Android 5 has
         val track = AudioTrack(AudioManager.STREAM_MUSIC, rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate / 5 * 4), AudioTrack.MODE_STREAM)
         if (track.state != AudioTrack.STATE_INITIALIZED) { track.release(); throw java.io.IOException("the audio output could not be opened") }
+        var cut = true
         try {
             track.play()
             val buf = ShortArray(2 * 1024)
@@ -44,8 +45,19 @@ class PhoneAudioOut(private val ctx: Context) : AudioSink {
                 }
                 frames += n
             }
+            if (!shouldStop() && isActive) {
+                // played to the end: wait until the buffer has played out too (release drops what is still in it)
+                val deadline = System.nanoTime() + 2_000_000_000L
+                while ((track.playbackHeadPosition.toLong() and 0xffffffffL) < frames && !shouldStop() && isActive && System.nanoTime() < deadline) {
+                    Thread.sleep(10)
+                }
+                cut = shouldStop() || !isActive
+            }
         } finally {
-            try { track.stop() } catch (e: IllegalStateException) {}
+            try {
+                if (cut) { track.pause(); track.flush() } // stopped: silence at once
+                track.stop()
+            } catch (e: IllegalStateException) {}
             track.release()
         }
     }

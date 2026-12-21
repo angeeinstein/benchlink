@@ -33,6 +33,43 @@ interface AudioSource {
 
     /** [seconds] of sound at [rate] Hz; ends early (with what it has) once [shouldStop] says so. */
     suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray
+
+    /**
+     * The same for measuring (a frequency response, the measurement engine): without the automatic gain
+     * and noise suppression a phone applies to voice, where the phone can switch them off.
+     */
+    suspend fun recordRaw(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray = record(seconds, rate, shouldStop)
+
+    /** Whether the microphone records at [rate] Hz (Android only promises 44100). */
+    fun supportsRate(rate: Int): Boolean = true
+}
+
+/**
+ * One user of the microphone at a time: recordings, the level telemetry, a frequency response and
+ * measurements share it (older phones allow a single recording at a time).
+ */
+class MicrophoneLock {
+    private val mutex = Mutex()
+    /** True while someone records. */
+    @Volatile var busy = false
+        private set
+
+    suspend fun <T> use(block: suspend () -> T): T = mutex.withLock {
+        busy = true
+        try { block() } finally { busy = false }
+    }
+
+    /** [block] if nobody records now, else null (the telemetry skips a sample instead of waiting). */
+    suspend fun <T> useIfFree(block: suspend () -> T): T? {
+        if (!mutex.tryLock()) return null
+        return try {
+            busy = true
+            block()
+        } finally {
+            busy = false
+            mutex.unlock()
+        }
+    }
 }
 
 /**
@@ -52,7 +89,13 @@ interface AudioSource {
  * loudness and the loudest frequency over time (for a model that reads numbers: beeps, tones, a
  * motor's hum) and a spectrogram picture.
  */
-class MicrophoneDriver(deviceId: String, config: DeviceConfig, private val source: AudioSource) : Driver(deviceId, config) {
+class MicrophoneDriver(
+    deviceId: String,
+    config: DeviceConfig,
+    private val source: AudioSource,
+    /** Shared with the phone's other users of the microphone. */
+    private val lock: MicrophoneLock = MicrophoneLock(),
+) : Driver(deviceId, config) {
     override val vendor = "benchlink"
     override val model: String = config.str("model") ?: source.model ?: if (source.backend == "sim") "Simulated microphone" else "Microphone"
     override val kind = "microphone"
@@ -63,12 +106,11 @@ class MicrophoneDriver(deviceId: String, config: DeviceConfig, private val sourc
     override val defaultTelemetryPeriodS = 1.0
 
     val sampleRate: Int = options.num("sample_rate")?.toInt() ?: 16000
-    private val lock = Mutex()
     // emergency_stop counts up; a recording (also one still waiting for the microphone) stops when the
     // count is not the one it started with
     private val stops = java.util.concurrent.atomic.AtomicInteger()
     private val active = java.util.concurrent.atomic.AtomicInteger() // recordings waiting or running
-    @Volatile private var recording = false
+    @Volatile private var recording = false // this driver's own recording
 
     override val telemetryChannels: List<JsonObject> = if (!level) emptyList() else listOf(
         channel("sound.level", "dBFS", "Sound level"),
@@ -120,8 +162,8 @@ class MicrophoneDriver(deviceId: String, config: DeviceConfig, private val sourc
     }
 
     override suspend fun readTelemetry(): JsonObject? {
-        if (!level || recording) return null
-        val s = lock.withLock { source.record(LEVEL_WINDOW_S, LEVEL_RATE) { false } }
+        if (!level || lock.busy) return null
+        val s = lock.useIfFree { source.record(LEVEL_WINDOW_S, LEVEL_RATE) { false } } ?: return null
         if (s.isEmpty()) return null
         val freq = Spectrum.tone(s, LEVEL_RATE)?.first
         return buildJsonObject {
@@ -140,7 +182,7 @@ class MicrophoneDriver(deviceId: String, config: DeviceConfig, private val sourc
         val stop = stops.get()
         active.incrementAndGet()
         val samples = try {
-            lock.withLock {
+            lock.use {
                 if (stops.get() != stop) throw ActionException("the recording was stopped by an emergency stop before it began")
                 recording = true
                 try {

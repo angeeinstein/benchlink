@@ -66,14 +66,23 @@ class GeneratorDriverTest {
     }
 
     /** A cable from the output to the microphone input: what was played comes back later and quieter. */
-    private class Cable(val sink: SimAudioSink, val gain: Double, val delayS: Double, val lowPassHz: Double? = null) : AudioSource {
+    private class Cable(
+        val sink: SimAudioSink,
+        val gain: Double,
+        val delayS: Double,
+        /** Extra gain over the time of the played signal (seconds), e.g. a circuit that blocks the lowest tone. */
+        val gainAt: (Double) -> Double = { 1.0 },
+    ) : AudioSource {
         override val backend = "sim"
         override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray {
             val before = sink.played
             while (sink.played === before) delay(20) // the output has finished
             val out = mono(sink.played)
             val shift = (delayS * rate).toInt()
-            return ShortArray((seconds * rate).toInt()) { i -> if (i - shift in out.indices) (out[i - shift] * gain).toInt().toShort() else 0 }
+            return ShortArray((seconds * rate).toInt()) { i ->
+                val j = i - shift
+                if (j in out.indices) (out[j] * gain * gainAt(j.toDouble() / rate)).toInt().toShort() else 0
+            }
         }
         private fun mono(s: ShortArray) = ShortArray(s.size / 2) { s[2 * it] }
     }
@@ -106,6 +115,7 @@ class GeneratorDriverTest {
         val fr = d.manifest()["actions"]!!.jsonArray.map { it.jsonObject }.single { it["name"]!!.jsonPrimitive.content == "frequency_response" }
         assertEquals("microphone", fr["category"]!!.jsonPrimitive.content) // it records: the microphone's access applies
         assertEquals("explicit", fr["access"]!!.jsonPrimitive.content)
+        assertTrue(fr["mutating"]!!.jsonPrimitive.boolean) // it plays: a read-only device refuses it
         val r = d.handle("frequency_response", args("""{"from_hz": 100, "to_hz": 10000, "points": 8, "level": 0.5}"""))[0]["data"]!!.jsonObject
         val pts = r["points"]!!.jsonArray.map { it.jsonObject }
         assertEquals(8, pts.size)
@@ -115,6 +125,27 @@ class GeneratorDriverTest {
             assertEquals(-12.0, p["level_dbfs"]!!.jsonPrimitive.double, 1.0)
         }
         assertEquals(60.0, r["latency_ms"]!!.jsonPrimitive.double, 10.0)
+        d.close()
+    }
+
+    @Test fun aBlockedFirstToneDoesNotShiftTheOthers() = runBlocking<Unit> {
+        val sink = SimAudioSink()
+        // the first step (0.75..1.05 s of the signal) comes back 40 dB quieter, as through a high-pass filter
+        val d = GeneratorDriver("gen", cfg(), sink, Cable(sink, gain = 0.5, delayS = 0.05, gainAt = { t -> if (t in 0.75..1.05) 0.01 else 1.0 }))
+        val r = d.handle("frequency_response", args("""{"from_hz": 100, "to_hz": 10000, "points": 6}"""))[0]["data"]!!.jsonObject
+        val levels = r["points"]!!.jsonArray.map { it.jsonObject["level_dbfs"]!!.jsonPrimitive.double }
+        assertEquals(-52.0, levels[0], 2.0)
+        for (l in levels.drop(1)) assertEquals(-12.0, l, 1.0)
+        assertEquals(50.0, r["latency_ms"]!!.jsonPrimitive.double, 10.0)
+        d.close()
+    }
+
+    @Test fun nothingComingBackIsReportedNotGuessed() = runBlocking<Unit> {
+        val sink = SimAudioSink()
+        val d = GeneratorDriver("gen", cfg(), sink, Cable(sink, gain = 0.0, delayS = 0.0))
+        val r = d.handle("frequency_response", args("""{"points": 3}"""))[0]["data"]!!.jsonObject
+        assertEquals(JsonNull, r["latency_ms"])
+        assertTrue("not found" in r["warning"]!!.jsonPrimitive.content)
         d.close()
     }
 }

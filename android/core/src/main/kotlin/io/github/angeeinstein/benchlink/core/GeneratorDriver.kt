@@ -10,6 +10,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -26,6 +28,7 @@ import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -62,6 +65,8 @@ class Tone(
     /** Silence at the start (seconds), e.g. before a measurement. */
     private val lead: Double = 0.0,
     private val seed: Long = 1,
+    /** Gain over time after [lead] (0..1): pauses within the signal, with their own fades. */
+    private val gainAt: (Double) -> Double = { 1.0 },
 ) {
     private var n = 0L
     private var phase = 0.0
@@ -73,7 +78,7 @@ class Tone(
         var i = 0
         while (i < frames && n < total) {
             val t = n.toDouble() / rate
-            val v = if (t < lead) 0.0 else {
+            val v = if (t < lead) 0.0 else gainAt(t - lead) * run {
                 val f = freqAt(t - lead)
                 phase += 2 * PI * f / rate
                 if (phase > 2 * PI) phase -= 2 * PI * kotlin.math.floor(phase / (2 * PI))
@@ -103,6 +108,10 @@ class Tone(
         fun sweep(f1: Double, f2: Double, seconds: Double, log: Boolean): (Double) -> Double =
             if (log) { t -> f1 * (f2 / f1).pow((t / seconds).coerceIn(0.0, 1.0)) }
             else { t -> f1 + (f2 - f1) * (t / seconds).coerceIn(0.0, 1.0) }
+
+        /** 1 within [from]..[to] (seconds) with 5 ms fades at both ends, 0 outside. */
+        fun burst(t: Double, from: Double, to: Double): Double =
+            if (t < from || t >= to) 0.0 else minOf(1.0, (t - from) / 0.005, (to - t) / 0.005)
 
         /** Steps through [freqs], [dwell] seconds each. */
         fun steps(freqs: List<Double>, dwell: Double): (Double) -> Double = { t -> freqs[(t / dwell).toInt().coerceIn(0, freqs.size - 1)] }
@@ -154,6 +163,8 @@ class GeneratorDriver(
     private val sink: AudioSink,
     /** The microphone, when the phone shares it too: for frequency_response. */
     private val input: AudioSource? = null,
+    /** Shared with the phone's microphone driver: one recording at a time. */
+    private val micLock: MicrophoneLock = MicrophoneLock(),
 ) : Driver(deviceId, config) {
     override val vendor = "benchlink"
     override val model: String = config.str("model") ?: sink.model ?: if (sink.backend == "sim") "Simulated signal output" else "Signal output"
@@ -163,8 +174,10 @@ class GeneratorDriver(
     override val traits = listOf("audio_out/1")
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** Guards [job], [stopFlag] and [playing] while they change (a new tone against a stop). */
+    private val control = Mutex()
     private var job: Job? = null
-    private var stopFlag = AtomicBoolean(false)
+    @Volatile private var stopFlag = AtomicBoolean(false)
     @Volatile private var playing: JsonObject? = null
     @Volatile private var playingUntil = 0L
 
@@ -223,16 +236,15 @@ class GeneratorDriver(
             })
         }
         action(ActionSpec("stop", "Stop the signal output.", mutating = true, category = "generator", ui = group())) {
-            val was = playing != null
-            stopOutput()
-            buildJsonObject { put("stopped", was) }
+            buildJsonObject { put("stopped", stopNow()) }
         }
         if (input != null) action(ActionSpec(
             "frequency_response",
-            "Measure an audio circuit's frequency response: a tone at each of points frequencies (log spaced) out of the " +
-                "headset jack while the microphone input (the headset jack's, with a headset cable) records; returns the " +
-                "level at each frequency in dBFS and relative to the loudest. Takes about points × 0.3 s + 1 s; it uses the " +
-                "microphone (its access applies). Without cables it measures speaker and microphone in the room.",
+            "Measure an audio circuit's frequency response: plays a short marker tone and then a tone at each of points " +
+                "frequencies (log spaced) out of the headset jack while the microphone input (the headset jack's, with a " +
+                "headset cable) records; returns the level at each frequency in dBFS and relative to the loudest, and the " +
+                "latency. Takes about points × 0.3 s + 1.5 s. It records (the microphone's access applies) and plays (a " +
+                "read-only device refuses it). Without cables it measures speaker and microphone in the room.",
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
@@ -243,6 +255,8 @@ class GeneratorDriver(
                 }
                 put("additionalProperties", false)
             },
+            mutating = true,
+            history = true,
             access = "explicit",
             accessMin = "normal",
             category = "microphone",
@@ -259,10 +273,17 @@ class GeneratorDriver(
             }
         }
         action(ActionSpec("emergency_stop", "Stops the signal output (and a frequency response being measured).", mutating = true)) {
-            val was = playing != null
-            stopOutput()
-            if (was) "the signal output was stopped" else "nothing was playing"
+            if (stopNow()) "the signal output was stopped" else "nothing was playing"
         }
+    }
+
+    /** Stops what plays; true if something did. */
+    private suspend fun stopNow(): Boolean {
+        val flag = stopFlag
+        val was = playing != null && !flag.get()
+        flag.set(true)
+        control.withLock { stopLocked() }
+        return was
     }
 
     private fun group() = buildJsonObject { put("group", "Signal output") }
@@ -275,8 +296,8 @@ class GeneratorDriver(
         return Triple(level, channel, seconds)
     }
 
-    private suspend fun start(tone: Tone, seconds: Double, desc: JsonObject): JsonObject {
-        stopOutput()
+    private suspend fun start(tone: Tone, seconds: Double, desc: JsonObject): JsonObject = control.withLock {
+        stopLocked()
         val flag = AtomicBoolean(false)
         stopFlag = flag
         playing = desc
@@ -292,10 +313,15 @@ class GeneratorDriver(
                 if (stopFlag === flag) playing = null
             }
         }
-        return JsonObject(desc + mapOf("playing" to JsonPrimitive(true), "seconds" to JsonPrimitive(seconds)))
+        JsonObject(desc + mapOf("playing" to JsonPrimitive(true), "seconds" to JsonPrimitive(seconds)))
     }
 
     private suspend fun stopOutput() {
+        stopFlag.set(true) // at once, also while a new tone is being set up: a measurement waits for nothing
+        control.withLock { stopLocked() }
+    }
+
+    private suspend fun stopLocked() {
         stopFlag.set(true)
         job?.cancelAndJoin()
         job = null
@@ -310,35 +336,52 @@ class GeneratorDriver(
         val level = (a.num("level") ?: 0.5).coerceIn(0.0, 1.0)
         val channel = a.strOrNull("channel") ?: "both"
         if (channel !in Tone.CHANNELS) throw ActionException("channel must be one of ${Tone.CHANNELS}")
-        stopOutput()
+        val recRate = if (mic.supportsRate(RATE)) RATE else 44100
         val freqs = Tone.logSpaced(f1, f2, points)
-        val total = LEAD + points * DWELL + TAIL
-        val tone = Tone("sine", level, channel, RATE, total - TAIL, Tone.steps(freqs, DWELL), lead = LEAD)
+        // a marker in the middle of the range (where the circuit passes) shows where the tones begin
+        val marker = sqrt(f1 * f2)
+        val total = LEAD + STEPS_AT + points * DWELL + TAIL
+        val steps = Tone.steps(freqs, DWELL)
+        val tone = Tone(
+            "sine", level, channel, RATE, total - TAIL,
+            { t -> if (t < STEPS_AT) marker else steps(t - STEPS_AT) },
+            lead = LEAD,
+            gainAt = { t -> if (t < STEPS_AT) Tone.burst(t, 0.0, MARK) else 1.0 },
+        )
         // the measurement is what plays now: stop and emergency_stop end it (tones and recording)
         val flag = AtomicBoolean(false)
-        stopFlag = flag
-        playing = buildJsonObject { put("frequency_response", true); put("from_hz", f1); put("to_hz", f2); put("points", points) }
+        control.withLock {
+            stopLocked()
+            stopFlag = flag
+            playing = buildJsonObject { put("frequency_response", true); put("from_hz", f1); put("to_hz", f2); put("points", points) }
+        }
         // out and in at once: the recording starts first and runs a little longer
         val rec = try {
-            coroutineScope {
-                val r = async(Dispatchers.Default) { mic.record(total, RATE) { flag.get() } }
-                delay(50)
-                launch(Dispatchers.Default) { sink.play(RATE, total - TAIL, tone::fill) { flag.get() } }
-                r.await()
+            micLock.use {
+                if (flag.get()) throw ActionException("the frequency response was stopped (an emergency stop or stop)")
+                coroutineScope {
+                    val r = async(Dispatchers.Default) { mic.recordRaw(total, recRate) { flag.get() } }
+                    delay(50)
+                    launch(Dispatchers.Default) { sink.play(RATE, total - TAIL, tone::fill) { flag.get() } }
+                    r.await()
+                }
             }
         } finally {
             if (stopFlag === flag) playing = null
         }
         if (flag.get()) throw ActionException("the frequency response was stopped (an emergency stop or stop)")
-        if (rec.size < (RATE * (LEAD + DWELL)).toInt()) throw ActionException("the microphone gave too little sound (${rec.size} samples)")
-        val offset = onset(rec, LEAD)
+        if (rec.size < (recRate * (LEAD + STEPS_AT + DWELL)).toInt()) throw ActionException("the microphone gave too little sound (${rec.size} samples)")
+        val latency = latency(rec, recRate, marker)
+        val shift = latency ?: 0.0
+        val len = ((DWELL - 0.12) * recRate).toInt()
         val out = mutableListOf<Pair<Double, Double>>()
         val floor = mutableListOf<Double>()
         for ((i, f) in freqs.withIndex()) {
             // the middle of each step: the tone has settled, the next has not begun
-            val from = ((LEAD + i * DWELL + 0.08) * RATE).toInt() + offset
-            out += f to Tone.amplitude(rec, from, ((DWELL - 0.12) * RATE).toInt(), f, RATE)
-            floor += Tone.amplitude(rec, (0.05 * RATE).toInt(), ((LEAD - 0.1) * RATE).toInt(), f, RATE)
+            val from = ((LEAD + STEPS_AT + i * DWELL + 0.08 + shift) * recRate).toInt()
+            out += f to Tone.amplitude(rec, from, len, f, recRate)
+            // the input without the tone, over a window as long (the same noise bandwidth)
+            floor += Tone.amplitude(rec, (0.02 * recRate).toInt(), len, f, recRate)
         }
         val top = out.maxOf { it.second }.coerceAtLeast(1e-9)
         return buildJsonObject {
@@ -350,31 +393,38 @@ class GeneratorDriver(
                     put("noise_dbfs", round1(Tone.db(floor[i])))
                 })
             }
-            put("latency_ms", Math.round(offset * 1000.0 / RATE))
+            if (latency != null) put("latency_ms", Math.round(latency * 1000.0)) else put("latency_ms", JsonNull)
             put("level", level)
             put("channel", channel)
             put("sample_rate", RATE)
+            if (recRate != RATE) put("input_sample_rate", recRate)
+            if (latency == null) put("warning", "the marker tone (${marker.roundToInt()} Hz) was not found in the input: is the cable in, the media volume up and the circuit passing it? The levels assume no latency and may be wrong.")
             put("note", "relative_db: against the loudest frequency. The phone's own output and input are part of what is measured: use a headset cable for a circuit; noise_dbfs is the input without the tone.")
         }
     }
 
     private fun round1(v: Double) = Math.round(v * 10) / 10.0
 
-    /** Where the tone starts in the recording, in samples after [lead] (the latency of output and input), 0..0.4 s. */
-    private fun onset(x: ShortArray, lead: Double): Int {
-        val win = RATE / 200 // 5 ms
-        val quiet = (0 until (lead * 0.8 * RATE).toInt().coerceAtMost(x.size)).maxOfOrNull { abs(x[it].toInt()) } ?: 0
-        val threshold = max(quiet * 3, 300)
-        val start = (lead * RATE).toInt()
-        val end = minOf(x.size, start + (0.4 * RATE).toInt())
-        var i = start
-        while (i < end) {
-            var peak = 0
-            for (k in i until minOf(i + win, x.size)) peak = max(peak, abs(x[k].toInt()))
-            if (peak > threshold) return i - start
-            i += win
+    /**
+     * When the marker tone starts in the recording, in seconds after [LEAD] (the latency of output and
+     * input; below 0 when the recording began late); null where it is not clearly above the noise.
+     */
+    private fun latency(x: ShortArray, rate: Int, marker: Double): Double? {
+        val win = (maxOf(0.01, 3 / marker).coerceAtMost(0.04) * rate).toInt()
+        val hop = rate / 1000
+        val noise = Tone.amplitude(x, (0.02 * rate).toInt(), ((LEAD - 0.2) * rate).toInt(), marker, rate)
+        val from = ((LEAD - 0.15) * rate).toInt() - win / 2
+        val to = ((LEAD + MAX_LATENCY) * rate).toInt()
+        val amps = ArrayList<Pair<Int, Double>>()
+        var p = from
+        while (p <= to && p + win <= x.size) {
+            amps += p to Tone.amplitude(x, p, win, marker, rate)
+            p += hop
         }
-        return 0
+        val peak = amps.maxOfOrNull { it.second } ?: return null
+        if (peak < 3e-4 || peak < 6 * noise) return null
+        val first = amps.first { it.second >= peak / 2 }.first
+        return (first + win / 2.0) / rate - LEAD
     }
 
     override suspend fun close() {
@@ -386,6 +436,10 @@ class GeneratorDriver(
         const val RATE = 48000
         const val MAX_S = 600.0
         private const val LEAD = 0.4
+        /** The marker tone after LEAD, then silence until the steps begin (longer than any latency searched). */
+        private const val MARK = 0.05
+        private const val STEPS_AT = 0.35
+        private const val MAX_LATENCY = 0.28
         private const val DWELL = 0.3
         private const val TAIL = 0.6
         const val DESCRIPTION = "A signal output (the phone's headset jack): tones, sweeps and noise for audio circuits; with the microphone, their frequency response."

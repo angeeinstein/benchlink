@@ -172,6 +172,8 @@ object Drivers {
         val listed = PhoneDriver.listedFeatures(dev)
         val parts = LinkedHashMap<String, Driver>()
         var model: String? = null
+        // the microphone driver and the generator's frequency_response record one at a time
+        val micLock = MicrophoneLock()
         for (feature in listed ?: PhoneDriver.DEFAULT_FEATURES) {
             val sub = PhoneDriver.partConfig(dev, feature)
             val part: Driver? = try {
@@ -182,8 +184,8 @@ object Drivers {
                         if (listed == null && src.available().isEmpty() && !src.hasLocation) null else SensorsDriver(id, sub, src)
                     }
                     // frequency_response also records: only with the microphone shared too
-                    "generator" -> GeneratorDriver(id, sub, audioSinkFor(sub), if ("microphone" in (listed ?: PhoneDriver.DEFAULT_FEATURES)) audioSourceFor(PhoneDriver.partConfig(dev, "microphone")) else null)
-                    else -> audioSourceFor(sub).let { src -> model = model ?: src.model; MicrophoneDriver(id, sub, src) }
+                    "generator" -> GeneratorDriver(id, sub, audioSinkFor(sub), if ("microphone" in (listed ?: PhoneDriver.DEFAULT_FEATURES)) audioSourceFor(PhoneDriver.partConfig(dev, "microphone")) else null, micLock)
+                    else -> audioSourceFor(sub).let { src -> model = model ?: src.model; MicrophoneDriver(id, sub, src, micLock) }
                 }
             } catch (e: ConfigException) {
                 if (listed != null) throw e
