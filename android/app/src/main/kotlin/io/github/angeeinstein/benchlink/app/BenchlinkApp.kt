@@ -222,17 +222,6 @@ object Settings {
 
     fun setWebDashboard(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("web_dashboard", on).apply()
 
-    /** The Bluetooth devices the owner allows benchlink to connect to (Phone tab → Bluetooth), upper-case addresses. */
-    fun btAllowed(ctx: Context): Set<String> = prefs(ctx).getStringSet("bt.allowed", null)?.toSet() ?: emptySet()
-
-    fun setBtAllowed(ctx: Context, address: String, allow: Boolean) {
-        val now = btAllowed(ctx).toMutableSet()
-        if (allow) now += address.uppercase() else now -= address.uppercase()
-        prefs(ctx).edit().putStringSet("bt.allowed", now).apply()
-        // switched off: connected no longer
-        if (!allow) PhoneBluetooth.forget(address)
-    }
-
     /** Off after a stop in the app or over ADB: then neither boot nor the watchdog start it. */
     fun enabled(ctx: Context) = prefs(ctx).getBoolean("enabled", true)
 
@@ -353,6 +342,7 @@ class BenchlinkApp : Application() {
     override fun onCreate() {
         super.onCreate()
         OldAndroidTrust.install(this) // before the first connection
+        ActivityStore.install(this) // the Activity tab's list, kept over restarts
         // upload_arb reports (and checks) the permission bits of the file it wrote: the scope's app must read it
         RigolDriver.fileMode = { f -> android.system.Os.stat(f.path).st_mode and 0b111_111_111 }
         // camera devices use the phone's cameras

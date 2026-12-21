@@ -21,9 +21,12 @@ see below) and `serial` (an instrument at the phone's USB port).
 the scope, at the side). On a phone: *This phone* (what it shares, as tiles: a tile's switch decides
 whether benchlink may use the feature at all, it shows the value as sent and Android's permission,
 which a tap asks for; Camera, Tilt and motion, Bluetooth and Sound output open their own page),
-*Instruments* (USB instruments at the phone) and *Dashboard* (the web dashboard itself, see below).
+*Instruments* (USB instruments at the phone), *Activity* (what benchlink did on this phone and who
+asked for it, an AI agent or the dashboard: the last 24 hours, at most 200 entries; older ones are in
+the dashboard's Activity page) and *Dashboard* (the web dashboard itself, see below). While an AI
+agent uses the camera, the microphone or the position, a line under the top bar says so.
 On an instrument such as the scope: its status (this app's devices, a button to the browser, one
-STOP). The top bar has the connection chip (a tap pauses benchlink here, or resumes it), *STOP* for
+STOP) and *Activity*. The top bar has the connection chip (a tap pauses benchlink here, or resumes it), *STOP* for
 this app's devices and the gear for *Settings*: the connection with *Run in the background*, battery
 and notifications; this app's devices (each opens its page with its state, newest log lines and
 *Remove*), pairing and importing; the dashboard; the app's version and its *Log*. The app follows the phone's dark mode, as the dashboard does.
@@ -175,11 +178,14 @@ position (GPS; the dashboard's checkbox *Position*).
 - Nothing is recorded or sent beyond these values; sensors are read only while the agent runs.
 
 **Bluetooth** (Android 5 or later; the phone's feature `bluetooth`, switched on in the This phone tab):
-Claude can scan for Bluetooth devices and, with the devices you switch on in the This phone tab's
-Bluetooth card (*Look for devices* lists them), use Bluetooth LE (services, read, write,
-notifications) and classic serial (SPP) as raw bytes (docs/traits/README.md, `bluetooth/1`).
+AI agents and the dashboard can scan for Bluetooth devices in range and connect to any of them:
+Bluetooth LE (services, read, write, notifications) and classic serial (SPP) as raw bytes
+(docs/traits/README.md, `bluetooth/1`). There is no list of allowed devices: switching Bluetooth on
+is the consent (docs/DEVICE_MODEL.md section 3).
+- The Bluetooth page lists the connections open now, each with *Disconnect*; the Activity tab shows
+  who connected. Pause and STOP disconnect everything.
 - Android 12+ asks for *Nearby devices*; Android 6 to 11 need the position permission for scanning.
-- Writing (`ble_write`, `serial`) is explicit by default: Claude asks first.
+- Writing (`ble_write`, `serial`) is explicit by default: an AI agent asks first.
 - Classic devices (an HC-05 module, an older meter) are paired in Android's Bluetooth settings first.
 
 **Signal output** (the headset jack as a tone generator, Android 5 or later): the phone's feature

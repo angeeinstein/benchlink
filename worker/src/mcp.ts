@@ -37,6 +37,11 @@ export function createServer(env: Env): McpServer {
     const props = getMcpAuthContext()?.props as UserProps | undefined;
     return props?.login ?? "unknown";
   };
+  // the AI agent's name as its OAuth client registered (tokens from before this have none)
+  const client = () => {
+    const props = getMcpAuthContext()?.props as UserProps | undefined;
+    return typeof props?.client === "string" ? props.client : null;
+  };
 
   async function ensureDevice(id: string): Promise<string | null> {
     return (await db.getDevice(env.DB, id)) ? null : `unknown device '${id}'. Use list_devices.`;
@@ -95,7 +100,7 @@ export function createServer(env: Env): McpServer {
             ? "This device has a signal output (a phone's headset jack): play and sweep run in the background until stop; frequency_response (where offered) measures an audio circuit between the jack's output and its microphone input. The output is AC only, about 1 V at most; mind what is connected."
             : "",
           s.manifest.traits?.includes("bluetooth/1")
-            ? "This device has Bluetooth: scan lists devices nearby; only those the owner allowed in the app can be used (ble_services, ble_read, ble_listen; ble_write and serial are writes, explicit by default). Bytes are hex; UUIDs may be short (180f)."
+            ? "This device has Bluetooth: scan lists devices nearby, and any of them can be used (ble_services, ble_read, ble_listen; ble_write and serial are writes, explicit by default). Bytes are hex; UUIDs may be short (180f)."
             : "",
           s.manifest.traits?.includes("measure/1")
             ? "This phone measures on its own (measure/1): measure (waits, up to ~4.5 min; pass timeout_ms of the duration × 1000 + 20000) or measure_start with measure_status / measure_result / measure_stop. Give a preset (measure_presets lists them: stopwatches by sound, shock, camera; drop height; pitch; vibration spectrum; pendulum; spring; elevator; rotation by sound, by camera and flashlight, stroboscope; LED blinking) or your own pipeline of steps (formula, events, timer, stats, frequency, spectrum, slope, smooth, derivative, integral, baseline) over the inputs get_info lists. The phone computes at full rate and returns numbers; ask measure_presets with a name to see a whole pipeline as an example."
@@ -128,10 +133,10 @@ export function createServer(env: Env): McpServer {
       const err = await ensureDevice(device_id);
       if (err) return text(err, true);
       if (action === "emergency_stop") {
-        const r = await emergencyStop(env, device_id, caller(), "call");
+        const r = await emergencyStop(env, device_id, caller(), "call", client());
         return deviceResult(r[device_id]);
       }
-      const r = await hub(env, device_id).call({ deviceId: device_id, action, args: args ?? {}, timeoutMs: timeout_ms, caller: caller(), tool: "call", source: "mcp", confirmed: confirm === true });
+      const r = await hub(env, device_id).call({ deviceId: device_id, action, args: args ?? {}, timeoutMs: timeout_ms, caller: caller(), client: client(), tool: "call", source: "mcp", confirmed: confirm === true });
       return deviceResult(r);
     },
   );
@@ -158,7 +163,7 @@ export function createServer(env: Env): McpServer {
       const one = (cmd: string) => {
         const args: Record<string, unknown> = { command: cmd };
         if (timeout_ms) args.timeout_ms = timeout_ms;
-        return hub(env, device_id).call({ deviceId: device_id, action: "scpi", args, timeoutMs: timeout_ms ? timeout_ms + 1000 : undefined, caller: caller(), tool: "scpi", source: "mcp" });
+        return hub(env, device_id).call({ deviceId: device_id, action: "scpi", args, timeoutMs: timeout_ms ? timeout_ms + 1000 : undefined, caller: caller(), client: client(), tool: "scpi", source: "mcp" });
       };
       if (command !== undefined) return deviceResult(await one(command));
       const r = await scpiBatch(one, commands!, check_errors !== false, stop_on_error !== false);
@@ -180,7 +185,7 @@ export function createServer(env: Env): McpServer {
         const err = await ensureDevice(device_id);
         if (err) return text(err, true);
       }
-      const results = await emergencyStop(env, device_id, caller(), "emergency_stop");
+      const results = await emergencyStop(env, device_id, caller(), "emergency_stop", client());
       const summary = Object.fromEntries(
         Object.entries(results).map(([id, r]) => [id, r.ok ? { ok: true, result: toMcpContent(r.content).map((c) => (c.type === "text" ? c.text : "[image]")).join("\n") } : { ok: false, error: r.error }]),
       );

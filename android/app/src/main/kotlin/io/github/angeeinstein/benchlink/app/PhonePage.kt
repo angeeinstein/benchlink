@@ -221,42 +221,56 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
         }
     }
 
-    // -- Bluetooth: the switch, and which devices Claude may use ------------------------------------
+    // -- Bluetooth: one switch, the connections open now ------------------------------------------
+    /** The list of open connections on the Bluetooth page, filled again by refresh() when it changes. */
+    private var btList: LinearLayout? = null
+
     private fun bluetooth(col: LinearLayout, on: Boolean, toggle: (Boolean) -> Unit) {
         val c = ui.card()
         ui.add(c, ui.title("Bluetooth"), 0)
         val allowedPerm = PhoneBluetooth.hasPermission(a)
-        ui.add(c, ui.switchRow("Bluetooth devices", "scan, Bluetooth LE and serial (SPP), only with the devices allowed below" +
+        ui.add(c, ui.switchRow("Bluetooth devices", "scan, and connect to any device in range: Bluetooth LE and serial (SPP)" +
             if (on && !allowedPerm) " · not allowed yet" else "", on) { toggle(it) }.first)
         if (on) {
             if (!allowedPerm) ui.add(c, ui.button("Allow Bluetooth") { a.askForBluetooth() })
-            ui.add(c, ui.note("Claude may connect only to the devices switched on here. Classic (serial) devices are paired in Android's Bluetooth settings first. Writing to a device is explicit: Claude asks first, unless you allow more in the dashboard."), 10)
-            val bt = PhoneBluetooth(a)
-            val allowed = Settings.btAllowed(a)
-            val known = linkedMapOf<String, io.github.angeeinstein.benchlink.core.BtDevice>()
-            for (d in lastScan) known[d.address] = d
-            for (addr in allowed) if (addr !in known) known[addr] = io.github.angeeinstein.benchlink.core.BtDevice(addr, null, "?")
-            if (known.isEmpty()) ui.add(c, ui.text("No devices yet: look for them (in range and switched on).", 13f, color = Ui.MUT), 10)
-            for (d in known.values.sortedWith(compareBy({ it.address !in allowed }, { -(it.rssi ?: -200) }))) {
-                val sub = listOfNotNull(d.address, d.type.takeIf { it != "?" }, d.rssi?.let { "$it dBm" }, "paired".takeIf { d.paired }).joinToString(" · ")
-                ui.add(c, ui.switchRow(d.name ?: "(no name)", sub, d.address in allowed) { allow -> Settings.setBtAllowed(a, d.address, allow) }.first, 4)
-            }
-            ui.add(c, ui.button("Look for devices") { b ->
-                val problem = bt.problem()
-                if (problem != null) { toast(a, problem); return@button }
-                b.isEnabled = false
-                (b as android.widget.Button).text = "Looking…"
-                a.scope.launch {
-                    try {
-                        lastScan = withContext(Dispatchers.IO) { bt.scan(5.0) }
-                    } catch (e: Exception) {
-                        toast(a, "Bluetooth: ${e.message}")
-                    }
-                    a.rebuild()
-                }
-            })
+            ui.add(c, ui.note("AI agents and the dashboard may look for devices in range and connect to any of them (an ESP32, a sensor, a module); " +
+                "switching this on is the consent. Classic (serial) devices are paired in Android's Bluetooth settings first. " +
+                "Writing to a device is explicit: an AI agent asks first, unless you allow more in the dashboard. Pause or STOP disconnects everything."), 10)
+            ui.add(c, ui.text("Connected now", 14f, bold = true), 14)
+            val list = ui.column()
+            btList = list
+            fillConnections(list)
+            ui.add(c, list, 4)
         }
         ui.add(col, c)
+    }
+
+    private fun fillConnections(list: LinearLayout) {
+        val open = PhoneBluetooth.openConnections()
+        val shown = open.joinToString(",")
+        if (list.tag == shown) return
+        list.tag = shown
+        list.removeAllViews()
+        if (open.isEmpty()) {
+            ui.add(list, ui.text("No device connected.", 13f, color = Ui.MUT), 0)
+            return
+        }
+        for (addr in open) {
+            val row = ui.row()
+            val name = PhoneBluetooth.names[addr]
+            ui.addInRow(row, ui.text(if (name != null) "$name\n$addr" else addr, 13f), weight = 1f)
+            ui.addInRow(row, ui.button("Disconnect") {
+                PhoneBluetooth.disconnectNow(addr)
+                list.tag = null
+                fillConnections(list)
+            }.also { it.contentDescription = "Disconnect $addr" })
+            ui.add(list, row, 4)
+        }
+        if (open.size > 1) ui.add(list, ui.button("Disconnect all") {
+            PhoneBluetooth.disconnectNow(null)
+            list.tag = null
+            fillConnections(list)
+        }, 8)
     }
 
     private fun link(id: String): DeviceLink? = AgentState.links.firstOrNull { it.deviceId == id }
@@ -270,6 +284,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
     }
 
     override fun refresh() {
+        btList?.let { if (it.isAttachedToWindow) fillConnections(it) }
         val now = System.currentTimeMillis()
         for ((id, head) in headers) {
             val l = link(id)
@@ -398,7 +413,5 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
         /** Older single-feature devices (before the phone device): a card each, with their permissions. */
         private val LEGACY = setOf("camera", "sensors", "microphone", "bluetooth")
 
-        /** The devices the last "Look for devices" found (kept while the app runs). */
-        @Volatile var lastScan: List<io.github.angeeinstein.benchlink.core.BtDevice> = emptyList()
     }
 }

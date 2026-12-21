@@ -258,7 +258,8 @@ A device answers a hub message it cannot understand with `error` code `bad_messa
   "id": "r-6f1c2a9e",
   "action": "get_waveform",
   "args": { "channel": "CHAN1", "output": "summary" },
-  "timeout_ms": 30000
+  "timeout_ms": 30000,
+  "by": { "source": "mcp", "user": "octocat", "client": "Claude" }
 }
 ```
 
@@ -267,6 +268,11 @@ A device answers a hub message it cannot understand with `error` code `bad_messa
   type, required, enum). The device should still validate.
 - `timeout_ms`: how long the hub waits for the complete response. After that the hub answers the
   caller with a timeout, sends `cancel` (section 3.7) and ignores late responses for this id.
+- `by` (optional): who sent the request, for the device's own activity list (the app's Activity
+  tab). `source` is `mcp` (an AI agent) or `dashboard` (a person in the dashboard); `user` is the
+  person's login; `client` the AI agent's name as its OAuth client registered (`mcp` only, when
+  known). Each at most 100 characters. A device must not decide anything on it: the hub has
+  already checked the access.
 
 The hub sends **one request at a time** per device (FIFO queue). The only exception is
 `emergency_stop`, which is sent immediately, even while another request is outstanding. A device

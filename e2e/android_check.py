@@ -183,15 +183,15 @@ def screenshots() -> None:
     adb("shell", "am", "start", "-n", "io.github.angeeinstein.benchlink/.app.MainActivity")
     time.sleep(3)
     level = adb("shell", "getprop", "ro.build.version.sdk").strip()
-    for tab in ("Phone", "Dashboard", "Log", "Settings"):
-        node = next((n for n in re.findall(r"<node [^>]*>", ui_dump()) if f'text="{tab}"' in n), None)
+    for tab in ("This phone", "Instruments", "Activity", "Dashboard", "Settings"):
+        node = next((n for n in re.findall(r"<node [^>]*>", ui_dump()) if f'content-desc="{tab}"' in n), None)
         if node is None:
             continue
         x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
         adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
         time.sleep(2)
         png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout
-        with open(os.path.join(shots, f"api{level}-{tab.lower()}.png"), "wb") as f:
+        with open(os.path.join(shots, f"api{level}-{tab.lower().replace(' ', '-')}.png"), "wb") as f:
             f.write(png)
 
 
@@ -350,9 +350,9 @@ try:
         return False
 
     # the app's tabs (a bar at the bottom on a phone): the camera's test picture is in the Phone tab
-    tabs = wait_for(lambda: all(re.search(f'content-desc="{t}"', app_ui[0]) for t in ("This phone", "Instruments", "Dashboard", "Settings"))
+    tabs = wait_for(lambda: all(re.search(f'content-desc="{t}"', app_ui[0]) for t in ("This phone", "Instruments", "Activity", "Dashboard", "Settings"))
                     or not ui_has(r'content-desc="Settings"'), 30)
-    check("app: the tabs This phone, Instruments and Dashboard are there, Settings behind the gear", tabs,
+    check("app: the tabs This phone, Instruments, Activity and Dashboard are there, Settings behind the gear", tabs,
           " | ".join(re.findall(r'(?:text|content-desc)="([^"]+)"', app_ui[0]))[:600])
     wait_for(lambda: ui_has(r'content-desc="This phone"', tap=True), 30)
 
@@ -523,6 +523,11 @@ try:
     check("link: after Connect the new phone device comes online, next to the others",
           wait_for(lambda: call("get_info", device=LINK).get("ok") is True, 90), json.dumps(call("get_info", device=LINK))[:300])
     check("link: the scope keeps working", wait_for(lambda: call("identify").get("ok") is True, 60))
+
+    # the Activity tab: what benchlink did on this phone, and who asked (here the dashboard: get_info just now)
+    listed = wait_for(lambda: ui_has(r'content-desc="Activity"', tap=True) and wait_for(lambda: ui_has(r'text="get_info'), 10), 60)
+    check("activity: the Activity tab lists the requests and who sent them (the dashboard)",
+          listed and re.search(r'text="Dashboard \(', app_ui[0]) is not None, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
 
     # removing one device in the app's Settings (after asking): it goes offline, the others run on
     def link_online() -> bool:

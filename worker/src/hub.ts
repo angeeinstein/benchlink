@@ -39,6 +39,8 @@ import {
   validateManifest,
   validateScpiCommand,
   type CallSource,
+  type RequestBy,
+  requestBy,
   type EventLevel,
   type TelemetryResult,
   type TelemetrySample,
@@ -117,6 +119,8 @@ export interface CallInput {
   source: CallSource;
   /** The caller explicitly confirmed an action with access "explicit". */
   confirmed?: boolean;
+  /** The MCP client's name (as it registered, e.g. "Claude"), when known. */
+  client?: string | null;
   /** Do not keep the result in the measurement history (e.g. auto-refreshed dashboard screenshots). */
   noHistory?: boolean;
 }
@@ -698,7 +702,7 @@ export class DeviceHub extends DurableObject<Env> {
     }
 
     if (input.action === "emergency_stop") {
-      return this.send(ws, "emergency_stop", {}, ESTOP_TIMEOUT_MS);
+      return this.send(ws, "emergency_stop", {}, ESTOP_TIMEOUT_MS, requestBy(input));
     }
     if (mutating) {
       const row = await db.getDevice(this.env.DB, input.deviceId);
@@ -725,7 +729,7 @@ export class DeviceHub extends DurableObject<Env> {
       }
       const sock = this.activeSocket();
       if (!sock) return fail(`device '${input.deviceId}' went offline`);
-      return this.send(sock, input.action, args, timeout);
+      return this.send(sock, input.action, args, timeout, requestBy(input));
     });
   }
 
@@ -1073,7 +1077,7 @@ export class DeviceHub extends DurableObject<Env> {
     }
   }
 
-  private send(ws: WebSocket, action: string, args: Record<string, unknown>, timeoutMs: number): Promise<Omit<DeviceResult, "duration_ms">> {
+  private send(ws: WebSocket, action: string, args: Record<string, unknown>, timeoutMs: number, by?: RequestBy): Promise<Omit<DeviceResult, "duration_ms">> {
     const id = randomId();
     return new Promise((resolve) => {
       const p: Pending = {
@@ -1090,7 +1094,7 @@ export class DeviceHub extends DurableObject<Env> {
       };
       this.pending.set(id, p);
       try {
-        ws.send(JSON.stringify({ type: "request", id, action, args, timeout_ms: timeoutMs }));
+        ws.send(JSON.stringify({ type: "request", id, action, args, timeout_ms: timeoutMs, ...(by ? { by } : {}) }));
       } catch (e) {
         this.finish(p, fail(`could not send to device: ${String(e)}`));
       }

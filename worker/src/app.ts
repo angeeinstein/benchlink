@@ -112,12 +112,19 @@ app.get("/callback", async (c) => {
     console.log(`MCP login refused for GitHub user ${user.login}`);
     return html(messagePage("benchlink", `GitHub user ${user.login} is not allowed to use this benchlink.`), 403, resumed.headers);
   }
+  // the AI agent's name (its OAuth client), so a device can say who used it (PROTOCOL.md 3.4)
+  let client: string | null = null;
+  try {
+    client = (await provider.describeConsent(resumed.request)).clientName || null;
+  } catch {
+    client = null;
+  }
   const { redirectTo } = await provider.completeAuthorization({
     request: resumed.request,
     userId: user.login,
     metadata: { label: user.login },
     scope: resumed.request.scope,
-    props: { login: user.login, name: user.name },
+    props: { login: user.login, name: user.name, ...(client ? { client: client.slice(0, 100) } : {}) },
   });
   return redirect(redirectTo, resumed.headers);
 });

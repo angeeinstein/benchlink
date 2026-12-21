@@ -15,7 +15,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-/** Bluetooth for Claude: scanning, only allowed devices, raw bytes in and out, writes explicit. */
+/** Bluetooth for AI agents: scanning, any device in range, raw bytes in and out, writes explicit. */
 class BluetoothDriverTest {
     private fun cfg() = DeviceConfig("bt", "k", "bluetooth", buildJsonObject { put("options", buildJsonObject { put("backend", "sim") }) })
     private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
@@ -23,24 +23,24 @@ class BluetoothDriverTest {
     private val thermo = SimBluetooth.THERMO
     private val serial = SimBluetooth.SERIAL
 
-    @Test fun aScanListsDevicesAndWhichAreAllowed() = runBlocking<Unit> {
+    @Test fun aScanListsDevicesStrongestFirst() = runBlocking<Unit> {
         val d = BluetoothDriver("bt", cfg(), SimBluetooth())
         val r = data(d.handle("scan", args("""{"seconds": 1}""")))
         val devs = r["devices"]!!.jsonArray.map { it.jsonObject }
-        assertEquals(listOf(thermo, serial), devs.map { it["address"]!!.jsonPrimitive.content }) // the allowed one first
-        assertTrue(devs[0]["allowed"]!!.jsonPrimitive.boolean && !devs[1]["allowed"]!!.jsonPrimitive.boolean)
+        assertEquals(listOf(thermo, serial), devs.map { it["address"]!!.jsonPrimitive.content })
+        assertTrue(devs.none { "allowed" in it })
         assertEquals("01 02", devs[0]["manufacturer_data"]!!.jsonObject["0x0499"]!!.jsonPrimitive.content)
     }
 
-    @Test fun onlyAllowedDevicesCanBeUsed() = runBlocking<Unit> {
+    @Test fun anyDeviceInRangeCanBeUsedButTheAddressIsChecked() = runBlocking<Unit> {
+        // no list of allowed devices: Bluetooth switched on in the app is the consent (DEVICE_MODEL.md section 3)
         val d = BluetoothDriver("bt", cfg(), SimBluetooth())
-        val e = assertFailsWith<ActionException> { d.handle("serial", args("""{"address": "$serial", "text": "hi"}""")) }
-        assertTrue("not allowed" in e.message!!, e.message)
+        assertEquals("hi", data(d.handle("serial", args("""{"address": "$serial", "text": "hi"}""")))["text"]!!.jsonPrimitive.content)
         assertFailsWith<ActionException> { d.handle("ble_read", args("""{"address": "nope", "service": "181a", "characteristic": "2a6e"}""")) }
     }
 
     @Test fun servicesReadWriteListenAndSerial() = runBlocking<Unit> {
-        val bt = SimBluetooth(setOf(thermo, serial))
+        val bt = SimBluetooth()
         val d = BluetoothDriver("bt", cfg(), bt)
         val s = data(d.handle("ble_services", args("""{"address": "${thermo.lowercase()}"}""")))
         assertEquals("2a6e", s["services"]!!.jsonArray[0].jsonObject["characteristics"]!!.jsonArray[0].jsonObject["uuid"]!!.jsonPrimitive.content)
