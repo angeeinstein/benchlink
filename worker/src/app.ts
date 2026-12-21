@@ -832,13 +832,48 @@ app.post(INSTRUMENT_PATH, async (c) => {
   return noStoreJson({ ok: true, device_id: deviceId, label: req.label, key: key.key, gateway_id: gw.id });
 });
 
+/**
+ * A gateway takes over an instrument whose key it holds (the phone paired again: the instruments it
+ * runs move to its new identity, before the old one is deleted with what is still behind it).
+ */
+app.post(INSTRUMENT_PATH + "/adopt", async (c) => {
+  const text = await c.req.text();
+  if (text.length > 4096) return noStoreJson({ ok: false, error: "request too large" }, 413);
+  const gw = await gatewayOf(c);
+  if (gw instanceof Response) return gw;
+  let body: { key?: unknown } = {};
+  try {
+    body = JSON.parse(text) as { key?: unknown };
+  } catch {
+    body = {};
+  }
+  const found = typeof body.key === "string" ? await db.lookupKey(c.env.DB, body.key) : null;
+  const dev = found ? await db.getDevice(c.env.DB, found.device_id) : null;
+  if (!dev) return noStoreJson({ ok: false, error: "key: the instrument's own device key" }, 400);
+  if (dev.id === gw.id) return noStoreJson({ ok: false, error: "a gateway cannot be its own instrument" }, 400);
+  if ((await db.listInstruments(c.env.DB, dev.id)).length) return noStoreJson({ ok: false, error: `${dev.id} has instruments of its own` }, 409);
+  if (dev.gateway_id !== gw.id) {
+    if ((await db.listInstruments(c.env.DB, gw.id)).length >= MAX_INSTRUMENTS) {
+      return noStoreJson({ ok: false, error: `${gw.id} has ${MAX_INSTRUMENTS} instruments already: remove one first` }, 409);
+    }
+    await db.setGateway(c.env.DB, dev.id, gw.id);
+    await db.writeAudit(c.env.DB, {
+      caller: `device:${gw.id}`, tool: "device", device_id: dev.id, action: "adopt_instrument",
+      args: JSON.stringify({ from: dev.gateway_id }), ok: true, error: null, duration_ms: 0,
+    });
+  }
+  return noStoreJson({ ok: true, device_id: dev.id, gateway_id: gw.id });
+});
+
 /** A gateway removes one of its instruments: the device, its keys and its history go. */
 app.delete(INSTRUMENT_PATH + "/:id", async (c) => {
   const gw = await gatewayOf(c);
   if (gw instanceof Response) return gw;
   const id = c.req.param("id") ?? "";
   const dev = DEVICE_ID_RE.test(id) ? await db.getDevice(c.env.DB, id) : null;
-  if (!dev || dev.gateway_id !== gw.id) return noStoreJson({ ok: false, error: `${id} is not an instrument of ${gw.id}` }, 404);
+  // gone already (404) is not the same as someone else's device (403): only the first is "removed"
+  if (!dev) return noStoreJson({ ok: false, error: `there is no device ${id} (deleted already?)` }, 404);
+  if (dev.gateway_id !== gw.id) return noStoreJson({ ok: false, error: `${id} is not an instrument of ${gw.id}: delete it in the dashboard` }, 403);
   await hub(c.env, id).reset();
   await db.deleteDevice(c.env.DB, id);
   await db.writeAudit(c.env.DB, { caller: `device:${gw.id}`, tool: "device", device_id: id, action: "remove_instrument", args: "{}", ok: true, error: null, duration_ms: 0 });

@@ -79,6 +79,11 @@ export async function createDevice(db: D1Database, id: string, label: string, by
   await db.prepare("INSERT INTO devices (id, label, created_by, gateway_id) VALUES (?, ?, ?, ?)").bind(id, label, by, gatewayId).run();
 }
 
+/** The phone or PC [id] is reached through from now on. */
+export async function setGateway(db: D1Database, id: string, gatewayId: string | null): Promise<void> {
+  await db.prepare("UPDATE devices SET gateway_id = ? WHERE id = ?").bind(gatewayId, id).run();
+}
+
 /** The instruments a gateway added (docs/DEVICE_MODEL.md section 2). */
 export async function listInstruments(db: D1Database, gatewayId: string): Promise<string[]> {
   const r = await db.prepare("SELECT id FROM devices WHERE gateway_id = ? ORDER BY id").bind(gatewayId).all<{ id: string }>();

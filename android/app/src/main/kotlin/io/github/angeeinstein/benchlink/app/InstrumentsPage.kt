@@ -183,16 +183,19 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
             .setPositiveButton("Stop sharing") { _, _ ->
                 val app = a.applicationContext
                 AppScope.io.launch {
-                    val error = try {
+                    val text = try {
                         val cfg = Settings.loadFile(app)
-                        cfg.devices.firstOrNull { it.driver == "phone" }?.let { InstrumentLink.remove(cfg.hubUrl, it.key, id) }
+                        val phone = cfg.devices.firstOrNull { it.driver == "phone" }
+                        // false: not this phone's (added with a key from the dashboard), so not deleted in benchlink
+                        val deleted = phone != null && InstrumentLink.remove(cfg.hubUrl, phone.key, id)
                         Settings.removeDevice(app, id)
-                        null
+                        if (deleted) "$id: no longer shared, deleted in benchlink"
+                        else "$id: removed from this app; it was added in the dashboard, delete it there (Devices, $id, Manage)"
                     } catch (e: Exception) {
-                        e.message ?: e.javaClass.simpleName
+                        "$id: ${e.message ?: e.javaClass.simpleName}"
                     }
                     withContext(Dispatchers.Main) {
-                        toast(app, if (error == null) "$id: no longer shared" else "$id: $error")
+                        toast(app, text)
                         if (!a.isDestroyed) a.handler.postDelayed({ a.rebuild() }, 300)
                     }
                 }

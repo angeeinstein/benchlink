@@ -52,12 +52,30 @@ class InstrumentLinkTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"ok":true}"""))
             server.enqueue(MockResponse().setResponseCode(404).setBody("""{"ok":false,"error":"not an instrument"}"""))
+            server.enqueue(MockResponse().setResponseCode(403).setBody("""{"ok":false,"error":"not an instrument of galaxy"}"""))
             server.enqueue(MockResponse().setResponseCode(401).setBody("""{"ok":false,"error":"send this device's own key"}"""))
             server.start()
-            InstrumentLink.remove(hub(server), phoneKey, "rd6024")
+            assertTrue(InstrumentLink.remove(hub(server), phoneKey, "rd6024"))
             assertEquals("DELETE ${InstrumentLink.PATH}/rd6024", server.takeRequest().let { "${it.method} ${it.path}" })
-            InstrumentLink.remove(hub(server), phoneKey, "rd6024") // gone already
-            assertFailsWith<ConfigException> { InstrumentLink.remove(hub(server), phoneKey, "rd6024") }
+            assertTrue(InstrumentLink.remove(hub(server), phoneKey, "rd6024")) // gone already
+            // added with a key from the dashboard: not this phone's to delete, and not reported as deleted
+            assertEquals(false, InstrumentLink.remove(hub(server), phoneKey, "rd6024"))
+            val e = assertFailsWith<ConfigException> { InstrumentLink.remove(hub(server), phoneKey, "rd6024") }
+            assertTrue("own key" in e.message!!, e.message)
+        }
+    }
+
+    @Test fun aNewPhoneTakesOverItsInstruments() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"ok":true,"device_id":"rd6024","gateway_id":"galaxy-2"}"""))
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"ok":false,"error":"key: the instrument's own device key"}"""))
+            server.start()
+            InstrumentLink.adopt(hub(server), phoneKey, key)
+            val req = server.takeRequest()
+            assertEquals("POST ${InstrumentLink.PATH}/adopt", "${req.method} ${req.path}")
+            assertEquals("Bearer $phoneKey", req.getHeader("Authorization"))
+            assertEquals(key, Json.parseToJsonElement(req.body.readUtf8()).jsonObject["key"]!!.jsonPrimitive.content)
+            assertFailsWith<ConfigException> { InstrumentLink.adopt(hub(server), phoneKey, "x".repeat(20)) }
         }
     }
 

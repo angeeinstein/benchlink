@@ -47,13 +47,33 @@ object InstrumentLink {
         return Added(id, key, o.strOrNull("label").orEmpty())
     }
 
-    /** Deletes the instrument [id] in benchlink (gone already: fine). Blocking. */
-    fun remove(hubUrl: String, gatewayKey: String, id: String, http: OkHttpClient = client) {
+    /**
+     * Deletes the instrument [id] in benchlink: true when it is gone (also when it was gone already),
+     * false when it is not this gateway's (added with a key from the dashboard: deleted there). Blocking.
+     */
+    fun remove(hubUrl: String, gatewayKey: String, id: String, http: OkHttpClient = client): Boolean {
         val (code, text) = send(Request.Builder().url(url(hubUrl) + "/" + id).header("Authorization", "Bearer $gatewayKey").delete().build(), http)
-        if (code == 200 || code == 404) return
-        val o = try { Json.parseToJsonElement(text) as? JsonObject } catch (e: Exception) { null }
-        throw ConfigException((o?.get("error") as? JsonPrimitive)?.content ?: "benchlink answered HTTP $code")
+        return when (code) {
+            200, 404 -> true
+            403 -> false
+            else -> throw ConfigException(errorOf(text) ?: "benchlink answered HTTP $code")
+        }
     }
+
+    /**
+     * This gateway takes over the instrument whose key is [instrumentKey] (the phone paired again: its
+     * instruments move to the new phone before the old one is deleted). Blocking.
+     */
+    fun adopt(hubUrl: String, gatewayKey: String, instrumentKey: String, http: OkHttpClient = client) {
+        val body = JsonObject(mapOf("key" to JsonPrimitive(instrumentKey)))
+        val (code, text) = send(Request.Builder().url(url(hubUrl) + "/adopt").header("Authorization", "Bearer $gatewayKey")
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build(), http)
+        if (code != 200) throw ConfigException(errorOf(text) ?: "benchlink answered HTTP $code")
+    }
+
+    private fun errorOf(text: String) = try {
+        ((Json.parseToJsonElement(text) as? JsonObject)?.get("error") as? JsonPrimitive)?.content
+    } catch (e: Exception) { null }
 
     private fun send(req: Request, http: OkHttpClient): Pair<Int, String> = try {
         http.newCall(req).execute().use { it.code to (it.body?.string() ?: "") }

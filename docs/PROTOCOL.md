@@ -116,9 +116,16 @@ Content-Type: application/json
   instruments); `409` when the gateway has 16 instruments already; `400` without a name.
 
 `DELETE /device/connect/instrument/<device_id>` with the same header removes one of the gateway's
-own instruments (`404` for any other device): the device, its keys and its history. Deleting the
-gateway in the dashboard deletes its instruments too. The dashboard and `list_devices` show an
-instrument's `gateway_id`.
+own instruments: the device, its keys and its history. `404` when there is no such device (gone
+already), `403` when it is not this gateway's instrument (for example one added with a key from the
+dashboard: it is deleted there). Deleting the gateway in the dashboard deletes its instruments too.
+The dashboard and `list_devices` show an instrument's `gateway_id`.
+
+`POST /device/connect/instrument/adopt` with the same header and `{ "key": "<the instrument's key>" }`
+moves an instrument to this gateway. The benchlink app does this after pairing again with the same
+benchlink, for the instruments it runs, so that deleting the old phone does not delete them. `400`
+for a key that is not a device's (or the gateway's own), `409` for a device that has instruments of
+its own or when the gateway has 16 already.
 
 ---
 

@@ -232,6 +232,18 @@ class MainActivity : Activity() {
                         Settings.forgetChoices(app, plan.replacesPhones.filter { it != paired.deviceId })
                     }
                 }
+                // the same benchlink: the instruments behind this phone move to its new identity, so
+                // deleting the old phone in the dashboard does not take them along (docs/PROTOCOL.md 2.2)
+                if (plan.replacesHub == null) {
+                    val kept = try { io.github.angeeinstein.benchlink.core.Config.parse(plan.text, env = { null }).devices } catch (e: ConfigException) { emptyList() }
+                    for (d in kept.filter { it.driver in Settings.USB_DRIVERS && it.key.isNotEmpty() }) {
+                        try {
+                            io.github.angeeinstein.benchlink.core.InstrumentLink.adopt(target.hubUrl, paired.key, d.key)
+                        } catch (e: ConfigException) {
+                            io.github.angeeinstein.benchlink.core.Log.w("benchlink.pair", "${d.id} stays behind the old phone: ${e.message}")
+                        }
+                    }
+                }
                 Result.success(paired)
             } catch (e: ConfigException) {
                 Result.failure(e)
