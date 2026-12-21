@@ -50,6 +50,8 @@ export interface DeviceSummary {
   /** Declared telemetry channels (name, unit, label) from the manifest. */
   telemetry_channels: { name: string; unit?: string; label?: string }[];
   last_alert: DeviceStatus["last_alert"];
+  /** The device it is reached through (a phone or PC agent that added it), null for one of its own. */
+  gateway_id: string | null;
 }
 
 /** All devices, or only `onlyId` (an empty list if it does not exist). */
@@ -80,6 +82,7 @@ export async function listDeviceSummaries(env: Env, onlyId?: string): Promise<De
       telemetry_latest: s?.telemetry_latest ?? null,
       telemetry_channels: s?.manifest?.telemetry ?? [],
       last_alert: s?.last_alert ?? null,
+      gateway_id: r.gateway_id ?? null,
     };
   });
 }

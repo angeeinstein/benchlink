@@ -44,16 +44,17 @@ export function DevicesPage() {
         </div>
       )}
       <div class="cards">
-        {devices.map((d) => {
+        {byGateway(devices).map((d) => {
           const chans = d.telemetry_channels.length ? d.telemetry_channels : Object.keys(d.telemetry_latest?.values ?? {}).map((name) => ({ name }));
           return (
-            <section class="card dev" data-device={d.id}>
+            <section class={"card dev" + (d.gateway_id ? " child" : "")} data-device={d.id} data-gateway={d.gateway_id ?? undefined}>
               <div class="head">
                 <span class={"dot" + (d.online ? " on" : "")} title={d.online ? "online" : "offline"} />
                 {/* the label (a person's name for it) is the title; the id (Claude's name for it) below */}
                 <a href={"/app/devices/" + encodeURIComponent(d.id)}>{d.label || d.id}</a>
                 {d.read_only && <span class="mut" style="font-size:12px">read-only</span>}
               </div>
+              {d.gateway_id && <div class="mut small via">via <a href={"/app/devices/" + encodeURIComponent(d.gateway_id)}>{d.gateway_id}</a></div>}
               <div class="meta mut">{d.label && <span class="mono">{d.id}</span>}{d.label && " · "}{[d.vendor && d.model ? d.vendor + " " + d.model : d.model].filter(Boolean).join(" · ")}
                 {d.model && " · "}{d.online ? <span class="ok">online</span> : d.last_seen ? <>offline, seen {ago(d.last_seen)}</> : <>waiting for its first connection</>}</div>
               {d.last_image_id != null && <img class="thumb" src={imageUrl(d.id, d.last_image_id)} alt={"last picture of " + d.id} loading="lazy" />}
@@ -79,6 +80,13 @@ export function DevicesPage() {
 }
 
 /** Adding a device: one with the benchlink app pairs (a QR code); everything else gets a device key. */
+/** Instruments right after the phone or PC they are plugged into (docs/DEVICE_MODEL.md section 2). */
+export function byGateway<T extends { id: string; gateway_id: string | null }>(devices: T[]): T[] {
+  const ids = new Set(devices.map((d) => d.id));
+  const top = devices.filter((d) => !d.gateway_id || !ids.has(d.gateway_id));
+  return top.flatMap((g) => [g, ...devices.filter((d) => d.gateway_id === g.id)]);
+}
+
 function AddDevice({ onAdded, onPaired, onCancel }: { onAdded: (k: NewKeyInfo) => void; onPaired: (id: string) => void; onCancel: () => void }) {
   const [kind, setKind] = useState<"app" | "key">("app");
   return (

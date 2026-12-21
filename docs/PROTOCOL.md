@@ -95,6 +95,31 @@ Content-Type: application/json
 The path is below `/device/connect`, so it is reachable where devices are let through Cloudflare
 Access (docs/SETUP.md).
 
+### 2.2 Instruments behind a gateway
+
+An instrument plugged into a phone (USB serial, USBTMC) or reached by a PC is its own device in
+benchlink, with the phone or PC as its **gateway** (docs/DEVICE_MODEL.md section 2). The gateway
+adds it with **its own** device key; no step in the dashboard:
+
+```
+POST https://<hub-host>/device/connect/instrument
+Authorization: Bearer <the gateway's device key>
+Content-Type: application/json
+
+{ "name": "RD6024", "label": "Riden RD6024, Modbus RTU, 115200 baud" }
+```
+
+- `200` `{ "ok": true, "device_id": "rd6024", "label": "…", "key": "<the instrument's key>", "gateway_id": "galaxy-s24-ultra" }`:
+  the id comes from `name` as in section 2.1. The instrument connects with its own key as any
+  device (section 2); the gateway runs that connection for it.
+- `401` without a valid device key; `403` when the key is an instrument's (no instruments of
+  instruments); `409` when the gateway has 16 instruments already; `400` without a name.
+
+`DELETE /device/connect/instrument/<device_id>` with the same header removes one of the gateway's
+own instruments (`404` for any other device): the device, its keys and its history. Deleting the
+gateway in the dashboard deletes its instruments too. The dashboard and `list_devices` show an
+instrument's `gateway_id`.
+
 ---
 
 ## 3. Messages

@@ -63,10 +63,15 @@ A configuration from before the app's switches that lists `features = [...]` is 
 the switches' first state. `get_info` answers with one section per feature (`camera`, `sensors`,
 `microphone`), and `emergency_stop` stops all of them at once (the light off, a recording stopped).
 
-**USB instruments** (a power supply on a USB serial adapter, see *USB serial* below) stay devices of
-their own: an instrument, not a part of the phone. The *Instruments* tab lists them with a switch each,
-the adapter they use and their settings (baud rate, SCPI, emergency stop commands), and asks to
-allow a newly connected adapter.
+**USB instruments** (a power supply on a USB serial adapter, see *USB serial* below) are devices of
+their own in benchlink, with this phone as their gateway (docs/DEVICE_MODEL.md section 2; the
+dashboard shows them "via" the phone). Plug one in, allow it, and tap **Share with benchlink…** in
+the *Instruments* tab: a name, a note on what it is (for AI agents, e.g. "Riden RD6024, Modbus
+RTU"), for a serial adapter the baud rate and whether it speaks SCPI. The app adds it to benchlink
+with the phone's own key (docs/PROTOCOL.md section 2.2), no step in the dashboard. The tab lists
+the shared ones with a switch each, the adapter they use, their settings (baud rate, SCPI,
+emergency stop commands) and **Stop sharing** (deletes it in benchlink). Deleting the phone in the
+dashboard deletes its instruments too.
 
 The older single-feature devices (`driver = "camera"`, `"sensors"`, `"microphone"`) still work; to
 move one to the phone device, create a new key for it in the dashboard (*Manage* → *New key*), choose
@@ -227,14 +232,14 @@ whenever the phone shares its sensors, microphone or camera, in their own catego
 
 **USBTMC instruments** (Rigol, Siglent, Keysight and others that offer SCPI over a plain USB cable;
 on the phone's USB port through an OTG adapter): a device of its own, `driver = "usbtmc"`
-(dashboard: *USBTMC instrument on a phone's USB port*; open its link on the phone). It offers the
+(Instruments tab, *Share with benchlink…*). It offers the
 same as a SCPI serial instrument: `scpi`, `identify` and `emergency_stop_commands`. Android asks
 once whether benchlink may use the instrument (Instruments tab, *Allow USB device*); the Instruments tab has a
 switch and the stop commands for it. `usb = "VID:PID"` picks one of several.
 
 **USB serial** (an instrument, a microcontroller board or a logger on the phone's USB port, with a
 USB serial adapter and an OTG cable, Android 5 or later): a device with `driver = "serial"`
-(dashboard: *Serial instrument on a phone's USB port*); options `baud` (9600), `data_bits`,
+(Instruments tab, *Share with benchlink…*); options `baud` (9600), `data_bits`,
 `parity`, `stop_bits`, `usb` (`"VID:PID"` of the adapter; default the first one found), `scpi`
 (default true) and `emergency_stop_commands`.
 

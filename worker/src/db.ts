@@ -7,6 +7,8 @@ export interface DeviceRow {
   kind: string;
   model: string;
   created_at: string;
+  /** The device it is reached through (a phone or PC agent that added it), null for a device of its own. */
+  gateway_id: string | null;
 }
 
 export interface KeyRow {
@@ -65,16 +67,22 @@ export async function sha256Hex(text: string): Promise<string> {
 // -- devices -----------------------------------------------------------------------------------
 
 export async function listDevices(db: D1Database): Promise<DeviceRow[]> {
-  const r = await db.prepare("SELECT id, label, read_only, kind, model, created_at FROM devices ORDER BY id").all<DeviceRow>();
+  const r = await db.prepare("SELECT id, label, read_only, kind, model, created_at, gateway_id FROM devices ORDER BY id").all<DeviceRow>();
   return r.results;
 }
 
 export async function getDevice(db: D1Database, id: string): Promise<DeviceRow | null> {
-  return db.prepare("SELECT id, label, read_only, kind, model, created_at FROM devices WHERE id = ?").bind(id).first<DeviceRow>();
+  return db.prepare("SELECT id, label, read_only, kind, model, created_at, gateway_id FROM devices WHERE id = ?").bind(id).first<DeviceRow>();
 }
 
-export async function createDevice(db: D1Database, id: string, label: string, by: string): Promise<void> {
-  await db.prepare("INSERT INTO devices (id, label, created_by) VALUES (?, ?, ?)").bind(id, label, by).run();
+export async function createDevice(db: D1Database, id: string, label: string, by: string, gatewayId: string | null = null): Promise<void> {
+  await db.prepare("INSERT INTO devices (id, label, created_by, gateway_id) VALUES (?, ?, ?, ?)").bind(id, label, by, gatewayId).run();
+}
+
+/** The instruments a gateway added (docs/DEVICE_MODEL.md section 2). */
+export async function listInstruments(db: D1Database, gatewayId: string): Promise<string[]> {
+  const r = await db.prepare("SELECT id FROM devices WHERE gateway_id = ? ORDER BY id").bind(gatewayId).all<{ id: string }>();
+  return r.results.map((x) => x.id);
 }
 
 export async function deleteDevice(db: D1Database, id: string): Promise<void> {

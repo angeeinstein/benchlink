@@ -86,6 +86,7 @@ export function DevicePage({ id }: { id: string }) {
         <div class="row" style="justify-content:space-between;align-items:flex-start">
           <div style="min-width:0;flex:1">
             <h1 class="devtitle"><span class={"dot" + (online ? " on" : "")} />{d.device.label || id} {d.device.label && <span class="mut lbl mono">{id}</span>}</h1>
+            {d.device.gateway_id && <div class="mut small via" data-via={d.device.gateway_id}>via <a href={"/app/devices/" + encodeURIComponent(d.device.gateway_id)}>{d.device.gateway_id}</a>: plugged into it</div>}
             <div class="mut meta">
               {online ? <span class="ok">online{d.device.connected_since ? " since " + ago(d.device.connected_since) : ""}</span> : <span class="bad">offline · seen {ago(d.device.last_seen)}</span>}
               {m ? ` · ${m.vendor} ${m.model}` : " · waiting for its first connection"}{m?.kind ? ` · ${human(m.kind)}` : ""}

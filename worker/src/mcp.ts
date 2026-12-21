@@ -50,7 +50,7 @@ export function createServer(env: Env): McpServer {
   server.registerTool(
     "list_devices",
     {
-      description: "List the lab devices connected to benchlink: id, kind, model, online state, last_seen and read-only flag.",
+      description: "List the lab devices connected to benchlink: id, kind, model, online state, last_seen, read-only flag, and gateway_id: the phone or PC an instrument is plugged into (null for a device of its own).",
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true },
     },

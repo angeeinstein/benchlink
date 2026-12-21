@@ -19,6 +19,8 @@ export interface DeviceSummary {
   telemetry_latest: { t: string; values: Record<string, number | null> } | null;
   telemetry_channels: Channel[];
   last_alert: Alert | null;
+  /** The phone or PC an instrument is plugged into; null for a device of its own. */
+  gateway_id: string | null;
 }
 export interface AuditRow { id: number; ts: string; caller: string; device_id: string; tool: string; action: string; args: string; ok: boolean | number; error: string | null; duration_ms: number }
 export interface EventRow { device_id: string; ts: string; name: string; level?: string; data: unknown }
@@ -31,7 +33,7 @@ export interface ActionSpec { name: string; description: string; input_schema: J
 export interface Manifest { vendor: string; model: string; kind: string; description?: string; actions: ActionSpec[]; traits?: string[]; telemetry?: Channel[]; supports_scpi?: boolean; remote_screen?: { codec: string; width: number; height: number } }
 export interface ContentItem { type: string; text?: string; data?: unknown; mime_type?: string }
 export interface DeviceDetail {
-  device: { id: string; label: string; online: boolean; last_seen: string | null; connected_since: string | null; read_only: boolean; agent_version: string | null };
+  device: { id: string; label: string; online: boolean; last_seen: string | null; connected_since: string | null; read_only: boolean; agent_version: string | null; gateway_id?: string | null };
   manifest: Manifest | null;
   /** The owner's setting per category where one is set for the whole category (camera, microphone, ...). */
   category_access?: Record<string, Access>;
