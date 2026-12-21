@@ -1,7 +1,7 @@
 // Default handler: OAuth consent + GitHub login for MCP clients, the dashboard, and the device
 // WebSocket endpoint. Everything under /mcp is handled by the OAuth provider's apiHandler.
 
-import { connectPage } from "./connect";
+import { connectPage, pairPage } from "./connect";
 import { Hono } from "hono";
 import {
   LOGIN_STATE_COOKIE,
@@ -27,6 +27,7 @@ import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries, listPanelDevices } from "./devices";
 import type { Env } from "./env";
 import { HISTORY_MAX_ENTRIES } from "./hub";
+import { deviceIdFromName, freeDeviceId, PAIR_MAX_OPEN, PAIR_PATH, PAIR_TTL_S, pairingState, pairLink, parsePairRequest } from "./pairing";
 import { CLOSE, DEVICE_ID_RE, type Access } from "./protocol";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -278,6 +279,32 @@ app.post("/dashboard/api/device/:id/keys", async (c) => {
   if (!row) return noStoreJson({ ok: false, error: `unknown device '${id}'` }, 404);
   const k = await db.createKey(c.env.DB, id, s.login);
   return noStoreJson({ ok: true, device_id: id, label: row.label, key: k.key, hub_url: hubUrl(c.req.url) });
+});
+
+/** A new pairing link (docs/DEVICE_MODEL.md section 1): its secret is in this answer only. */
+app.post("/dashboard/api/pairings", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  await db.purgePairings(c.env.DB);
+  if ((await db.countOpenPairings(c.env.DB)) >= PAIR_MAX_OPEN) {
+    return noStoreJson({ ok: false, error: `There are ${PAIR_MAX_OPEN} unused pairing links already: wait until one has expired (10 minutes), or cancel one.` }, 429);
+  }
+  const p = await db.createPairing(c.env.DB, s.login, PAIR_TTL_S);
+  return noStoreJson({ ok: true, id: p.id, link: pairLink(new URL(c.req.url).origin, p.token), expires_at: p.expires_at, ttl_s: PAIR_TTL_S });
+});
+
+/** Whether a pairing link is still waiting, has paired a device (which one), expired or was cancelled. */
+app.get("/dashboard/api/pairings/:id", async (c) => {
+  if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
+  const row = await db.getPairing(c.env.DB, c.req.param("id").slice(0, 40));
+  if (!row) return noStoreJson({ error: "unknown pairing" }, 404);
+  return noStoreJson({ id: row.id, state: pairingState(row, row.now), device_id: row.device_id, expires_at: row.expires_at, now: row.now });
+});
+
+app.post("/dashboard/api/pairings/:id/cancel", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  return noStoreJson({ ok: await db.cancelPairing(c.env.DB, c.req.param("id").slice(0, 40)) });
 });
 
 /** Revokes a key; a device connected with it is disconnected at once. */
@@ -677,6 +704,63 @@ app.get("/device/connect/app-update/:file", async (c) => {
   const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("Authorization") ?? "");
   if (!m || !(await db.lookupKey(c.env.DB, m[1]))) return new Response("unauthorized", { status: 401 });
   return appUpdateFile(c.req.param("file"), c.env.ANDROID_RELEASE_URL);
+});
+
+/** A pairing link's page (the secret after '#' is never sent here): hands the link to the benchlink app. */
+app.get(PAIR_PATH, (c) => {
+  const base = c.env.ANDROID_RELEASE_URL ?? "";
+  const r = html(pairPage(/^https?:\/\//.test(base) ? base.replace(/\/+$/, "") + "/benchlink-agent.apk" : "https://github.com/angeeinstein/benchlink/releases/tag/android-latest"));
+  r.headers.set("Referrer-Policy", "no-referrer");
+  r.headers.set("Cache-Control", "no-store");
+  return r;
+});
+
+/** A device pairs (docs/PROTOCOL.md section 2.1): the link's secret, once, for a new device id and key. */
+app.post(PAIR_PATH, async (c) => {
+  const text = await c.req.text();
+  if (text.length > 4096) return noStoreJson({ ok: false, error: "request too large" }, 413);
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = null;
+  }
+  const req = parsePairRequest(body);
+  if ("error" in req) return noStoreJson({ ok: false, error: req.error }, 400);
+  const claimed = await db.claimPairing(c.env.DB, req.token);
+  if (!claimed) {
+    return noStoreJson({ ok: false, error: "This pairing link is unknown, used already or expired: make a new one in the benchlink dashboard (Devices, + Add device)." }, 410);
+  }
+  const base = deviceIdFromName(req.name || req.label || "device");
+  let deviceId = "";
+  for (let attempt = 0; attempt < 5 && !deviceId; attempt++) {
+    const id = freeDeviceId(base, new Set((await db.listDevices(c.env.DB)).map((d) => d.id)));
+    try {
+      await db.createDevice(c.env.DB, id, req.label, claimed.created_by);
+      deviceId = id;
+    } catch {
+      // another device took this id between the two steps: try the next one
+    }
+  }
+  if (!deviceId) {
+    await db.failPairing(c.env.DB, claimed.id);
+    return noStoreJson({ ok: false, error: "could not create the device, try again with a new pairing link" }, 500);
+  }
+  let key: { key: string };
+  try {
+    key = await db.createKey(c.env.DB, deviceId, claimed.created_by);
+    await db.setPairingDevice(c.env.DB, claimed.id, deviceId);
+  } catch (e) {
+    console.error(`pairing ${claimed.id}: ${String(e)}`);
+    await db.deleteDevice(c.env.DB, deviceId).catch(() => {});
+    await db.failPairing(c.env.DB, claimed.id).catch(() => {});
+    return noStoreJson({ ok: false, error: "could not create the device, try again with a new pairing link" }, 500);
+  }
+  await db.writeAudit(c.env.DB, {
+    caller: `dashboard:${claimed.created_by}`, tool: "dashboard", device_id: deviceId, action: "pair",
+    args: JSON.stringify({ name: req.name, label: req.label }), ok: true, error: null, duration_ms: 0,
+  });
+  return noStoreJson({ ok: true, device_id: deviceId, label: req.label, key: key.key, hub_url: hubUrl(c.req.url) });
 });
 
 /** A connect link's page: hands the device's address, id and key (after '#': never sent here) to the app. */

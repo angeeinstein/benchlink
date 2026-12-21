@@ -1,0 +1,70 @@
+// Pairing (docs/DEVICE_MODEL.md section 1): the pure parts, tested on their own.
+//
+// A pairing link is https://<benchlink>/device/connect/pair#<secret>. The dashboard makes it, a
+// device sends the secret and its name to POST /device/connect/pair and gets its id and key.
+
+import { DEVICE_ID_RE } from "./protocol";
+
+/** How long a pairing link works. */
+export const PAIR_TTL_S = 600;
+/** At most this many unused, unexpired links at once. */
+export const PAIR_MAX_OPEN = 5;
+/** The link's secret: 16 random bytes, base64url (22 characters). */
+export const PAIR_TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
+/** The path of the pairing page and of the device's request. */
+export const PAIR_PATH = "/device/connect/pair";
+
+export function pairLink(origin: string, token: string): string {
+  return origin.replace(/\/+$/, "") + PAIR_PATH + "#" + token;
+}
+
+/** A device id from the name a device suggests ("Galaxy S24 Ultra" → "galaxy-s24-ultra"). */
+export function deviceIdFromName(name: string): string {
+  const id = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "")
+    .slice(0, 60)
+    .replace(/[-_]+$/, "");
+  return DEVICE_ID_RE.test(id) ? id : "device";
+}
+
+/** `base`, or `base-2`, `base-3`, … whichever is not taken yet. */
+export function freeDeviceId(base: string, taken: Set<string>): string {
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const id = `${base}-${n}`;
+    if (!taken.has(id)) return id;
+  }
+}
+
+/** "pairing": a device has claimed the link and benchlink is creating it (not final). */
+export type PairingState = "waiting" | "pairing" | "paired" | "expired" | "cancelled";
+
+/** What the dashboard sees of a pairing: `now` and the times are ISO strings in UTC. */
+export function pairingState(row: { expires_at: string; used_at: string | null; cancelled_at: string | null; device_id: string | null }, now: string): PairingState {
+  if (row.device_id) return "paired";
+  if (row.cancelled_at) return "cancelled";
+  if (row.used_at) return "pairing";
+  return row.expires_at > now ? "waiting" : "expired";
+}
+
+export interface PairRequest {
+  token: string;
+  name: string;
+  label: string;
+}
+
+/** Checks a device's pairing request; an error text for the device, or the request. */
+export function parsePairRequest(body: unknown): PairRequest | { error: string } {
+  if (!body || typeof body !== "object") return { error: "send JSON: {\"token\": \"…\", \"name\": \"…\"}" };
+  const b = body as Record<string, unknown>;
+  const token = typeof b.token === "string" ? b.token.trim() : "";
+  if (!PAIR_TOKEN_RE.test(token)) return { error: "token: the part of the pairing link after '#'" };
+  const name = typeof b.name === "string" ? b.name.trim().slice(0, 100) : "";
+  const label = typeof b.label === "string" ? b.label.trim().slice(0, 100) : "";
+  return { token, name, label };
+}

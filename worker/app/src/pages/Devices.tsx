@@ -3,6 +3,7 @@ import { AlertBanner } from "../components/AlertBanner";
 import { useEffect, useState } from "preact/hooks";
 import { api, imageUrl, type DeviceSummary } from "../api";
 import { DeviceTypeSelect, guessType, NewKey, type DeviceType, type NewKeyInfo } from "../components/NewKey";
+import { Pair } from "../components/Pair";
 import { ago, errText, every, fmtChannel, isOnOff } from "../util";
 
 export function DevicesPage() {
@@ -30,12 +31,13 @@ export function DevicesPage() {
       <div class="pagehead"><h1>Devices</h1><button type="button" onClick={() => setAdding((x) => !x)} aria-expanded={adding}>+ Add device</button></div>
       {err && <div class="notice err">{err}</div>}
       {newKey && <NewKey info={newKey} onClose={() => setNewKey(null)} />}
-      {adding && <AddDevice onAdded={(k) => { setNewKey(k); setAdding(false); api.devices().then(setDevices, () => {}); }} onCancel={() => setAdding(false)} />}
+      {adding && <AddDevice onAdded={(k) => { setNewKey(k); setAdding(false); api.devices().then(setDevices, () => {}); }}
+        onPaired={() => api.devices().then(setDevices, () => {})} onCancel={() => setAdding(false)} />}
       {!devices.length && !adding && !newKey && (
         <div class="empty firstrun">
           <p><b>No devices yet.</b> Two steps to get started:</p>
           <ol>
-            <li>Add a device here and download its configuration file. Open it in the benchlink agent on a PC, or in the benchlink app on the instrument or phone.</li>
+            <li>Add a device here: a phone, tablet or scope with the benchlink app pairs with a QR code; a PC agent or an ESP32 gets a device key.</li>
             <li>Add benchlink to Claude as a connector with this address: <code>{location.origin + "/mcp"}</code></li>
           </ol>
           <button type="button" class="primary" onClick={() => setAdding(true)}>Add your first device</button>
@@ -76,7 +78,25 @@ export function DevicesPage() {
   );
 }
 
-function AddDevice({ onAdded, onCancel }: { onAdded: (k: NewKeyInfo) => void; onCancel: () => void }) {
+/** Adding a device: one with the benchlink app pairs (a QR code); everything else gets a device key. */
+function AddDevice({ onAdded, onPaired, onCancel }: { onAdded: (k: NewKeyInfo) => void; onPaired: (id: string) => void; onCancel: () => void }) {
+  const [kind, setKind] = useState<"app" | "key">("app");
+  return (
+    <>
+      <section class="card adddev">
+        <h2>Add a device</h2>
+        <div class="kinds" role="group" aria-label="What do you want to add?">
+          <button type="button" class="kind" aria-pressed={kind === "app"} onClick={() => setKind("app")} data-kind="app"><b>Phone, tablet or scope</b><span>with the benchlink app: pairs with a QR code</span></button>
+          <button type="button" class="kind" aria-pressed={kind === "key"} onClick={() => setKind("key")} data-kind="key"><b>With a device key</b><span>PC agent, ESP32, own firmware (and the benchlink app until it can pair)</span></button>
+        </div>
+        {kind === "key" && <KeyDevice onAdded={onAdded} onCancel={onCancel} />}
+      </section>
+      {kind === "app" && <Pair onPaired={onPaired} onClose={onCancel} />}
+    </>
+  );
+}
+
+function KeyDevice({ onAdded, onCancel }: { onAdded: (k: NewKeyInfo) => void; onCancel: () => void }) {
   const [id, setId] = useState("");
   const [label, setLabel] = useState("");
   const [type, setType] = useState<DeviceType | "">("");
@@ -92,8 +112,6 @@ function AddDevice({ onAdded, onCancel }: { onAdded: (k: NewKeyInfo) => void; on
     } finally { setBusy(false); }
   }
   return (
-    <section class="card adddev">
-      <h2>Add a device</h2>
       <form onSubmit={submit}>
         <label>What is it? <DeviceTypeSelect value={type || guessType(id)} onChange={setType} /></label>
         <label>Device id <input type="text" value={id} onInput={(e) => setId((e.target as HTMLInputElement).value.toLowerCase())} placeholder="e.g. mho934" pattern="[a-z0-9][a-z0-9_\-]{0,63}" required autoFocus autocapitalize="off" autocorrect="off" spellcheck={false} /></label>
@@ -102,6 +120,5 @@ function AddDevice({ onAdded, onCancel }: { onAdded: (k: NewKeyInfo) => void; on
         <span class="mut small">The id is the device's name in benchlink and for Claude: lowercase letters, digits, '-' and '_'.</span>
         <div class="row"><button class="primary" disabled={busy}>Add device</button><button type="button" onClick={onCancel}>Cancel</button></div>
       </form>
-    </section>
   );
 }

@@ -19,11 +19,11 @@ export function DeviceTypeSelect({ value, onChange }: { value: DeviceType; onCha
   );
 }
 
-const RELEASES = "https://github.com/angeeinstein/benchlink/releases";
-const APK = RELEASES + "/download/android-latest/benchlink-agent.apk";
+export const RELEASES = "https://github.com/angeeinstein/benchlink/releases";
+export const APK = RELEASES + "/download/android-latest/benchlink-agent.apk";
 
 /** A QR code as one SVG path (no HTML from elsewhere): the phone's camera app opens the link in it. */
-function Qr({ text }: { text: string }) {
+export function Qr({ text, label = "QR code with the connect link" }: { text: string; label?: string }) {
   const d = useMemo(() => {
     const q = qrcode(0, "M");
     q.addData(text);
@@ -34,7 +34,7 @@ function Qr({ text }: { text: string }) {
     return { n, path };
   }, [text]);
   return (
-    <svg class="qr" viewBox={`-2 -2 ${d.n + 4} ${d.n + 4}`} role="img" aria-label="QR code with the connect link" data-qr shape-rendering="crispEdges">
+    <svg class="qr" viewBox={`-2 -2 ${d.n + 4} ${d.n + 4}`} role="img" aria-label={label} data-qr shape-rendering="crispEdges">
       <rect x="-2" y="-2" width={d.n + 4} height={d.n + 4} fill="#fff" />
       <path d={d.path} fill="#000" />
     </svg>

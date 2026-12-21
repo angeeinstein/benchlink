@@ -350,7 +350,8 @@ way (e.g. the workers.dev URL) has no valid token and is refused.
    `bench.<your-domain>` with path `device/connect` and a policy with action **Bypass**, include
    **Everyone**. Devices authenticate with their benchlink keys and cannot do an Access login; the
    more specific path wins over the application from step 2. The path covers what is below it, such
-   as the app updates for devices (`device/connect/app-update/...`, also only with a device key).
+   as the app updates for devices (`device/connect/app-update/...`, also only with a device key) and
+   pairing (`device/connect/pair`: a one-time link from the dashboard, docs/DEVICE_MODEL.md).
 4. **Worker settings** in `worker/wrangler.jsonc`:
    ```jsonc
    "AUTH_MODE": "access",

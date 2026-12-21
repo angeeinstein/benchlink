@@ -412,8 +412,23 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     // managing devices in the app, on a phone: add one, its key and agent config, keys, read-only, delete
     ap.on("dialog", (d) => d.accept());
     await ap.locator(".tabs a", { hasText: "Devices" }).tap();
+    // pairing (docs/DEVICE_MODEL.md): Add device offers a one-time link as a QR code and sees the device pair
+    await ap.locator("button", { hasText: "+ Add device" }).tap();
+    const pc = ap.locator("[data-pair]");
+    check("browser: Add device offers pairing first, with a QR code of the link",
+      await until(async () => (await pc.locator("[data-pair-link]").count()) === 1 && ((await pc.locator("[data-qr] path").getAttribute("d")) || "").length > 200));
+    const plink = (await pc.locator("[data-pair-link]").getAttribute("data-pair-link")) || "";
+    const pid = "browser-pair-" + Date.now().toString(36);
+    const pr = await ap.request.post(`${HUB}/device/connect/pair`, { data: { token: plink.split("#")[1] || "", name: pid } });
+    check("browser: ...a device pairs with that link", pr.ok() && (await pr.json()).device_id === pid, plink);
+    check("browser: ...the card shows it paired and the list has it",
+      await until(async () => (await pc.locator(`[data-paired="${pid}"]`).count()) === 1 && (await ap.locator(`.card.dev[data-device="${pid}"]`).count()) === 1, 10000));
+    await pc.locator("button", { hasText: "Done" }).tap();
+    const meNow = await (await ap.request.get(`${HUB}/dashboard/api/me`)).json();
+    await ap.request.post(`${HUB}/dashboard/api/device/${pid}/delete`, { headers: { "X-CSRF-Token": meNow.csrf, Origin: HUB }, data: {} });
     const nid = "browser-app-" + Date.now().toString(36);
     await ap.locator("button", { hasText: "+ Add device" }).tap();
+    await ap.locator('[data-kind="key"]').tap();
     await ap.locator(".adddev input").first().fill(nid);
     await ap.locator(".adddev button.primary").tap();
     const nk = ap.locator(".newkey");

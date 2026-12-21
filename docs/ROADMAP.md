@@ -213,6 +213,14 @@ the benchlink side's expectations of that firmware.
   before the hardware exists: done, the agent driver `sim_psu` (hard limits, short-circuit
   protection, telemetry, access levels). The firmware can copy its manifest.
 
+## 6b. Pairing, gateways and simpler access (in progress)
+
+docs/DEVICE_MODEL.md: devices pair with a one-time link instead of a configuration file; the app is
+one device, and instruments behind a phone or PC are their own devices with it as gateway;
+Bluetooth without a list of allowed devices; access for AI agents as Free / Ask first / No per
+category. Step 1 (pairing in benchlink and the dashboard) is done; the order of the rest is in
+section 7 there.
+
 ## 6a. Ways to connect devices: SDK and Android agent
 
 Three ways, all speaking protocol v1 (details in `DEVICE_SDK.md` and `ANDROID_AGENT.md`):

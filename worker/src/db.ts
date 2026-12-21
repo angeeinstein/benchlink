@@ -189,3 +189,69 @@ export async function listDeviceKeys(db: D1Database, deviceId: string): Promise<
     .all<KeyRow>();
   return r.results;
 }
+
+// -- pairing links (src/pairing.ts, docs/DEVICE_MODEL.md section 1) ----------------------------
+
+export interface PairingRow {
+  id: string;
+  created_at: string;
+  created_by: string;
+  expires_at: string;
+  used_at: string | null;
+  cancelled_at: string | null;
+  device_id: string | null;
+}
+
+const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+/** Unused links that still work. */
+export async function countOpenPairings(db: D1Database): Promise<number> {
+  const r = await db.prepare(`SELECT COUNT(*) AS n FROM pairings WHERE used_at IS NULL AND expires_at > ${NOW}`).first<{ n: number }>();
+  return r?.n ?? 0;
+}
+
+/** Forgets links that ended more than a day ago. */
+export async function purgePairings(db: D1Database): Promise<void> {
+  await db.prepare("DELETE FROM pairings WHERE expires_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')").run();
+}
+
+/** A new pairing link's secret (clear text: only in this answer) and its public id. */
+export async function createPairing(db: D1Database, by: string, ttlS: number): Promise<{ id: string; token: string; expires_at: string }> {
+  const token = randomToken(16);
+  const id = "p_" + randomToken(9);
+  const row = await db
+    .prepare(`INSERT INTO pairings (id, token_hash, created_by, expires_at) VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)) RETURNING expires_at`)
+    .bind(id, await sha256Hex(token), by, `+${Math.round(ttlS)} seconds`)
+    .first<{ expires_at: string }>();
+  return { id, token, expires_at: row?.expires_at ?? "" };
+}
+
+export async function getPairing(db: D1Database, id: string): Promise<(PairingRow & { now: string }) | null> {
+  return db
+    .prepare(`SELECT id, created_at, created_by, expires_at, used_at, cancelled_at, device_id, ${NOW} AS now FROM pairings WHERE id = ?`)
+    .bind(id)
+    .first<PairingRow & { now: string }>();
+}
+
+/** Ends a link that is still waiting; false if it was used, cancelled or unknown. */
+export async function cancelPairing(db: D1Database, id: string): Promise<boolean> {
+  const r = await db.prepare(`UPDATE pairings SET used_at = ${NOW}, cancelled_at = ${NOW} WHERE id = ? AND used_at IS NULL`).bind(id).run();
+  return (r.meta.changes ?? 0) > 0;
+}
+
+/** Uses a link once: only one request can claim it, and only while it works. */
+export async function claimPairing(db: D1Database, token: string): Promise<{ id: string; created_by: string } | null> {
+  return db
+    .prepare(`UPDATE pairings SET used_at = ${NOW} WHERE token_hash = ? AND used_at IS NULL AND expires_at > ${NOW} RETURNING id, created_by`)
+    .bind(await sha256Hex(token))
+    .first<{ id: string; created_by: string }>();
+}
+
+/** A claimed link whose device could not be created: ended, so the dashboard stops waiting. */
+export async function failPairing(db: D1Database, id: string): Promise<void> {
+  await db.prepare(`UPDATE pairings SET cancelled_at = ${NOW} WHERE id = ?`).bind(id).run();
+}
+
+export async function setPairingDevice(db: D1Database, id: string, deviceId: string): Promise<void> {
+  await db.prepare("UPDATE pairings SET device_id = ? WHERE id = ?").bind(deviceId, id).run();
+}

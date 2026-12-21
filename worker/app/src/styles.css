@@ -228,3 +228,13 @@ table.kv{border-collapse:collapse;margin:6px 0;font-size:14px;max-width:100%}tab
 .log .args{font-family:inherit;font-size:13px}
 .newkey ol.steps .hint{display:block;margin-top:4px}
 .newkey .connect{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}.newkey .connect-text{flex:1 1 240px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}.newkey .connect-text p{margin:0}.newkey .qr{width:168px;height:168px;border:1px solid var(--line);border-radius:10px;background:#fff;flex:none}
+
+/* Add device: what kind (pairing or a device key) */
+.kinds{display:flex;gap:10px;flex-wrap:wrap;margin:4px 0 10px}
+.kinds .kind{flex:1 1 220px;display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;padding:10px 12px;height:auto}
+.kinds .kind span{font-size:13px;font-weight:400;color:var(--mut)}
+.kinds .kind[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.pair .connect-text .row{display:flex;gap:8px;flex-wrap:wrap}
+.spinner{display:inline-block;width:11px;height:11px;border:2px solid var(--accent);border-right-color:transparent;border-radius:50%;vertical-align:-1px;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spinner{animation:none;border-right-color:var(--accent)}}

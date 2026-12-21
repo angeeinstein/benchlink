@@ -479,6 +479,73 @@ class CameraAgent(AgentProc):
                     f'[[device]]\nid = "cam-sim"\ndriver = "camera"\nkey = "{key}"\n[device.options]\nbackend = "sim"\n')
 
 
+def pairing_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
+    """Pairing (docs/DEVICE_MODEL.md section 1): a one-time link from the dashboard gives a device its id and key."""
+    st, r = jpost(admin, "/dashboard/api/pairings", csrf)
+    link = r.get("link", "")
+    token = link.partition("#")[2]
+    if not check("pairing: the dashboard makes a one-time link", st == 200 and "/device/connect/pair#" in link and len(token) == 22 and r.get("ttl_s") == 600, str(r)[:200]):
+        return
+    pid = r["id"]
+    check("pairing: making a link needs the CSRF token", jpost(admin, "/dashboard/api/pairings", "wrong")[0] == 403)
+    status = lambda i: json.loads(admin.request("GET", HUB + "/dashboard/api/pairings/" + i)[2])  # noqa: E731
+    check("pairing: the dashboard sees it waiting", status(pid).get("state") == "waiting", str(status(pid)))
+    stranger = Browser()  # a device: no dashboard session
+    st, h, page = stranger.request("GET", HUB + "/device/connect/pair")
+    check("pairing: the link's page needs no login and is not cached", st == 200 and b"Pair with benchlink" in page and "no-store" in (h.get("Cache-Control") or ""), str(st))
+    pair = lambda body: stranger.request("POST", HUB + "/device/connect/pair", json.dumps(body), {"Content-Type": "application/json"})  # noqa: E731
+    check("pairing: a malformed request is refused", pair({"token": "short"})[0] == 400 and pair({})[0] == 400)
+    check("pairing: an unknown secret is refused", pair({"token": secrets.token_urlsafe(16)[:22], "name": "x"})[0] == 410)
+    st, _, b = pair({"token": token, "name": "E2E Pair Phone", "label": "paired in e2e"})
+    got = json.loads(b) if st == 200 else {}
+    did, key = got.get("device_id", ""), got.get("key", "")
+    if not check("pairing: the device gets its id from its name, and its key", st == 200 and did == "e2e-pair-phone" and len(key) == 43
+                 and got.get("hub_url") == HUB.replace("http", "ws"), b[:200].decode(errors="replace")):
+        return
+    try:
+        check("pairing: the link works only once", pair({"token": token, "name": "again"})[0] == 410)
+        s2 = status(pid)
+        check("pairing: the dashboard sees which device paired", s2.get("state") == "paired" and s2.get("device_id") == did, str(s2))
+        card = next((d for d in json.loads(admin.request("GET", HUB + "/dashboard/api/devices")[2]) if d["id"] == did), None)
+        check("pairing: the device is in the list, with its label", bool(card) and card["label"] == "paired in e2e", str(card)[:200])
+        detail = admin.request("GET", HUB + "/dashboard/api/device/" + did)[2]
+        check("pairing: the key is shown nowhere in the dashboard", key.encode() not in detail and len(json.loads(detail).get("keys", [])) == 1)
+        act = json.loads(admin.request("GET", HUB + "/dashboard/api/activity?device=" + did)[2])
+        check("pairing: Activity records who paired it", any(a["action"] == "pair" and a["caller"] == "dashboard:alice" for a in act.get("audit", [])), str(act.get("audit"))[:200])
+        agent = PsuAgent(key)
+        with open(agent.cfg) as f:
+            cfg = f.read().replace('id = "psu-sim"', f'id = "{did}"')
+        with open(agent.cfg, "w") as f:
+            f.write(cfg)
+        agent.start()
+        try:
+            check("pairing: the device connects with the key it got", wait_for(lambda: (device(mcp, did) or {}).get("online"), 20) is not None, agent.log()[-500:])
+        finally:
+            agent.stop()
+        # the same name again: the next free id
+        _, r2 = jpost(admin, "/dashboard/api/pairings", csrf)
+        st, _, b = pair({"token": r2.get("link", "").partition("#")[2], "name": "E2E Pair Phone"})
+        check("pairing: a taken name gets the next free id", st == 200 and json.loads(b).get("device_id") == did + "-2", b[:200].decode(errors="replace"))
+        # cancelled: the device cannot use it any more
+        _, r3 = jpost(admin, "/dashboard/api/pairings", csrf)
+        st, c3 = jpost(admin, f"/dashboard/api/pairings/{r3['id']}/cancel", csrf)
+        check("pairing: a cancelled link cannot be used", st == 200 and c3.get("ok") and status(r3["id"]).get("state") == "cancelled"
+              and pair({"token": r3["link"].partition("#")[2], "name": "late"})[0] == 410)
+        # at most five unused links at once
+        made = []
+        for _ in range(6):
+            st, rr = jpost(admin, "/dashboard/api/pairings", csrf)
+            if st != 200:
+                break
+            made.append(rr["id"])
+        check("pairing: at most five unused links at once", 1 <= len(made) <= 5 and st == 429, f"{len(made)} made, then HTTP {st}")
+        for i in made:
+            jpost(admin, f"/dashboard/api/pairings/{i}/cancel", csrf)
+    finally:
+        delete_device(admin, csrf, did)
+        delete_device(admin, csrf, did + "-2")
+
+
 def bench_check(admin: "Browser", csrf: str) -> None:
     """Benches: create, save a layout through the API (with its checks), rename, delete."""
     st, r = jpost(admin, "/dashboard/api/benches", csrf, {"name": "  e2e  bench "})
@@ -745,7 +812,7 @@ def main() -> int:
     csrf = csrf_of(admin)
     check("dashboard login with allowed GitHub user opens the app", bool(csrf) and '/app/assets/' in page, page[:200])
     known = {d["id"] for d in json.loads(admin.request("GET", HUB + "/dashboard/api/devices")[2])}
-    for leftover in ("mho934", "esp32-test", "psu-sim", "cam-sim", "app-mgmt"):  # from an earlier run
+    for leftover in ("mho934", "esp32-test", "psu-sim", "cam-sim", "app-mgmt", "e2e-pair-phone", "e2e-pair-phone-2"):  # from an earlier run
         if leftover in known:
             delete_device(admin, csrf, leftover)
     check("dashboard refuses disallowed user", "not allowed" in dashboard_login(Browser(), "mallory"))
@@ -988,6 +1055,7 @@ def main() -> int:
 
     # simulated power supply: access levels, hard limits, events, telemetry
     psu_check(admin, csrf, mcp)
+    pairing_check(admin, csrf, mcp)
     camera_check(admin, csrf, mcp)
     microphone_check(admin, csrf, mcp)
     bench_check(admin, csrf)

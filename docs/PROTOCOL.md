@@ -63,6 +63,38 @@ closes with `4408`. Before `welcome` the device must not send anything other tha
 
 When a key is revoked in the dashboard, the hub closes an open connection immediately with `4403`.
 
+### 2.1 Pairing: getting a key without a file
+
+A device that a person sets up with a screen or a PC (the benchlink app, the PC agent) gets its
+id and key by **pairing** (docs/DEVICE_MODEL.md section 1). The dashboard makes a pairing link,
+
+```
+https://<hub-host>/device/connect/pair#<secret>
+```
+
+with a secret of 22 base64url characters (16 random bytes). It works **once**, for **10 minutes**;
+the hub stores only its SHA-256 hash. `GET` on the link (without the secret, which browsers never
+send) is a page that hands it to the benchlink app as `benchlink://pair?hub=<wss://hub-host>&t=<secret>`.
+
+The device sends the secret, the name it suggests and an optional label:
+
+```
+POST https://<hub-host>/device/connect/pair
+Content-Type: application/json
+
+{ "token": "<secret>", "name": "Galaxy S24 Ultra", "label": "phone on the left bench" }
+```
+
+- `200` `{ "ok": true, "device_id": "galaxy-s24-ultra", "label": "…", "key": "<device key>", "hub_url": "wss://<hub-host>" }`:
+  the hub has created the device and its key. The id comes from `name` (lower case; other
+  characters become `-`; `-2`, `-3`, … when it is taken). The key is in this answer only: the
+  device stores it and connects as in section 2.
+- `410` `{ "ok": false, "error": "…" }`: unknown, used or expired link. Nothing was created.
+- `400` for a malformed request, `413` above 4 KB.
+
+The path is below `/device/connect`, so it is reachable where devices are let through Cloudflare
+Access (docs/SETUP.md).
+
 ---
 
 ## 3. Messages
