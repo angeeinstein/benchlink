@@ -23,6 +23,8 @@ class UsbtmcTest {
         val v = c.queryText("MEAS:VOLT?").split(",")
         assertEquals(40, v.size)
         assertEquals("5.000", v.last())
+        // a setting and a query in one message: the answer is asked for too
+        assertEquals("1", c.queryText(":WAV:SOUR CHAN1;:WAV:SOUR?"))
         c.close()
     }
 

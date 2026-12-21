@@ -71,7 +71,8 @@ class UsbtmcTransport(private val bulk: UsbBulk, private val maxTransfer: Int = 
         bulk.out(headerOf(DEV_DEP_MSG_OUT, t, data.size, 0x01) + data + ByteArray(pad))
         // a new command: what is left of an earlier answer is not this one's
         ready.clear(); requested = false; header = null; got.reset()
-        expect = ScpiText.isQuery(String(data, Charsets.UTF_8).trim())
+        // an answer comes for any query in it, also after a setting (":WAV:SOUR CHAN1;:WAV:SOUR?")
+        expect = ScpiText.expectsAnswer(String(data, Charsets.UTF_8).trim())
     }
 
     override suspend fun read(buf: ByteArray, timeoutMs: Int): Int {
