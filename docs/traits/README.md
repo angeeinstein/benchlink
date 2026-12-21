@@ -158,6 +158,10 @@ consent); every action is in the category `bluetooth`.
 | `serial` (classic SPP) | **explicit**, mutating | `address`, `hex` or `text`?, `read_s`?, `until`? | what came back: `{"bytes", "hex", "text"?}`; the connection stays open |
 | `disconnect` | normal | `address`? (none: all) | `{"connected": [...]}` |
 
+A Bluetooth LE device added as an instrument of its own (the app's *Add as instrument*, options
+`address`) offers the same actions for that one address only: `address` may be left out, another
+one is refused.
+
 UUIDs as their 16-bit short form (`180f`) or in full. `emergency_stop` closes every connection, also
 one still being set up, and ends a `ble_listen`. A write without response is one packet (at most the
 agreed MTU − 3 bytes); with response up to 512 bytes. An operation the device does not answer in

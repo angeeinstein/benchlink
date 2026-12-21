@@ -43,7 +43,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
         val file = a.fileDevices()
         val phones = file.filter { it.driver == "phone" }
         for (p in phones) if (detail == null) tiles(col, p) else detailOf(col, p, detail)
-        if (phones.isEmpty() && detail == null && file.none { it.driver in LEGACY }) {
+        if (phones.isEmpty() && detail == null && file.none { it.driver in LEGACY && !Settings.isInstrument(it) }) {
             // only instruments here so far: this phone itself shares nothing until it is paired
             val c = ui.card()
             ui.add(c, ui.title("This phone is not paired yet"), 0)
@@ -53,7 +53,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
             ui.add(col, c, 0)
         }
         // devices set up before the phone device: their camera settings stay here
-        if (detail == null) for (d in file.filter { it.driver in LEGACY }) {
+        if (detail == null) for (d in file.filter { it.driver in LEGACY && !Settings.isInstrument(it) }) {
             val c = ui.card()
             ui.add(c, ui.title("${d.id} (${d.driver})"), 0)
             ui.add(c, ui.note("Set up as a single ${d.driver} device. To choose here what the phone shares, pair this phone in the dashboard (Add device, Phone, tablet or scope): it becomes one device."))
@@ -241,8 +241,61 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
             btList = list
             fillConnections(list)
             ui.add(c, list, 4)
+            // devices used again and again: an instrument of their own in benchlink (optional; the rest
+            // stays a connection through this phone and never clutters the dashboard)
+            val paired = PhoneBluetooth.paired(a)
+            if (paired.isNotEmpty()) {
+                ui.add(c, ui.text("Paired with this phone", 14f, bold = true), 16)
+                for (d in paired) {
+                    ui.add(c, ui.text("${d.name ?: "(no name)"}\n${d.address} · ${if (d.type == "le") "Bluetooth LE" else "serial (SPP)"}", 13f), 6)
+                    addAsInstrument(c, d.address, d.name, d.type)
+                }
+            }
+            ui.add(c, ui.note("Add as instrument: a device you use again and again becomes its own device in benchlink, behind this phone " +
+                "(the Instruments tab lists it). Everything else stays a connection through this phone."), 10)
         }
         ui.add(col, c)
+    }
+
+    /** "Add as instrument…" for [addr], or which device it is already. */
+    private fun addAsInstrument(parent: LinearLayout, addr: String, name: String?, type: String) {
+        val shared = a.fileDevices().firstOrNull { io.github.angeeinstein.benchlink.core.InstrumentLink.selectorOf(it) == "bt:$addr" }
+        if (shared != null) { ui.add(parent, ui.text("In benchlink as ${shared.id} (Instruments tab)", 12f, color = Ui.MUT), 2); return }
+        ui.add(parent, ui.button("Add as instrument…") { askAddInstrument(addr, name, type) }.also { it.contentDescription = "Add $addr as instrument" }, 4)
+    }
+
+    private fun askAddInstrument(addr: String, btName: String?, type: String) {
+        // classic and dual devices as serial (SPP), LE-only ones as Bluetooth LE
+        val serial = type != "le"
+        val form = ui.column(20)
+        fun field(label: String, value: String, hint: String = ""): android.widget.EditText {
+            ui.add(form, ui.text(label, 12f, color = Ui.MUT), 8)
+            return android.widget.EditText(a).apply { setText(value); this.hint = hint; setSingleLine(true); contentDescription = label }.also { ui.add(form, it, 2) }
+        }
+        val name = field("Name in benchlink", btName?.take(60) ?: if (serial) "bt-serial" else "ble-device")
+        val note = field("What it is, for AI agents (optional)", "", "e.g. ESP32 with a BME280, or a multimeter")
+        val scpi = if (serial) ui.switchRow("SCPI", "it answers *IDN? (off: raw serial, lines and bytes)", false) {}.also { ui.add(form, it.first, 8) } else null
+        android.app.AlertDialog.Builder(a)
+            .setTitle("Add as instrument?")
+            .setMessage("$addr becomes its own device in benchlink, behind this phone (${if (serial) "serial over Bluetooth" else "Bluetooth LE: read, write, subscribe"}).")
+            .setView(form)
+            .setPositiveButton("Add") { _, _ ->
+                val n = name.text.toString().trim().ifEmpty { addr }
+                val desc = note.text.toString().trim()
+                InstrumentShare.start(a, n, desc, "bt:$addr") { id, key ->
+                    kotlinx.serialization.json.JsonObject(buildMap {
+                        put("id", JsonPrimitive(id)); put("driver", JsonPrimitive(if (serial) "serial" else "bluetooth"))
+                        put("key", JsonPrimitive(key))
+                        if (desc.isNotEmpty()) put("description", JsonPrimitive(desc))
+                        put("options", kotlinx.serialization.json.JsonObject(buildMap {
+                            if (serial) { put("bluetooth", JsonPrimitive(addr)); put("scpi", JsonPrimitive(scpi!!.second.isChecked)) }
+                            else put("address", JsonPrimitive(addr))
+                        }))
+                    })
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun fillConnections(list: LinearLayout) {
@@ -265,6 +318,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
                 fillConnections(list)
             }.also { it.contentDescription = "Disconnect $addr" })
             ui.add(list, row, 4)
+            addAsInstrument(list, addr, name, PhoneBluetooth.kindOf(addr) ?: "le")
         }
         if (open.size > 1) ui.add(list, ui.button("Disconnect all") {
             PhoneBluetooth.disconnectNow(null)

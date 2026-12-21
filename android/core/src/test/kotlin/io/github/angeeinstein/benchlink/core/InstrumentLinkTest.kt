@@ -87,4 +87,13 @@ class InstrumentLinkTest {
         assertEquals(listOf("galaxy" to "phone", "rd6024" to "serial"), cfg.devices.map { it.id to it.driver })
         assertEquals(key, cfg.devices[1].key)
     }
+
+    @Test fun howAnInstrumentIsAttached() {
+        fun dev(driver: String, opts: String) = Config.parse("[hub]\nurl = \"wss://x\"\n[[device]]\nid = \"d\"\ndriver = \"$driver\"\nkey = \"$key\"\n[device.options]\n$opts\n", env = { null }).devices.single()
+        assertEquals("usb:1a86:7523", InstrumentLink.selectorOf(dev("serial", "usb = \"1A86:7523\"")))
+        assertEquals("usb:", InstrumentLink.selectorOf(dev("usbtmc", "backend = \"sim\"")))
+        assertEquals("bt:98:D3:31:00:00:02", InstrumentLink.selectorOf(dev("serial", "bluetooth = \"98:d3:31:00:00:02\"")))
+        assertEquals("bt:A4:C1:38:00:00:01", InstrumentLink.selectorOf(dev("bluetooth", "address = \"a4:c1:38:00:00:01\"")))
+        assertEquals(null, InstrumentLink.selectorOf(dev("bluetooth", "backend = \"sim\"")))
+    }
 }

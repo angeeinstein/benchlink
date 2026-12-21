@@ -159,6 +159,9 @@ object Drivers {
     /** The phone's Bluetooth, set by the app (Android's Bluetooth API); null where there is none (the JVM). */
     @Volatile var bluetooth: ((DeviceConfig) -> BluetoothSource)? = null
 
+    /** Classic Bluetooth serial (SPP) to one address, set by the app: a serial instrument behind the phone (options.bluetooth). */
+    @Volatile var btSerial: ((DeviceConfig, String) -> ByteTransport)? = null
+
     val factories: Map<String, (String, DeviceConfig) -> Driver> = linkedMapOf(
         "scpi_raw" to ::ScpiDriver,
         "rigol_mho" to ::RigolDriver,
@@ -220,6 +223,13 @@ object Drivers {
     private fun serialPortFor(dev: DeviceConfig): ByteTransport {
         val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject
         val settings = SerialDriver.settings(dev)
+        // a Bluetooth serial device (an HC-05 module, a meter) instead of a USB adapter
+        opts?.strOrNull("bluetooth")?.takeIf { it.isNotBlank() }?.let { addr ->
+            val a = addr.uppercase()
+            if (!BluetoothDriver.ADDRESS_RE.matches(a)) throw ConfigException("device '${dev.id}': bluetooth must be an address like AA:BB:CC:DD:EE:FF")
+            return btSerial?.invoke(dev, a)
+                ?: throw ConfigException("device '${dev.id}': this program has no Bluetooth (the benchlink app on a phone has)")
+        }
         return when (val backend = opts?.strOrNull("backend") ?: "auto") {
             "sim" -> SimSerialTransport()
             "auto", "android" -> serialPort?.invoke(dev, settings)

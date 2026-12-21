@@ -57,11 +57,17 @@ interface BluetoothSource {
  * owner allows more in the dashboard.
  */
 class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: BluetoothSource) : Driver(deviceId, config) {
+    /**
+     * A Bluetooth LE device added as an instrument of its own (docs/DEVICE_MODEL.md section 2,
+     * options.address): only this address can be used; null for the phone's Bluetooth as a whole.
+     */
+    private val bound: String? = ((config.raw["options"] as? JsonObject)?.get("address") as? JsonPrimitive)?.content?.uppercase()?.takeIf { it.isNotBlank() }
     override val vendor = "benchlink"
     override val model: String = config.str("model") ?: if (bt.backend == "sim") "Simulated Bluetooth" else "Bluetooth"
     override val kind = "bluetooth"
     override val category: String get() = "bluetooth"
-    override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() } ?: DESCRIPTION
+    override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() }?.let { if (bound != null) "$it (Bluetooth LE $bound, behind a phone: pass address $bound)" else it }
+        ?: if (bound != null) "A Bluetooth LE device ($bound) behind a phone: read, write and subscribe to its characteristics (pass address $bound)." else DESCRIPTION
     override val traits = listOf("bluetooth/1")
 
     init {
@@ -124,7 +130,7 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
                     dataProps()
                     putJsonObject("with_response") { put("type", "boolean") }
                 }
-                putJsonArray("required") { add(JsonPrimitive("address")); add(JsonPrimitive("service")); add(JsonPrimitive("characteristic")) }
+                putJsonArray("required") { if (bound == null) add(JsonPrimitive("address")); add(JsonPrimitive("service")); add(JsonPrimitive("characteristic")) }
                 put("additionalProperties", false)
             },
             mutating = true,
@@ -150,7 +156,7 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
                     putJsonObject("seconds") { put("type", "number"); put("minimum", 0.5); put("maximum", MAX_LISTEN_S); put("description", "default 5") }
                     putJsonObject("max") { put("type", "integer"); put("minimum", 1); put("maximum", 1000); put("description", "stop after this many (default 200)") }
                 }
-                putJsonArray("required") { add(JsonPrimitive("address")); add(JsonPrimitive("service")); add(JsonPrimitive("characteristic")) }
+                putJsonArray("required") { if (bound == null) add(JsonPrimitive("address")); add(JsonPrimitive("service")); add(JsonPrimitive("characteristic")) }
                 put("additionalProperties", false)
             },
             category = "bluetooth",
@@ -177,7 +183,7 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
                     putJsonObject("read_s") { put("type", "number"); put("minimum", 0); put("maximum", 30); put("description", "how long to read (default 1)") }
                     putJsonObject("until") { put("type", "string"); put("description", "stop reading once this text arrives (e.g. \\n)") }
                 }
-                putJsonArray("required") { add(JsonPrimitive("address")) }
+                putJsonArray("required") { if (bound == null) add(JsonPrimitive("address")) }
                 put("additionalProperties", false)
             },
             mutating = true,
@@ -229,13 +235,15 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
     private fun schema(vararg props: Pair<String, JsonObject>) = buildJsonObject {
         put("type", "object")
         putJsonObject("properties") { for ((k, v) in props) put(k, v) }
-        putJsonArray("required") { for ((k, _) in props) add(JsonPrimitive(k)) }
+        // an instrument of its own (bound): its address is the default, not required
+        putJsonArray("required") { for ((k, _) in props) if (!(bound != null && k == "address")) add(JsonPrimitive(k)) }
         put("additionalProperties", false)
     }
 
     private suspend fun scan(a: JsonObject): JsonObject {
         bt.problem()?.let { throw ActionException(it) }
-        val found = call { bt.scan((a.num("seconds") ?: 5.0).coerceIn(1.0, 30.0)) }
+        // an instrument of its own (bound) sees only itself, not the phone's surroundings
+        val found = call { bt.scan((a.num("seconds") ?: 5.0).coerceIn(1.0, 30.0)) }.filter { bound == null || it.address.uppercase() == bound }
         return buildJsonObject {
             put("count", found.size)
             putJsonArray("devices") {
@@ -254,8 +262,9 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
 
     private fun address(a: JsonObject): String {
         bt.problem()?.let { throw ActionException(it) }
-        val addr = need(a, "address").uppercase()
+        val addr = (a.strOrNull("address")?.takeIf { it.isNotBlank() } ?: bound ?: throw ActionException("address is required")).uppercase()
         if (!ADDRESS_RE.matches(addr)) throw ActionException("address must look like AA:BB:CC:DD:EE:FF")
+        if (bound != null && addr != bound) throw ActionException("this device is $bound only; other Bluetooth devices are reached through the phone's own Bluetooth")
         return addr
     }
 

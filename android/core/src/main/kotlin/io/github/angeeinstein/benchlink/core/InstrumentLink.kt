@@ -81,6 +81,22 @@ object InstrumentLink {
         throw ConfigException("no connection to ${req.url.host}: ${e.message ?: e.javaClass.simpleName}")
     }
 
+    /**
+     * How an instrument in the configuration is attached: "usb:<vid:pid>" ("usb:" for the first one
+     * of its kind), "bt:<address>" (Bluetooth serial or LE); null for a device that is no instrument
+     * (the phone itself, a scope on the network).
+     */
+    fun selectorOf(d: DeviceConfig): String? {
+        val o = d.raw["options"] as? JsonObject
+        fun opt(k: String) = (o?.get(k) as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+        return when (d.driver) {
+            "serial" -> opt("bluetooth")?.let { "bt:" + it.uppercase() } ?: ("usb:" + opt("usb").orEmpty().lowercase())
+            "usbtmc" -> "usb:" + opt("usb").orEmpty().lowercase()
+            "bluetooth" -> opt("address")?.let { "bt:" + it.uppercase() }
+            else -> null
+        }
+    }
+
     /** The configuration [current] with [device] added as one more [[device]]. */
     fun withDevice(current: String, device: JsonObject): String {
         val data = Config.tomlToJson(current)
