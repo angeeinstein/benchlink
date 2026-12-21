@@ -10,6 +10,7 @@ export const TYPES = [
   ["phone_app", "Android phone with the benchlink app (camera, sensors, microphone)"],
   ["camera", "Camera on a PC (webcam, Raspberry Pi camera)"],
   ["serial_app", "Serial instrument on a phone's USB port (USB serial adapter, benchlink app)"],
+  ["usbtmc_app", "USBTMC instrument on a phone's USB port (SCPI over USB: Rigol, Siglent, Keysight; benchlink app)"],
   ["rigol_sim", "Simulated Rigol scope (for testing, no instrument)"],
   ["sim_psu", "Simulated power supply (for testing)"],
   ["sim_sensors", "Simulated phone sensors (for testing)"],
@@ -23,14 +24,15 @@ export type DeviceType = (typeof TYPES)[number][0];
 const q = (s: string) => '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t") + '"';
 
 export function guessType(id: string): DeviceType {
-  return /serial|uart|usb/.test(id) ? "serial_app"
+  return /usbtmc|tmc/.test(id) ? "usbtmc_app"
+    : /serial|uart|usb/.test(id) ? "serial_app"
     : /sim/.test(id) && /mic|audio|sound/.test(id) ? "sim_microphone"
     : /sim/.test(id) && /sensor|level|tilt/.test(id) ? "sim_sensors"
     : /phone|android|level|sensor|tilt|mic|audio|sound/.test(id) ? "phone_app"
     : /cam/.test(id) ? "camera" : /psu|supply/.test(id) ? "sim_psu" : /sim/.test(id) ? "rigol_sim" : "rigol_mho";
 }
 
-export const onPhone = (t: DeviceType) => t === "phone_app" || t === "serial_app";
+export const onPhone = (t: DeviceType) => t === "phone_app" || t === "serial_app" || t === "usbtmc_app";
 
 export function agentConfig(k: NewKeyInfo, t: DeviceType, today = new Date().toISOString().slice(0, 10)): string {
   const app = t === "rigol_mho_app" || onPhone(t);
@@ -48,7 +50,7 @@ export function agentConfig(k: NewKeyInfo, t: DeviceType, today = new Date().toI
     "",
     "[[device]]",
     "id = " + q(k.device_id),
-    "driver = " + q(t === "rigol_sim" || t === "rigol_mho_app" ? "rigol_mho" : t === "phone_app" ? "phone" : t === "serial_app" ? "serial" : t),
+    "driver = " + q(t === "rigol_sim" || t === "rigol_mho_app" ? "rigol_mho" : t === "phone_app" ? "phone" : t === "serial_app" ? "serial" : t === "usbtmc_app" ? "usbtmc" : t),
     "key = " + q(k.key),
   ];
   if (k.label) L.push("description = " + q(k.label));
@@ -57,6 +59,7 @@ export function agentConfig(k: NewKeyInfo, t: DeviceType, today = new Date().toI
   if (t === "rigol_sim") L.push("simulate = true      # built-in simulated scope, no instrument needed");
   if (t === "sim_psu") L.push("", "[device.options]", "v_limit = 25", "i_limit = 5");
   if (t === "serial_app") L.push("", "[device.options]", "baud = 9600           # data_bits = 8, parity = \"none\", stop_bits = 1", 'usb = ""              # which adapter, \"VID:PID\" (e.g. \"10c4:ea60\"); empty: the first one found', "scpi = true           # false for a device that is not SCPI (read_lines, send_line, query_line)", "# emergency_stop_commands = [\"OUTP OFF\"]");
+  if (t === "usbtmc_app") L.push("", "[device.options]", 'usb = ""              # which instrument, \"VID:PID\" (e.g. \"1ab1:0515\"); empty: the first USBTMC instrument found', "# emergency_stop_commands = [\":OUTP OFF\"]");
   if (t === "phone_app") L.push("# What this phone shares (camera, sensors, microphone, position): switched on in the app, Phone tab.");
   if (t === "camera") L.push("", "[device.options]", 'backend = "auto"      # webcam via ffmpeg, Raspberry Pi camera via rpicam, or "sim"', 'device = ""           # which camera: see  benchlink-agent cameras', "width = 1280", "height = 720");
   return L.join("\n") + "\n";
@@ -69,7 +72,7 @@ export function agentConfig(k: NewKeyInfo, t: DeviceType, today = new Date().toI
  */
 export function connectLinks(k: NewKeyInfo, t: DeviceType, origin: string, apkUrl: string): { page: string; app: string; intent: string } | null {
   if (!onPhone(t)) return null;
-  const q = new URLSearchParams({ hub: k.hub_url, id: k.device_id, key: k.key, type: t === "serial_app" ? "serial" : "phone" }).toString();
+  const q = new URLSearchParams({ hub: k.hub_url, id: k.device_id, key: k.key, type: t === "serial_app" ? "serial" : t === "usbtmc_app" ? "usbtmc" : "phone" }).toString();
   return {
     page: origin.replace(/\/+$/, "") + "/connect#" + q,
     app: "benchlink://connect?" + q,

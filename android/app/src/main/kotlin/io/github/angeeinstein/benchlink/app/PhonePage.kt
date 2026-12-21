@@ -57,7 +57,7 @@ class PhonePage(a: MainActivity) : TabPage(a) {
             if (d.driver == "camera") cameraControls(c, d)
             ui.add(col, c)
         }
-        usb(col, file.filter { it.driver == "serial" })
+        usb(col, file.filter { it.driver in Settings.USB_DRIVERS })
         refresh()
         return ui.page(col)
     }
@@ -315,7 +315,7 @@ class PhonePage(a: MainActivity) : TabPage(a) {
     // -- USB instruments ------------------------------------------------------------------------------
     private fun usb(col: LinearLayout, serials: List<DeviceConfig>) {
         val mgr = a.service<UsbManager>(Context.USB_SERVICE)
-        val adapters = mgr?.deviceList?.values?.filter { UsbSerialTransport.isSerial(it) }.orEmpty()
+        val adapters = mgr?.deviceList?.values?.filter { UsbSerialTransport.isSerial(it) || UsbTmcBulk.isTmc(it) }.orEmpty()
         if (serials.isEmpty() && adapters.isEmpty()) return
         val c = ui.card()
         ui.add(c, ui.title("USB instruments"), 0)
@@ -324,7 +324,7 @@ class PhonePage(a: MainActivity) : TabPage(a) {
             ui.add(c, ui.button("Allow USB device") { UsbSerialTransport.requestPermission(a, d) })
         }
         if (serials.isEmpty()) {
-            ui.add(c, ui.note("An adapter is connected. To use the instrument on it: in the dashboard, Add device → Serial instrument on a phone's USB port, and import its file here."))
+            ui.add(c, ui.note("A USB device is connected. To use it: in the dashboard, Add device → Serial instrument (a USB serial adapter) or USBTMC instrument on a phone's USB port, and open its link here."))
         }
         for (d in serials) serial(c, d, mgr)
         ui.add(col, c)
@@ -336,9 +336,12 @@ class PhonePage(a: MainActivity) : TabPage(a) {
         fun str(k: String) = (opts[k] as? JsonPrimitive)?.content
         val enabled = str("enabled") != "false"
         val want = str("usb") ?: ""
-        val adapter = if (mgr == null) null else try { UsbSerialTransport.find(mgr, want) } catch (e: Exception) { null }
-        val where = adapter?.let { "${it.productName ?: "adapter"} ${UsbSerialTransport.hex(it.vendorId)}:${UsbSerialTransport.hex(it.productId)}" } ?: "no adapter connected"
-        ui.add(c, ui.switchRow(d.id, "$where · ${str("baud") ?: "9600"} baud", enabled) { on ->
+        // a USBTMC instrument: no baud rate, always SCPI
+        val tmc = d.driver == "usbtmc"
+        val adapter = if (mgr == null) null else try { if (tmc) UsbTmcBulk.find(mgr, want) else UsbSerialTransport.find(mgr, want) } catch (e: Exception) { null }
+        val where = adapter?.let { "${it.productName ?: if (tmc) "instrument" else "adapter"} ${UsbSerialTransport.hex(it.vendorId)}:${UsbSerialTransport.hex(it.productId)}" }
+            ?: if (tmc) "no USBTMC instrument connected" else "no adapter connected"
+        ui.add(c, ui.switchRow(d.id, if (tmc) "$where · USBTMC" else "$where · ${str("baud") ?: "9600"} baud", enabled) { on ->
             Settings.setUsb(a, d.id, JsonObject(Settings.usb(a, d.id) + ("enabled" to JsonPrimitive(on))))
             a.applyChanges()
             a.handler.post { a.rebuild() }
@@ -348,19 +351,20 @@ class PhonePage(a: MainActivity) : TabPage(a) {
             ui.add(c, ui.text(label, 12f, color = Ui.MUT), 6)
             return EditText(a).apply { setText(value); inputType = type; setSingleLine(true); textSize = 15f }.also { ui.add(c, it, 2) }
         }
-        val baud = field("Baud rate", str("baud") ?: "9600", InputType.TYPE_CLASS_NUMBER)
-        val scpi = ui.switchRow("SCPI", "the instrument understands SCPI (*IDN?)", str("scpi") != "false") {}
-        ui.add(c, scpi.first, 6)
+        val baud = if (tmc) null else field("Baud rate", str("baud") ?: "9600", InputType.TYPE_CLASS_NUMBER)
+        val scpi = if (tmc) null else ui.switchRow("SCPI", "the instrument understands SCPI (*IDN?)", str("scpi") != "false") {}
+        scpi?.let { ui.add(c, it.first, 6) }
         val stops = (opts["emergency_stop_commands"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
         val stop = field("Emergency stop commands (one per line)", stops.joinToString("\n"), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply { setSingleLine(false); minLines = 2 }
         ui.add(c, ui.button("Save ${d.id}") {
-            val b = baud.text.toString().trim().toIntOrNull()
-            if (b == null || b !in 50..4_000_000) { toast(a, "Baud rate: a number between 50 and 4000000"); return@button }
+            val b = baud?.text?.toString()?.trim()?.toIntOrNull()
+            if (baud != null && (b == null || b !in 50..4_000_000)) { toast(a, "Baud rate: a number between 50 and 4000000"); return@button }
             val cmds = stop.text.toString().lines().map { it.trim() }.filter { it.isNotEmpty() }
-            Settings.setUsb(a, d.id, JsonObject(Settings.usb(a, d.id) + mapOf(
-                "baud" to JsonPrimitive(b), "scpi" to JsonPrimitive(scpi.second.isChecked),
-                "emergency_stop_commands" to JsonArray(cmds.map { JsonPrimitive(it) }),
-            )))
+            Settings.setUsb(a, d.id, JsonObject(Settings.usb(a, d.id) + buildMap {
+                if (b != null) put("baud", JsonPrimitive(b))
+                if (scpi != null) put("scpi", JsonPrimitive(scpi.second.isChecked))
+                put("emergency_stop_commands", JsonArray(cmds.map { JsonPrimitive(it) }))
+            }))
             toast(a, "${d.id}: saved; it connects again with these settings")
             a.applyChanges()
         }, 8)

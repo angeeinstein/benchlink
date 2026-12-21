@@ -20,6 +20,14 @@ describe("agent configuration file", () => {
     expect(s).not.toContain("features");
   });
 
+  it("a USBTMC instrument at the phone is a usbtmc device", () => {
+    const s = agentConfig(k, "usbtmc_app", "2026-12-21");
+    expect(s).toContain('driver = "usbtmc"');
+    expect(s).toContain('usb = ""');
+    expect(s).not.toContain("baud");
+    expect(guessType("scope-usbtmc")).toBe("usbtmc_app");
+  });
+
   it("guesses a phone from the device id", () => {
     expect(guessType("galaxy-phone")).toBe("phone_app");
     expect(guessType("bench-level")).toBe("phone_app");
@@ -40,6 +48,7 @@ describe("connect links", () => {
     expect(l.app.startsWith("benchlink://connect?")).toBe(true);
     expect(l.intent).toContain("#Intent;scheme=benchlink;package=io.github.angeeinstein.benchlink;S.browser_fallback_url=https%3A%2F%2Fdl.example%2Fapp.apk;end");
     expect(new URLSearchParams(connectLinks(k, "serial_app", "https://b", "x")!.app.split("?")[1]).get("type")).toBe("serial");
+    expect(new URLSearchParams(connectLinks(k, "usbtmc_app", "https://b", "x")!.app.split("?")[1]).get("type")).toBe("usbtmc");
     expect(connectLinks(k, "rigol_mho_app", "https://b", "x")).toBeNull();
   });
 });

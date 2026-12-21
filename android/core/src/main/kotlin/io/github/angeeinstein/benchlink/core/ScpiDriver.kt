@@ -153,6 +153,9 @@ object Drivers {
     /** The phone's audio output (headset jack, speaker), set by the app (Android's AudioTrack); null where there is none (the JVM). */
     @Volatile var audioSink: ((DeviceConfig) -> AudioSink)? = null
 
+    /** USBTMC instruments at the phone's USB port, set by the app; null where there is none (the JVM). */
+    @Volatile var usbtmc: ((DeviceConfig) -> UsbBulk)? = null
+
     /** The phone's Bluetooth, set by the app (Android's Bluetooth API); null where there is none (the JVM). */
     @Volatile var bluetooth: ((DeviceConfig) -> BluetoothSource)? = null
 
@@ -164,6 +167,8 @@ object Drivers {
         "microphone" to { id, dev -> MicrophoneDriver(id, dev, audioSourceFor(dev)) },
         "generator" to { id, dev -> GeneratorDriver(id, dev, audioSinkFor(dev)) },
         "bluetooth" to { id, dev -> BluetoothDriver(id, dev, bluetoothFor(dev)) },
+        // a USBTMC instrument: the serial driver's SCPI (scpi, identify, emergency_stop_commands) over USBTMC
+        "usbtmc" to { id, dev -> SerialDriver(id, usbtmcConfig(dev), UsbtmcTransport(usbtmcFor(dev))) },
         "serial" to { id, dev -> SerialDriver(id, dev, serialPortFor(dev)) },
         "phone" to ::phone,
     )
@@ -213,6 +218,27 @@ object Drivers {
             "auto", "android" -> serialPort?.invoke(dev, settings)
                 ?: throw ConfigException("device '${dev.id}': this program has no serial ports (the benchlink app on a phone has, with a USB serial adapter); backend = \"sim\" gives a simulated instrument")
             else -> throw ConfigException("device '${dev.id}': serial backend must be auto, android or sim (not '$backend')")
+        }
+    }
+
+    /** A USBTMC device as the serial driver takes it: SCPI always, and its own name and description. */
+    private fun usbtmcConfig(dev: DeviceConfig): DeviceConfig {
+        val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject ?: kotlinx.serialization.json.JsonObject(emptyMap())
+        val extra = buildMap<String, kotlinx.serialization.json.JsonElement> {
+            if (dev.str("model").isNullOrEmpty()) put("model", kotlinx.serialization.json.JsonPrimitive("USB instrument (USBTMC)"))
+            if (dev.str("description").isNullOrEmpty()) put("description", kotlinx.serialization.json.JsonPrimitive("An instrument on the phone's USB port (USBTMC: SCPI over USB, as Rigol, Siglent and Keysight instruments offer)."))
+            put("options", kotlinx.serialization.json.JsonObject(opts + ("scpi" to kotlinx.serialization.json.JsonPrimitive(true))))
+        }
+        return dev.copy(raw = kotlinx.serialization.json.JsonObject(dev.raw + extra))
+    }
+
+    private fun usbtmcFor(dev: DeviceConfig): UsbBulk {
+        val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject
+        return when (val backend = opts?.strOrNull("backend") ?: "auto") {
+            "sim" -> SimUsbtmc()
+            "auto", "android" -> usbtmc?.invoke(dev)
+                ?: throw ConfigException("device '${dev.id}': this program has no USB host (the benchlink app on a phone has); backend = \"sim\" simulates an instrument")
+            else -> throw ConfigException("device '${dev.id}': usbtmc backend must be auto, android or sim (not '$backend')")
         }
     }
 
