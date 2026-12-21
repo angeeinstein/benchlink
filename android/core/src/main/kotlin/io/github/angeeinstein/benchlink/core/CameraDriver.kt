@@ -67,11 +67,15 @@ interface CameraSource {
 
     /**
      * Watches [shot]'s area (crop; the whole picture without one) for at most [timeoutMs]: hands
-     * [frame] a small brightness grid of every frame until it answers true. False: the time ran out.
+     * [frame] a small brightness grid of every frame until it answers true. The answer says whether
+     * it did, with that very frame as a picture (upright, cropped) where the source can make one.
      */
-    suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, timeoutMs: Long, frame: (FloatArray) -> Boolean): Boolean =
+    suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched =
         throw UnsupportedOperationException("this camera cannot watch")
 }
+
+/** What [CameraSource.watch] saw: whether the area changed, and the frame where it did (a JPEG), where known. */
+class Watched(val changed: Boolean, val moment: ByteArray? = null)
 
 /**
  * Camera (trait camera/1, docs/traits/README.md), the app's counterpart of the PC agent's camera
@@ -229,6 +233,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             )) { a -> setLight(a) }
         }
         action(ActionSpec("emergency_stop", if (lit.isEmpty()) "Nothing to switch off on a camera; answers ok." else "Switches the camera's light off.", mutating = true)) {
+            // a series of pictures stops before its next one (which could switch the light on again)
+            estops.incrementAndGet()
             val on = lightsOn()
             // a picture with the light on would hold the camera (up to 30 s) and switch the light on again
             // afterwards: it is stopped first, so the light goes off within the hub's emergency-stop time
@@ -255,6 +261,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
 
     /** The picture being taken, and whether a light is on for it (emergency_stop stops such a one). */
     private class Running(val job: kotlinx.coroutines.Job, val lit: Boolean)
+    /** Counts emergency stops: a series of pictures started before the latest one takes no more. */
+    private val estops = java.util.concurrent.atomic.AtomicInteger()
     private val running: MutableSet<Running> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** Cameras whose light is on: switched on here, or (the source knows) by an earlier driver of this app. */
@@ -346,8 +354,10 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val out = mutableListOf<JsonObject>()
         val meta = mutableListOf<JsonObject>()
         val t0 = System.currentTimeMillis()
+        val gen = estops.get()
         for (i in 0 until count) {
             if (i > 0) delay(intervalMs)
+            if (estops.get() != gen) throw ActionException("the series was stopped by an emergency stop after $i picture(s)")
             val data = takeOne(name, cam, w, h, q, light, shot, if (i == 0) delayMs else 0L)
             val size = imageSize(data)
             out += Protocol.image(data, mime(data))
@@ -365,7 +375,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val detector = ChangeDetector(level = (a.num("level") ?: 0.12).coerceIn(0.02, 0.8), percent = (a.num("sensitivity_percent") ?: 2.0).coerceIn(0.2, 50.0))
         var share = 0.0
         val t0 = System.currentTimeMillis()
-        val changed = try {
+        val seen = try {
             lock.withLock {
                 source.watch(cam, source.chosenRotation ?: rotation, shot, (timeoutS * 1000).toLong()) { grid -> detector.feed(grid)?.let { share = it; true } ?: false }
             }
@@ -375,8 +385,9 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             throw ActionException("camera '$name': ${e.message ?: e.javaClass.simpleName}")
         }
         val after = (System.currentTimeMillis() - t0) / 1000.0
-        // the moment of the change (or the end), as capture would take it
-        val data = takeOne(name, cam, w, h, quality, false, shot, 0L)
+        val changed = seen.changed
+        // the very frame of the change (a blinking LED is caught), else a picture of the end as capture takes it
+        val data = seen.moment?.takeIf { changed } ?: takeOne(name, cam, w, h, quality, false, shot, 0L)
         val size = imageSize(data)
         return listOf(
             Protocol.image(data, mime(data)),
@@ -384,6 +395,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 put("changed", changed)
                 put("after_s", Math.round(after * 10) / 10.0)
                 if (changed) put("changed_percent", Math.round(share * 10) / 10.0)
+                if (changed && seen.moment != null) put("picture", "the frame of the change, at the watching resolution: capture again for a sharper one")
                 put("width", size?.first); put("height", size?.second); put("camera", name); put("taken_at", isoNow())
             }),
         )

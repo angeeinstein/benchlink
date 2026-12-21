@@ -25,6 +25,7 @@ import io.github.angeeinstein.benchlink.core.CameraInfo
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Crop
 import io.github.angeeinstein.benchlink.core.Shot
+import io.github.angeeinstein.benchlink.core.Watched
 import io.github.angeeinstein.benchlink.core.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -135,8 +136,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
      * the picture as shown. Turned here and saved again (without EXIF); if that fails (too little memory
      * for a large picture), the picture as the camera gave it.
      */
-    private fun process(jpeg: ByteArray, quality: Int, crop: Crop?, maxSide: Int): ByteArray {
-        val deg = try {
+    private fun process(jpeg: ByteArray, quality: Int, crop: Crop?, maxSide: Int, turn: Float? = null): ByteArray {
+        val deg = turn ?: try {
             // reading EXIF from memory needs Android 7; before that from a file
             val exif = if (Build.VERSION.SDK_INT >= 24) ExifInterface(java.io.ByteArrayInputStream(jpeg))
             else java.io.File(ctx.cacheDir, "capture-exif.jpg").let { f -> f.writeBytes(jpeg); ExifInterface(f.path).also { f.delete() } }
@@ -325,12 +326,16 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
      * light in the area counts as a change.
      */
     @SuppressLint("MissingPermission") // checked first
-    override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, timeoutMs: Long, frame: (FloatArray) -> Boolean): Boolean = lock.withLock {
+    override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched = lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
         val ch = mgr.getCameraCharacteristics(camera.id)
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no sizes")
-        val size = pickSize(map.getOutputSizes(ImageFormat.YUV_420_888).toList(), 640, 480) ?: throw IOException("camera ${camera.id} has no preview size")
-        val area = (shot.crop ?: Crop(0.0, 0.0, 1.0, 1.0)).toSensor((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation)
+        // large enough that the frame of the change is worth returning as the picture
+        val size = pickSize(map.getOutputSizes(ImageFormat.YUV_420_888).toList(), 1280, 720) ?: throw IOException("camera ${camera.id} has no preview size")
+        val turn = ((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360
+        val area = (shot.crop ?: Crop(0.0, 0.0, 1.0, 1.0)).toSensor(turn)
+        // set on the camera thread, read here afterwards
+        val moment = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
         val thread = HandlerThread("benchlink-watch").apply { start() }
         val handler = Handler(thread.looper)
         val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
@@ -363,7 +368,11 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         }
                         grid[gy * GRID_W + gx] = if (n == 0) 0f else sum / (255f * n)
                     }
-                    if (frame(grid)) changed.complete(true)
+                    if (frame(grid)) {
+                        // this very frame becomes the picture (a blink is caught, not the moment after)
+                        moment.set(try { frameJpeg(img) } catch (e: Exception) { null })
+                        changed.complete(true)
+                    }
                 } finally {
                     img.close()
                 }
@@ -389,7 +398,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     delay(1000)
                     session.setRepeatingRequest(request(true), null, handler)
                     locked.set(true)
-                    withTimeoutOrNull(timeoutMs) { changed.await() } ?: false
+                    val hit = withTimeoutOrNull(timeoutMs) { changed.await() } ?: false
+                    Watched(hit, moment.get()?.let { process(it, 90, shot.crop, 1280, turn.toFloat()) })
                 } finally {
                     try { session.stopRepeating() } catch (e: Exception) {}
                     session.close()
@@ -404,6 +414,23 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             reader.close()
             thread.quitSafely()
         }
+    }
+
+    /** A camera frame (YUV) as a JPEG, as the sensor sees it (not turned yet). */
+    private fun frameJpeg(img: android.media.Image): ByteArray {
+        val w = img.width
+        val h = img.height
+        val nv21 = ByteArray(w * h * 3 / 2)
+        val (y, u, v) = Triple(img.planes[0], img.planes[1], img.planes[2])
+        var o = 0
+        for (r in 0 until h) for (c in 0 until w) nv21[o++] = y.buffer.get(r * y.rowStride + c * y.pixelStride)
+        for (r in 0 until h / 2) for (c in 0 until w / 2) {
+            nv21[o++] = v.buffer.get(r * v.rowStride + c * v.pixelStride)
+            nv21[o++] = u.buffer.get(r * u.rowStride + c * u.pixelStride)
+        }
+        val out = java.io.ByteArrayOutputStream()
+        android.graphics.YuvImage(nv21, ImageFormat.NV21, w, h, null).compressToJpeg(android.graphics.Rect(0, 0, w, h), 90, out)
+        return out.toByteArray()
     }
 
     @SuppressLint("MissingPermission")

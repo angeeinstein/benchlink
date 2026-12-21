@@ -1,5 +1,6 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
@@ -55,14 +56,14 @@ class CameraWatchTest {
             CameraDriverTest.jpeg(minOf(maxW, 640), minOf(maxH, 480)).also { calls += "take ${maxW}x$maxH" }
         override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot) =
             CameraDriverTest.jpeg(320, 160).also { calls += "shot ${maxW}x$maxH $shot" }
-        override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, timeoutMs: Long, frame: (FloatArray) -> Boolean): Boolean {
+        override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched {
             calls += "watch $timeoutMs $shot"
             for (n in 0 until 40) {
                 val g = FloatArray(32 * 24) { 0.5f }
                 if (n >= changeAfter) for (i in 0 until 50) g[i] = 0.9f
-                if (frame(g)) return true
+                if (frame(g)) return Watched(true, CameraDriverTest.jpeg(111, 77)) // the frame of the change
             }
-            return false
+            return Watched(false)
         }
     }
 
@@ -95,10 +96,23 @@ class CameraWatchTest {
         assertTrue(r["changed"]!!.jsonPrimitive.boolean, r.toString())
         assertTrue(phone.calls.any { it.startsWith("watch 30000 Shot(crop=Crop(x=0.0") })
         assertEquals("image", w.first()["type"]!!.jsonPrimitive.content)
+        // the picture is the frame that changed, not one taken later
+        assertEquals(111, r["width"]!!.jsonPrimitive.int)
 
         // nothing changes: changed false and the picture of the end
         val calm = CameraDriver("cam", cfg(), WatchingPhone(changeAfter = 1000)).handle("wait_for_change", args("""{"timeout_s": 5}"""))
         assertEquals(false, calm.last()["data"]!!.jsonObject["changed"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test fun anEmergencyStopEndsASeriesBeforeItsNextPicture() = runBlocking<Unit> {
+        val phone = WatchingPhone()
+        val d = CameraDriver("cam", cfg(), phone)
+        val series = async { runCatching { d.handle("capture", args("""{"count": 5, "interval_s": 0.5}""")) } }
+        kotlinx.coroutines.delay(200)
+        d.handle("emergency_stop", null)
+        val r = series.await()
+        assertTrue(r.isFailure && "emergency stop" in (r.exceptionOrNull()?.message ?: ""), r.toString())
+        assertTrue(phone.calls.count { it.startsWith("take") } < 5)
     }
 
     @Test fun aCameraWithoutTheseHasNeither() {
