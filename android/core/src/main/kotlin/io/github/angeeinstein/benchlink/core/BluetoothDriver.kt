@@ -242,7 +242,8 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
 
     private suspend fun scan(a: JsonObject): JsonObject {
         bt.problem()?.let { throw ActionException(it) }
-        val found = call { bt.scan((a.num("seconds") ?: 5.0).coerceIn(1.0, 30.0)) }
+        // an instrument of its own (bound) sees only itself, not the phone's surroundings
+        val found = call { bt.scan((a.num("seconds") ?: 5.0).coerceIn(1.0, 30.0)) }.filter { bound == null || it.address.uppercase() == bound }
         return buildJsonObject {
             put("count", found.size)
             putJsonArray("devices") {

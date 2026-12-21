@@ -91,5 +91,7 @@ class BluetoothDriverTest {
         assertEquals("34 08", data(d.handle("ble_read", args("""{"address": "$thermo", "service": "181a", "characteristic": "2a6e"}""")))["hex"]!!.jsonPrimitive.content)
         val e = assertFailsWith<ActionException> { d.handle("serial", args("""{"address": "$serial", "text": "hi"}""")) }
         assertTrue("$thermo only" in e.message!!, e.message)
+        // its scan shows only itself, not the phone's surroundings
+        assertEquals(listOf(thermo), data(d.handle("scan", args("""{"seconds": 1}""")))["devices"]!!.jsonArray.map { it.jsonObject["address"]!!.jsonPrimitive.content })
     }
 }

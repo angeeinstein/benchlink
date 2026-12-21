@@ -49,6 +49,10 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
         if (devs.isEmpty()) return false
         val c = ui.card()
         ui.add(c, ui.title("Bluetooth instruments"), 0)
+        val phones = a.fileDevices().filter { it.driver == "phone" }
+        if (phones.isNotEmpty() && phones.none { "bluetooth" in Settings.share(a, it) }) {
+            ui.add(c, ui.note("Off: the phone's Bluetooth is switched off (This phone, Bluetooth), so these do not run."), 6)
+        }
         for (d in devs) {
             val addr = InstrumentLink.selectorOf(d)!!.removePrefix("bt:")
             val kind = if (d.driver == "serial") "serial (SPP)" else "Bluetooth LE"

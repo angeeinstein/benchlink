@@ -87,10 +87,15 @@ object Settings {
      */
     fun load(ctx: Context): Config {
         val cfg = loadFile(ctx)
+        // the phone's Bluetooth switch is the privacy decision for its Bluetooth instruments too:
+        // off, they do not run at all (docs/DEVICE_MODEL.md sections 3 and 4)
+        val phones = cfg.devices.filter { it.driver == "phone" }
+        val bluetoothOn = phones.isEmpty() || phones.any { "bluetooth" in share(ctx, it) }
         return cfg.copy(devices = cfg.devices.mapNotNull { d ->
-            when (d.driver) {
-                "phone" -> withShare(d, share(ctx, d))
-                "serial", "usbtmc" -> usbOverrides(ctx, d)
+            when {
+                isBtInstrument(d) && !bluetoothOn -> null
+                d.driver == "phone" -> withShare(d, share(ctx, d))
+                d.driver == "serial" || d.driver == "usbtmc" -> usbOverrides(ctx, d)
                 else -> d
             }
         })
