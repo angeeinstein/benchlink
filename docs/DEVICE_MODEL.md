@@ -107,7 +107,8 @@ Each step is its own pull request:
 
 1. Pairing in benchlink and the dashboard (this page, `POST /device/connect/pair`, the pairing
    page, Add device with the QR code). The key flow stays for everything that cannot pair yet.
-2. Pairing in the app and the scope's setup script.
+2. Pairing in the app (a `benchlink://pair` link, or *Paste a pairing link*) and the scope's setup
+   script (it pairs from the PC with the link and hands the configuration over ADB).
 3. The app's new layout (section 6), Bluetooth without a list, Pause.
 4. Instruments as their own devices behind a gateway (hub: a device's gateway; app: Share with
    benchlink; dashboard: devices grouped by gateway).

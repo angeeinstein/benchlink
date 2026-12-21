@@ -2,7 +2,8 @@
 Installs and configures the benchlink app on an Android instrument over ADB
 (docs/ANDROID_AGENT.md, "Setup without a touchscreen"). Windows PowerShell 5.1 or PowerShell 7.
 
-  benchlink-android-setup.cmd [-Serial SERIAL|HOST:PORT] [-Apk benchlink-agent.apk] [-AdbPath adb.exe] [benchlink-<id>.toml]
+  benchlink-android-setup.cmd [-Serial SERIAL|HOST:PORT] [-Apk benchlink-agent.apk] [-AdbPath adb.exe]
+                              [-Name NAME] [-RemoteScreen] [-ArbUpload] "PAIRING-LINK" | benchlink-<id>.toml
 
   (the .cmd starts this script without changing the PowerShell execution policy; or run
    powershell -ExecutionPolicy Bypass -File benchlink-android-setup.ps1 ...)
@@ -11,10 +12,14 @@ Installs and configures the benchlink app on an Android instrument over ADB
   -AdbPath     adb.exe, if it is not on PATH or in a usual place (platform-tools in Downloads,
                C:\platform-tools, the Android SDK, winget or scoop)
   -Apk         the APK; default: download the latest release from GitHub
-  benchlink-<id>.toml   the device file from the dashboard (Devices > + Add device, or the device >
-               Manage > New key; type "Rigol MHO900 oscilloscope, benchlink app on the scope itself",
-               then Download configuration file);
-               without it, the app is installed or updated and keeps its settings
+  PAIRING-LINK https://<benchlink>/device/connect/pair#... from the dashboard (Devices > + Add device >
+               Phone, tablet or scope > Copy link), in quotes: this computer pairs the scope with it and
+               hands the result to the app (docs/DEVICE_MODEL.md)
+  -Name        the scope's name in benchlink with a pairing link (default: its model, e.g. MHO934)
+  -RemoteScreen  with a pairing link: its screen in the dashboard (docs/SETUP.md section 10)
+  -ArbUpload     with a pairing link: upload_arb may write new waveform files (docs/ANDROID_AGENT.md)
+  benchlink-<id>.toml   instead of a link: a device file (the older way, with a device key)
+  without either, the app is installed or updated and keeps its settings
 
 Other commands:  .\benchlink-android-setup.ps1 [-Serial ...] -Command status|start|stop|restart|uninstall
 #>
@@ -23,6 +28,9 @@ param(
     [string]$Apk = "",
     [string]$AdbPath = "",
     [ValidateSet("", "status", "start", "stop", "restart", "uninstall")][string]$Command = "",
+    [string]$Name = "",
+    [switch]$RemoteScreen,
+    [switch]$ArbUpload,
     [Parameter(Position = 0)][string]$Config = ""
 )
 $ErrorActionPreference = "Stop"
@@ -114,10 +122,47 @@ if ([int]$sdk -ge 31) {
     catch { Write-Warning "could not: switch it off in Android's settings (Apps, benchlink, Battery)" }
 }
 
+# A pairing link: this computer pairs the scope (benchlink creates it and its key) and writes its
+# configuration: the app on the scope itself (rigol_mho at 127.0.0.1), with the switches given here.
+$PairedConfig = $null
+if ($Config -match '^https?://[^#]+/device/connect/pair#([A-Za-z0-9_-]{22})$') {
+    $token = $Matches[1]
+    $pairUrl = $Config.Split("#")[0]
+    if (-not $Name) { $Name = (Invoke-Adb shell getprop ro.product.model).Trim() }
+    if (-not $Name) { $Name = "scope" }
+    "Pairing with $($pairUrl -replace '/device/connect/pair$', '') as `"$Name`""
+    $body = @{ token = $token; name = $Name; label = "" } | ConvertTo-Json -Compress
+    try {
+        $r = Invoke-RestMethod -Method Post -Uri $pairUrl -ContentType "application/json" -Body $body -UseBasicParsing
+    } catch {
+        $why = $_.ErrorDetails.Message
+        try { $why = ($why | ConvertFrom-Json).error } catch { }
+        if (-not $why) { $why = $_.Exception.Message }
+        Write-Host "Not paired: $why" -ForegroundColor Red
+        exit 1
+    }
+    if (-not $r.ok -or $r.device_id -notmatch '^[a-z0-9][a-z0-9_-]{0,63}$' -or $r.key -notmatch '^[A-Za-z0-9_.-]{16,200}$' -or $r.hub_url -notmatch '^wss?://') {
+        Write-Host "Not paired: benchlink's answer has no device id and key" -ForegroundColor Red
+        exit 1
+    }
+    "Paired: the scope is $($r.device_id) in benchlink"
+    $lines = @("# benchlink app on the scope itself, paired by benchlink-android-setup.ps1", "[hub]", "url = `"$($r.hub_url)`"", "",
+        "[[device]]", "id = `"$($r.device_id)`"", "driver = `"rigol_mho`"", "key = `"$($r.key)`"", "host = `"127.0.0.1`"", "port = 5555")
+    if ($RemoteScreen) { $lines += "remote_screen = true" }
+    if ($ArbUpload) { $lines += "arb_upload = true" }
+    $PairedConfig = Join-Path $env:TEMP ("benchlink-config-" + [Guid]::NewGuid().ToString("N") + ".toml")
+    [IO.File]::WriteAllText($PairedConfig, ($lines -join "`n") + "`n")
+    $Config = $PairedConfig
+} elseif ($Config -match '/device/connect/pair') {
+    Write-Host "The pairing link is incomplete: copy it again from the dashboard (in quotes)." -ForegroundColor Red
+    exit 2
+}
+
 if ($Config) {
     if (-not (Test-Path $Config)) { Write-Error "no such file: $Config" }
     $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path $Config)))
     "Handing over $Config"
+    if ($PairedConfig) { Remove-Item $PairedConfig -Force -ErrorAction SilentlyContinue }
     $r = Send-Broadcast @("--es", "config", $b64)
     $r.Text
     if (-not $r.Ok) { Write-Error "The app did not accept the configuration (see above)." }

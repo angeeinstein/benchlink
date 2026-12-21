@@ -87,7 +87,7 @@ function AddDevice({ onAdded, onPaired, onCancel }: { onAdded: (k: NewKeyInfo) =
         <h2>Add a device</h2>
         <div class="kinds" role="group" aria-label="What do you want to add?">
           <button type="button" class="kind" aria-pressed={kind === "app"} onClick={() => setKind("app")} data-kind="app"><b>Phone, tablet or scope</b><span>with the benchlink app: pairs with a QR code</span></button>
-          <button type="button" class="kind" aria-pressed={kind === "key"} onClick={() => setKind("key")} data-kind="key"><b>With a device key</b><span>PC agent, ESP32, own firmware (and the benchlink app until it can pair)</span></button>
+          <button type="button" class="kind" aria-pressed={kind === "key"} onClick={() => setKind("key")} data-kind="key"><b>With a device key</b><span>PC agent, ESP32, own firmware</span></button>
         </div>
         {kind === "key" && <KeyDevice onAdded={onAdded} onCancel={onCancel} />}
       </section>

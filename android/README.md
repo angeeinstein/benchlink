@@ -243,8 +243,18 @@ USB serial adapter and an OTG cable, Android 5 or later): a device with `driver 
 
 ## Install and configure
 
-**On a phone, with a link** (the easiest way): in the dashboard, *Add device*, choose *Android phone*
-(or *Serial instrument on a phone's USB port*). The new key's card shows a link and its QR code. Open
+**On a phone, by pairing** (the easiest way, docs/DEVICE_MODEL.md): in the dashboard, *Devices*,
+*+ Add device*, *Phone, tablet or scope*. The card shows a one-time pairing link (it works once, for
+10 minutes) and its QR code. Scan the code with the phone's camera, or open the link on the phone: the
+benchlink app opens (or the page offers its download first) and asks *Pair with benchlink?*, naming
+the benchlink and suggesting this phone's name there, which can be changed. After *Pair* benchlink
+creates the device and gives the app its key directly: no file, and the key is never shown. The app
+is one device: pairing it again replaces its earlier phone device (what it shares carries over);
+pairing with another benchlink starts anew. Without a camera at hand: *Copy link* in the dashboard,
+then *Paste a pairing link* in the app (first screen, or *Settings*).
+
+**On a phone, with a connect link** (the older way, with a device key): in the dashboard, *Add device*,
+*With a device key*, choose *Android phone* (or *Serial instrument on a phone's USB port*). The new key's card shows a link and its QR code. Open
 the link on the phone, or scan the code with the phone's camera: the benchlink app opens (or, if it is
 missing, the page offers its download first) and asks before it connects, naming the benchlink and
 the device. A second device (a USB instrument) is added next to the phone; a link for another
@@ -268,6 +278,23 @@ benchlink: delete the device in the dashboard (or give it a new key) to revoke i
 You need ADB on your computer ([Android platform-tools](https://developer.android.com/tools/releases/platform-tools))
 and ADB access to the instrument (USB, or over the network: on the MHO900 with ADB switched on in
 its settings).
+
+**The scope, by pairing** (no file): in the dashboard, *+ Add device*, *Phone, tablet or scope*, then
+*Copy link*, and run the setup script (step 3 below) with the link in quotes instead of a file. The
+script pairs the scope from the computer (it becomes `mho934` or what `-n` names it), writes its
+configuration (`rigol_mho` at `127.0.0.1:5555`) and hands it to the app. `--remote-screen` and
+`--arb-upload` (Windows: `-RemoteScreen`, `-ArbUpload`) switch on its remote screen and the waveform
+upload; they are set only there, at the scope, never from the dashboard:
+
+```bash
+sh benchlink-android-setup.sh -s 192.0.2.10:5555 --remote-screen "https://bench.example.com/device/connect/pair#..."
+```
+
+```bat
+benchlink-android-setup.cmd -Serial 192.0.2.10:5555 -RemoteScreen "https://bench.example.com/device/connect/pair#..."
+```
+
+**The scope, with a device file** (the older way):
 
 1. In the benchlink dashboard, add the instrument as a device (or give it a new key) and download
    its agent config with the device type **Rigol MHO900, benchlink app on the scope itself**

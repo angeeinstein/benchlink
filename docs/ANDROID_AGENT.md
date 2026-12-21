@@ -115,8 +115,10 @@ actions. Simple actions need no code:
 A script for Windows (PowerShell) and Linux/macOS (shell) does everything over ADB:
 
 1. `adb install -r benchlink-agent.apk`
-2. Hand over the configuration: the device file downloaded from the dashboard
-   (`Download configuration file`).
+2. Hand over the configuration: with a pairing link from the dashboard, the script pairs the scope
+   from the computer (`POST /device/connect/pair`, docs/PROTOCOL.md section 2.1) and writes its
+   configuration (`rigol_mho` at `127.0.0.1`; `--remote-screen` and `--arb-upload` switch those on);
+   or the device file downloaded from the dashboard (`Download configuration file`, the older way).
 3. Start the app once (Android does not deliver the boot broadcast to an app that was never
    started).
 4. Check the state (the app's status, or the device card in the dashboard).

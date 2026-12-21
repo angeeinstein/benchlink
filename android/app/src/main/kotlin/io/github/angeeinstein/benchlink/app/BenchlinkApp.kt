@@ -120,6 +120,26 @@ object Settings {
         e.apply()
     }
 
+    /** What the app chose for one device (what it shares, its camera and rotation) goes to another: this phone paired anew. */
+    fun moveChoices(ctx: Context, from: String, to: String) {
+        if (from == to) return
+        val p = prefs(ctx)
+        val e = p.edit()
+        for ((k, v) in p.all) {
+            val kind = k.substringBefore('.')
+            if (kind !in setOf("share", "camera", "rotation") || k.substringAfter('.', "") != from) continue
+            val nk = "$kind.$to"
+            @Suppress("UNCHECKED_CAST")
+            when (v) {
+                is Set<*> -> e.putStringSet(nk, v as Set<String>)
+                is String -> e.putString(nk, v)
+                is Int -> e.putInt(nk, v)
+            }
+            e.remove(k)
+        }
+        e.apply()
+    }
+
     fun setShare(ctx: Context, deviceId: String, on: Set<String>) {
         prefs(ctx).edit().putStringSet("share.$deviceId", on.intersect(PhoneDriver.SHARE_KEYS.toSet())).apply()
     }

@@ -678,6 +678,59 @@ try:
         res = call("app_update")
         check("...and nothing older or equal is installed", res.get("ok") is False and "no newer version" in json.dumps(res), json.dumps(res)[:300])
         check("identify works after the update", call("identify").get("ok") is True)
+    # pairing in the app (docs/DEVICE_MODEL.md section 1): a one-time link from the dashboard, as its QR
+    # code's page hands it over; the app asks with this phone's name, pairs, and becomes that phone device
+    st, pr = e2e.jpost(b, "/dashboard/api/pairings", csrf)
+    token = pr.get("link", "").partition("#")[2]
+    q = urllib.parse.urlencode({"hub": hub_ws, "t": token})
+    adb("shell", "input", "keyevent", "224")
+    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'benchlink://pair?{q}'")
+    asked = wait_for(lambda: ui_has(r"Pair with benchlink", unless="Pair with benchlink"), 30)
+    check("pair: the app asks first, naming the benchlink, with a name for this phone", st == 200 and asked and HOST_FROM_EMULATOR in app_ui[0]
+          and re.search(r'class="android.widget.EditText"[^>]*text="[^"]+"', app_ui[0]) is not None,
+          " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    wait_for(lambda: ui_has(r'text="Pair"', tap=True, unless="Pair with benchlink"), 30)
+
+    def paired_id() -> str | None:
+        stt, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/pairings/{pr.get('id')}")
+        d = json.loads(body) if stt == 200 else {}
+        return d.get("device_id") if d.get("state") == "paired" else None
+
+    pid = [None]
+    check("pair: benchlink has the new device", wait_for(lambda: bool(pid.__setitem__(0, paired_id()) or pid[0]), 60), str(pid[0]))
+    if pid[0]:
+        check("pair: the paired phone comes online and answers", wait_for(lambda: call("get_info", device=pid[0]).get("ok") is True, 90),
+              json.dumps(call("get_info", device=pid[0]))[:300])
+        status = script("status").stdout.split("--- log ---")[0]
+        check("pair: it replaced the app's earlier phone device; the scope stays", pid[0] in status and CAM not in status and DEVICE in status, status[:500])
+        check("pair: the scope keeps working", wait_for(lambda: call("identify").get("ok") is True, 60))
+
+    # pairing the scope from a PC: the setup script pairs with the link and hands the result to the app
+    st, pr2 = e2e.jpost(b, "/dashboard/api/pairings", csrf)
+    # the link is the dashboard's own (localhost here): benchlink's answer names that address, which the
+    # emulator reaches only through adb reverse (a real scope reaches benchlink's public address)
+    hub_port = urllib.parse.urlparse(e2e.HUB).port or 80
+    adb("reverse", f"tcp:{hub_port}", f"tcp:{hub_port}")
+    r = script("-n", "E2E Scope", "--arb-upload", pr2.get("link", ""))
+    check("setup script: pairs the scope with a link from the dashboard", r.returncode == 0 and "Paired: the scope is e2e-scope" in r.stdout,
+          (r.stdout + r.stderr)[-500:])
+    key_leak = any(len(w) >= 40 and re.fullmatch(r"[A-Za-z0-9_-]+", w) for w in re.findall(r"\S+", r.stdout + r.stderr))
+    check("setup script: the key is not printed", not key_leak)
+
+    def scope_paired() -> dict:
+        stt, _, body = b.request("GET", e2e.HUB + "/dashboard/api/device/e2e-scope")
+        return json.loads(body) if stt == 200 else {}
+
+    check("setup script: the paired scope comes online, with what the script switched on (upload_arb)",
+          wait_for(lambda: scope_paired().get("device", {}).get("online") is True
+                   and any(a.get("name") == "upload_arb" for a in (scope_paired().get("manifest") or {}).get("actions", [])), 90),
+          json.dumps(scope_paired().get("device"))[:300])
+    r = script("https://example.invalid/device/connect/pair#tooshort")
+    check("setup script: an incomplete pairing link is refused", r.returncode != 0 and "incomplete" in r.stderr, (r.stdout + r.stderr)[-300:])
+    for extra in (pid[0], "e2e-scope"):
+        if extra:
+            e2e.delete_device(b, csrf, extra)
+
     try:
         screenshots()
     except Exception as e:  # noqa: BLE001 - pictures for people, not a check

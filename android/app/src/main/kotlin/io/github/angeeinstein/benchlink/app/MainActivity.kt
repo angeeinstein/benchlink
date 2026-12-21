@@ -24,11 +24,13 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.angeeinstein.benchlink.core.ConfigException
 import io.github.angeeinstein.benchlink.core.Log
+import io.github.angeeinstein.benchlink.core.PairLink
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * The app's screen: a top bar with the connection, and tabs. On a phone a bar at the bottom
@@ -94,12 +96,20 @@ class MainActivity : Activity() {
 
     private fun handleLink(i: Intent?) {
         val uri = i?.data ?: return
-        if (uri.scheme != "benchlink" || uri.host != "connect") return
+        if (uri.scheme != "benchlink" || (uri.host != "connect" && uri.host != "pair")) return
         i.data = null // once: not again after the screen turns
         handleLinkUri(uri)
     }
 
     internal fun handleLinkUri(uri: android.net.Uri) {
+        // a pairing link (benchlink://pair?…, or the dashboard's https link pasted): pair, after asking
+        val pairing = try {
+            PairLink.parse(uri.toString())
+        } catch (e: ConfigException) {
+            importResult("Not paired: ${e.message}", ok = false)
+            return
+        }
+        if (pairing != null) { askPair(uri, pairing); return }
         val link = try {
             io.github.angeeinstein.benchlink.core.ConnectLink.parse(uri.queryParameterNames.associateWith { uri.getQueryParameter(it) })
         } catch (e: ConfigException) {
@@ -145,6 +155,107 @@ class MainActivity : Activity() {
                 }
             }
             .setNegativeButton("Cancel") { _, _ -> pendingLink = null }
+            .show()
+    }
+
+    /**
+     * Pairing (docs/DEVICE_MODEL.md section 1): asks first, naming the benchlink and this phone's name
+     * there (which can be changed), then sends the link's secret and gets this phone's id and key.
+     * The app is one device: pairing again replaces this phone's earlier device and keeps what it shares.
+     */
+    private fun askPair(uri: android.net.Uri, target: PairLink.Target) {
+        val text = if (Settings.hasConfig(this)) try { Settings.configFile(this).readText() } catch (e: java.io.IOException) { null } else null
+        val preview = PairLink.plan(text, target.hubUrl, PairLink.Paired("this-phone", "x".repeat(43), ""))
+        val name = android.widget.EditText(this).apply {
+            setSingleLine()
+            setText(PairLink.suggestName(
+                if (Build.VERSION.SDK_INT >= 25) android.provider.Settings.Global.getString(contentResolver, "device_name") else null,
+                Build.MANUFACTURER, Build.MODEL))
+            contentDescription = "This phone's name in benchlink"
+        }
+        val msg = buildString {
+            append("benchlink: ${target.host}\n\n")
+            preview.replacesHub?.let { append("This app is paired with ${it.substringAfter("://").substringBefore('/')} now: that ends here, with its devices.\n\n") }
+            val old = preview.replacesPhones.filter { it != "this-phone" }
+            if (old.isNotEmpty()) append("This phone is ${old.joinToString()} in benchlink now: it pairs anew (delete ${if (old.size == 1) "it" else "them"} in the dashboard if no longer needed).\n\n")
+            append("Only pair with your own benchlink. Nothing is shared until you switch it on in the Phone tab.\n\nThis phone's name in benchlink:")
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, 0, pad, 0)
+            addView(name)
+        }
+        pendingLink = uri
+        linkDialog?.dismiss()
+        linkDialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Pair with benchlink?")
+            .setMessage(msg)
+            .setView(box)
+            .setOnCancelListener { pendingLink = null }
+            .setPositiveButton("Pair") { _, _ ->
+                pendingLink = null
+                pair(target, name.text.toString().trim().ifEmpty { "phone" })
+            }
+            .setNegativeButton("Cancel") { _, _ -> pendingLink = null }
+            .show()
+    }
+
+    private fun pair(target: PairLink.Target, name: String) {
+        toast(this, "Pairing with ${target.host}…")
+        scope.launch {
+            try {
+                val paired = kotlinx.coroutines.withContext(Dispatchers.IO) { PairLink.pair(target, name) }
+                val text = if (Settings.hasConfig(this@MainActivity)) try { Settings.configFile(this@MainActivity).readText() } catch (e: java.io.IOException) { null } else null
+                val plan = PairLink.plan(text, target.hubUrl, paired)
+                Settings.install(this@MainActivity, plan.text) {
+                    // another benchlink: nothing of what was shared before carries over; the same one:
+                    // what this phone shared goes to its new device
+                    if (plan.replacesHub != null) Settings.forgetChoices(this@MainActivity)
+                    else {
+                        plan.replacesPhones.firstOrNull { it != paired.deviceId }?.let { Settings.moveChoices(this@MainActivity, it, paired.deviceId) }
+                        Settings.forgetChoices(this@MainActivity, plan.replacesPhones.filter { it != paired.deviceId })
+                    }
+                }
+                importResult("Paired: this phone is ${paired.deviceId} in ${target.host}", ok = true)
+                sub = null
+                current = "phone"
+                rebuild()
+                ensureCameraAccess()
+            } catch (e: ConfigException) {
+                importResult("Not paired: ${e.message}", ok = false)
+            } catch (e: java.io.IOException) {
+                importResult("Not paired: ${e.message}", ok = false)
+            }
+        }
+    }
+
+    /** Paste a pairing link (the dashboard's Copy link): from the clipboard if one is there. */
+    internal fun pastePairingLink() {
+        val clip = (getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.primaryClip
+        val copied = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+        val field = android.widget.EditText(this).apply {
+            hint = "https://…/device/connect/pair#…"
+            if ("/device/connect/pair#" in copied || copied.startsWith("benchlink://pair")) setText(copied)
+            contentDescription = "Pairing link"
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, 0, pad, 0)
+            addView(field)
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Paste a pairing link")
+            .setMessage("In the benchlink dashboard: Devices, + Add device, then Copy link.")
+            .setView(box)
+            .setPositiveButton("Next") { _, _ ->
+                val t = field.text.toString().trim()
+                val target = try { PairLink.parse(t) } catch (e: ConfigException) { importResult("Not paired: ${e.message}", ok = false); null }
+                if (target != null) askPair(android.net.Uri.parse(t), target)
+                else if (t.isNotEmpty()) importResult("Not paired: this is no pairing link", ok = false)
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
