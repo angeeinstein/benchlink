@@ -41,7 +41,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
         val file = a.fileDevices()
         val phones = file.filter { it.driver == "phone" }
         for (p in phones) if (detail == null) tiles(col, p) else detailOf(col, p, detail)
-        if (phones.isEmpty() && detail == null && file.none { it.driver in setOf("camera", "sensors", "microphone") }) {
+        if (phones.isEmpty() && detail == null && file.none { it.driver in LEGACY }) {
             // only instruments here so far: this phone itself shares nothing until it is paired
             val c = ui.card()
             ui.add(c, ui.title("This phone is not paired yet"), 0)
@@ -51,7 +51,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
             ui.add(col, c, 0)
         }
         // devices set up before the phone device: their camera settings stay here
-        if (detail == null) for (d in file.filter { it.driver in setOf("camera", "sensors", "microphone") }) {
+        if (detail == null) for (d in file.filter { it.driver in LEGACY }) {
             val c = ui.card()
             ui.add(c, ui.title("${d.id} (${d.driver})"), 0)
             ui.add(c, ui.note("Set up as a single ${d.driver} device. To choose here what the phone shares, pair this phone in the dashboard (Add device, Phone, tablet or scope): it becomes one device."))
@@ -60,6 +60,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
             if (d.id in Settings.cameraDevices(a) && !a.hasPermission(Manifest.permission.CAMERA)) ui.add(c, ui.button("Allow camera") { a.askForCamera() })
             if (d.id in Settings.microphoneDevices(a) && !PhoneMicrophone.hasPermission(a)) ui.add(c, ui.button("Allow microphone") { a.askForMicrophone() })
             if (d.id in Settings.locationDevices(a) && !PhoneSensors.hasLocationPermission(a)) ui.add(c, ui.button("Allow location") { a.askForLocation() })
+            if (d.id in Settings.bluetoothDevices(a) && !PhoneBluetooth.hasPermission(a)) ui.add(c, ui.button("Allow Bluetooth") { a.askForBluetooth() })
             ui.add(col, c, 12)
         }
         refresh()
@@ -394,6 +395,9 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
     private fun JsonObject?.orEmpty(): JsonObject = this ?: JsonObject(emptyMap())
 
     companion object {
+        /** Older single-feature devices (before the phone device): a card each, with their permissions. */
+        private val LEGACY = setOf("camera", "sensors", "microphone", "bluetooth")
+
         /** The devices the last "Look for devices" found (kept while the app runs). */
         @Volatile var lastScan: List<io.github.angeeinstein.benchlink.core.BtDevice> = emptyList()
     }
