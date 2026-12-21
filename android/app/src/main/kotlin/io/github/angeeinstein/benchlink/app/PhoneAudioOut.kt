@@ -24,8 +24,10 @@ class PhoneAudioOut(private val ctx: Context) : AudioSink {
     override suspend fun play(rate: Int, seconds: Double, fill: (ShortArray) -> Int, shouldStop: () -> Boolean) = withContext(Dispatchers.IO) {
         val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
         if (min <= 0) throw java.io.IOException("this phone cannot play $rate Hz stereo")
+        val bufferBytes = maxOf(min, rate / 5 * 4)
+        val bufferFrames = bufferBytes / 4L
         @Suppress("DEPRECATION") // the stream-type constructor: the one Android 5 has
-        val track = AudioTrack(AudioManager.STREAM_MUSIC, rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate / 5 * 4), AudioTrack.MODE_STREAM)
+        val track = AudioTrack(AudioManager.STREAM_MUSIC, rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT, bufferBytes, AudioTrack.MODE_STREAM)
         if (track.state != AudioTrack.STATE_INITIALIZED) { track.release(); throw java.io.IOException("the audio output could not be opened") }
         var cut = true
         try {
@@ -46,8 +48,10 @@ class PhoneAudioOut(private val ctx: Context) : AudioSink {
                 frames += n
             }
             if (!shouldStop() && isActive) {
-                // played to the end: wait until the buffer has played out too (release drops what is still in it)
-                val deadline = System.nanoTime() + 2_000_000_000L
+                // played to the end: stop() plays what is still in the buffer (also a sound shorter than the
+                // buffer, which has not even begun), then wait for it: release drops what has not played
+                track.stop()
+                val deadline = System.nanoTime() + 1_500_000_000L + bufferFrames * 1_000_000_000L / rate
                 while ((track.playbackHeadPosition.toLong() and 0xffffffffL) < frames && !shouldStop() && isActive && System.nanoTime() < deadline) {
                     Thread.sleep(10)
                 }

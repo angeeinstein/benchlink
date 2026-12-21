@@ -9,7 +9,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -367,7 +369,8 @@ class GeneratorDriver(
                 }
             }
         } finally {
-            if (stopFlag === flag) playing = null
+            // under the lock: a play that started meanwhile keeps its state
+            withContext(NonCancellable) { control.withLock { if (stopFlag === flag) playing = null } }
         }
         if (flag.get()) throw ActionException("the frequency response was stopped (an emergency stop or stop)")
         if (rec.size < (recRate * (LEAD + STEPS_AT + DWELL)).toInt()) throw ActionException("the microphone gave too little sound (${rec.size} samples)")
@@ -412,7 +415,10 @@ class GeneratorDriver(
     private fun latency(x: ShortArray, rate: Int, marker: Double): Double? {
         val win = (maxOf(0.01, 3 / marker).coerceAtMost(0.04) * rate).toInt()
         val hop = rate / 1000
-        val noise = Tone.amplitude(x, (0.02 * rate).toInt(), ((LEAD - 0.2) * rate).toInt(), marker, rate)
+        // the noise in windows as long as the search's, at their loudest, before the marker can be there
+        var noise = 0.0
+        var q = (0.02 * rate).toInt()
+        while (q + win <= ((LEAD - 0.18) * rate).toInt()) { noise = max(noise, Tone.amplitude(x, q, win, marker, rate)); q += win / 2 }
         val from = ((LEAD - 0.15) * rate).toInt() - win / 2
         val to = ((LEAD + MAX_LATENCY) * rate).toInt()
         val amps = ArrayList<Pair<Int, Double>>()
@@ -422,8 +428,10 @@ class GeneratorDriver(
             p += hop
         }
         val peak = amps.maxOfOrNull { it.second } ?: return null
-        if (peak < 3e-4 || peak < 6 * noise) return null
-        val first = amps.first { it.second >= peak / 2 }.first
+        if (peak < 3e-4 || peak < 4 * noise) return null
+        // half the peak, and clearly above any noise window: noise ahead of the marker does not count
+        val threshold = max(peak / 2, 2 * noise)
+        val first = amps.first { it.second >= threshold }.first
         return (first + win / 2.0) / rate - LEAD
     }
 

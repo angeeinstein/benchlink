@@ -72,7 +72,11 @@ class GeneratorDriverTest {
         val delayS: Double,
         /** Extra gain over the time of the played signal (seconds), e.g. a circuit that blocks the lowest tone. */
         val gainAt: (Double) -> Double = { 1.0 },
+        /** White noise added at the input (standard deviation, of full scale). */
+        val noise: Double = 0.0,
+        seed: Long = 1,
     ) : AudioSource {
+        private val rnd = java.util.Random(seed)
         override val backend = "sim"
         override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray {
             val before = sink.played
@@ -81,7 +85,8 @@ class GeneratorDriverTest {
             val shift = (delayS * rate).toInt()
             return ShortArray((seconds * rate).toInt()) { i ->
                 val j = i - shift
-                if (j in out.indices) (out[j] * gain * gainAt(j.toDouble() / rate)).toInt().toShort() else 0
+                val v = (if (j in out.indices) out[j] * gain * gainAt(j.toDouble() / rate) else 0.0) + noise * 32767 * rnd.nextGaussian()
+                v.toInt().coerceIn(-32768, 32767).toShort()
             }
         }
         private fun mono(s: ShortArray) = ShortArray(s.size / 2) { s[2 * it] }
@@ -147,5 +152,22 @@ class GeneratorDriverTest {
         assertEquals(JsonNull, r["latency_ms"])
         assertTrue("not found" in r["warning"]!!.jsonPrimitive.content)
         d.close()
+    }
+
+    @Test fun noiseIsNotTakenForTheMarker() = runBlocking<Unit> {
+        for (seed in 1L..4L) {
+            val sink = SimAudioSink()
+            // a quiet signal (-48 dBFS) 15 times above the noise: the latency is found
+            val d = GeneratorDriver("gen", cfg(), sink, Cable(sink, gain = 0.25, delayS = 0.05, noise = 0.0003, seed = seed))
+            val r = d.handle("frequency_response", args("""{"from_hz": 200, "to_hz": 4000, "points": 3, "level": 0.016}"""))[0]["data"]!!.jsonObject
+            assertEquals(50.0, r["latency_ms"]!!.jsonPrimitive.double, 10.0, "seed $seed")
+            d.close()
+            // only noise: no latency, a warning
+            val sink2 = SimAudioSink()
+            val d2 = GeneratorDriver("gen", cfg(), sink2, Cable(sink2, gain = 0.0, delayS = 0.0, noise = 0.003, seed = seed))
+            val r2 = d2.handle("frequency_response", args("""{"points": 3}"""))[0]["data"]!!.jsonObject
+            assertEquals(JsonNull, r2["latency_ms"], "seed $seed")
+            d2.close()
+        }
     }
 }
