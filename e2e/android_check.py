@@ -235,6 +235,17 @@ try:
     res = call("capture", device=CAM, confirmed=True)
     check("camera: without the permission it says how to allow it", res.get("ok") is False and "pm grant" in json.dumps(res), json.dumps(res)[:300])
     adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", "android.permission.CAMERA")
+    if int(adb("shell", "getprop", "ro.build.version.sdk").strip() or "0") >= 30:
+        # Android 11+: a service started in the background (the setup script) may use the camera only
+        # once the app was on the screen; the app then starts it again as a camera service, as on a
+        # phone where the owner opens the app after allowing the camera
+        adb("shell", "input", "keyevent", "224")
+        adb("shell", "input", "keyevent", "82")
+        adb("shell", "am", "start", "-n", "io.github.angeeinstein.benchlink/.app.MainActivity")
+        time.sleep(5)
+        check("Android 11+: the app opened once, the service runs again with the camera",
+              wait_for(online, 60) and wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
+        adb("shell", "input", "keyevent", "3")  # home: the checks run with the app in the background
 
     def emulator_camera_crashed(label: str) -> bool:
         """True (once the camera service is back) if the emulator's own camera driver crashed: the Android 6
