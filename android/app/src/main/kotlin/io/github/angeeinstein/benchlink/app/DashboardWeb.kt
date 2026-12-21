@@ -140,7 +140,8 @@ class DashboardWeb(private val a: MainActivity, val home: String) {
             // made in the page (a device's configuration, a table as CSV): the page reads it and hands it over
             url.startsWith("blob:") -> web.evaluateJavascript(
                 "(function(){fetch(${js(url)}).then(function(r){return r.blob()}).then(function(b){var f=new FileReader();" +
-                    "f.onload=function(){BenchlinkApp.saveFile(${js(name)},b.type||${js(mime ?: "")},String(f.result).split(',')[1]||'')};f.readAsDataURL(b)})})()",
+                    "f.onload=function(){BenchlinkApp.saveFile(${js(name)},b.type||${js(mime ?: "")},String(f.result).split(',')[1]||'')};f.readAsDataURL(b)})" +
+                    ".catch(function(e){BenchlinkApp.saveFailed(String(e))})})()",
                 null,
             )
             // from the dashboard's server (telemetry as CSV): fetched with the dashboard's login
@@ -153,7 +154,19 @@ class DashboardWeb(private val a: MainActivity, val home: String) {
                         try {
                             if (c.responseCode != 200) throw java.io.IOException("the dashboard answered ${c.responseCode}")
                             val type = c.contentType
-                            c.inputStream.use { it.readBytes() }.also { if (it.size > MAX_FILE) throw java.io.IOException("larger than ${MAX_FILE / 1_000_000} MB") } to type
+                            // at most one byte more than allowed is read: a larger file is refused without filling the memory
+                            if (c.contentLength > MAX_FILE) throw java.io.IOException("larger than ${MAX_FILE / 1_000_000} MB")
+                            val buf = java.io.ByteArrayOutputStream()
+                            c.inputStream.use { inp ->
+                                val chunk = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = inp.read(chunk)
+                                    if (n < 0) break
+                                    buf.write(chunk, 0, n)
+                                    if (buf.size() > MAX_FILE) throw java.io.IOException("larger than ${MAX_FILE / 1_000_000} MB: download it in the browser")
+                                }
+                            }
+                            buf.toByteArray() to type
                         } finally { c.disconnect() }
                     }
                     a.offerFile(URLUtil.guessFileName(url, disposition, type ?: mime), type ?: mime ?: "application/octet-stream", bytes)
@@ -167,6 +180,11 @@ class DashboardWeb(private val a: MainActivity, val home: String) {
 
     /** What the page may call: only while it shows the dashboard itself (not GitHub's login pages). */
     private inner class Bridge {
+        @JavascriptInterface
+        fun saveFailed(why: String) {
+            a.handler.post { toast(a, "The file could not be saved: ${why.take(120)}") }
+        }
+
         @JavascriptInterface
         fun saveFile(name: String, mime: String, base64: String) {
             a.handler.post {
