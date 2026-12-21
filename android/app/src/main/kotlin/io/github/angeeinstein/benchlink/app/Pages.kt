@@ -175,7 +175,7 @@ class LogPage(a: MainActivity) : TabPage(a) {
     private fun paint() {
         for ((k, c) in chips) {
             val on = k == filter
-            c.background = ui.rounded(if (on) Ui.INFO_BG else Ui.CARD, 999, stroke = if (on) Ui.ACCENT else 0xffc9c9c2.toInt())
+            c.background = ui.rounded(if (on) Ui.INFO_BG else Ui.CARD, 999, stroke = if (on) Ui.ACCENT else Ui.BORDER)
             c.setTextColor(if (on) Ui.ACCENT else Ui.FG)
         }
     }
@@ -210,34 +210,55 @@ class LogPage(a: MainActivity) : TabPage(a) {
     }
 }
 
+/** A titled section of a list page (Settings, a device's page): its heading above a card. */
+fun section(ui: Ui, col: LinearLayout, title: String): LinearLayout {
+    ui.add(col, ui.text(title.uppercase(), 12f, bold = true, color = Ui.MUT).apply { letterSpacing = 0.05f; setPadding(ui.dp(4), 0, 0, 0) }, if (col.childCount == 0) 0 else 22)
+    val c = ui.card().apply { setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6)) }
+    ui.add(col, c, 8)
+    return c
+}
+
 /**
- * Tab 4: what is set up once. The connection (benchlink, this app's devices, import, start and
- * stop), on a phone Android's permissions and the battery, and the app (version, updates, about).
- * Room for what comes later (notifications, the dashboard in the app) is kept here.
+ * One entry of a section: a title, a line below and something at the right (a switch, a status, an
+ * arrow). With [onClick] the whole entry can be tapped (and shows an arrow unless [right] is given).
+ * Returns the line below, to update it.
+ */
+fun entry(ui: Ui, parent: LinearLayout, title: String, sub: String, right: View? = null, onClick: (() -> Unit)? = null): TextView {
+    val r = ui.row()
+    r.minimumHeight = ui.dp(56)
+    r.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
+    val t = ui.column()
+    t.addView(ui.text(title, 15f, bold = true))
+    val s = ui.text(sub, 13f, color = Ui.MUT)
+    if (sub.isNotEmpty()) t.addView(s)
+    ui.addInRow(r, t, 1f)
+    val end = right ?: if (onClick != null) ui.text("\u203a", 22f, color = Ui.MUT) else null
+    if (end != null) ui.addInRow(r, end, gap = 12)
+    if (onClick != null) { ui.tappable(r, onClick); r.contentDescription = title }
+    if (parent.childCount > 0) ui.add(parent, android.view.View(ui.ctx).apply { setBackgroundColor(Ui.LINE) }, 0).layoutParams =
+        LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 1).apply { leftMargin = ui.dp(8); rightMargin = ui.dp(8) }
+    ui.add(parent, r, 0)
+    return s
+}
+
+/** A device's state in a word, with its colour (lists and the device's page). */
+fun linkState(id: String): Pair<String, Int> {
+    val l = AgentState.links.firstOrNull { it.deviceId == id }
+    return when {
+        l == null -> (if (AgentState.running) "not running" else "stopped") to Ui.MUT
+        l.connected -> "online" to Ui.OK
+        l.status.startsWith("offline") -> "offline" to Ui.WARN
+        else -> l.status to Ui.ACCENT
+    }
+}
+
+/**
+ * Tab 4: what is set up once, as a list in sections. Connection (benchlink, on or off), this app's
+ * devices (each opens its own page), on a phone Android's permissions, and the app itself.
  */
 class SettingsPage(a: MainActivity) : TabPage(a) {
-    private val status = mutableMapOf<String, TextView>()
+    private val states = mutableMapOf<String, TextView>()
     override val view: View = build()
-
-    private fun group(col: LinearLayout, title: String): LinearLayout {
-        ui.add(col, ui.text(title.uppercase(), 12f, bold = true, color = Ui.MUT).apply { letterSpacing = 0.05f }, if (col.childCount == 0) 0 else 20)
-        val c = ui.card()
-        ui.add(col, c, 6)
-        return c
-    }
-
-    private fun line(parent: LinearLayout, title: String, sub: String, right: View? = null): TextView {
-        val r = ui.row()
-        r.minimumHeight = ui.dp(48)
-        val t = ui.column()
-        t.addView(ui.text(title, 15f, bold = true))
-        val s = ui.text(sub, 13f, color = Ui.MUT)
-        t.addView(s)
-        ui.addInRow(r, t, 1f)
-        if (right != null) ui.addInRow(r, right, gap = 12)
-        ui.add(parent, r, if (parent.childCount == 0) 0 else 8)
-        return s
-    }
 
     private fun allowed(ok: Boolean, ask: () -> Unit): View =
         if (ok) ui.text("Allowed", 13f, bold = true, color = Ui.OK)
@@ -245,42 +266,54 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
 
     private fun build(): View {
         val col = ui.column(16)
-        val conn = group(col, "Connection")
-        if (Settings.hasConfig(a)) {
-            val cfg = try { Settings.loadFile(a) } catch (e: ConfigException) { null }
-            if (cfg == null) line(conn, "Configuration", "has an error: import it again")
-            else {
-                line(conn, "benchlink", cfg.hubUrl.substringAfter("://").substringBefore('/'))
-                val effective = try { Settings.load(a).devices.associateBy { it.id } } catch (e: ConfigException) { emptyMap() }
-                for (d in cfg.devices) status[d.id] = line(conn, d.id, describeDevice(d, effective[d.id]), ui.button("Remove") { remove(d.id) }.apply {
-                    contentDescription = "Remove ${d.id}"
-                })
-            }
-        } else line(conn, "Not connected yet", "import the configuration file from the benchlink dashboard")
-        ui.add(conn, ui.button("Import configuration…") { a.pickConfig() })
-        val r = ui.row()
-        ui.addInRow(r, ui.button("Stop") {
-            Settings.setEnabled(a, false)
-            AgentService.send(a, AgentService.ACTION_STOP)
-        }, 1f)
-        ui.addInRow(r, ui.button(a.getString(io.github.angeeinstein.benchlink.R.string.start).let { if (AgentState.running) "Restart" else it }, primary = true) {
-            if (!Settings.hasConfig(a)) { toast(a, "No configuration yet: import it first."); return@button }
-            Settings.setEnabled(a, true)
-            AgentService.send(a, AgentService.ACTION_RESTART)
-        }, 1f)
-        ui.add(conn, r)
+        val cfg = if (Settings.hasConfig(a)) try { Settings.loadFile(a) } catch (e: ConfigException) { null } else null
 
+        // connection: where, and on or off
+        val conn = section(ui, col, "Connection")
+        when {
+            !Settings.hasConfig(a) -> entry(ui, conn, "Not connected yet", "add a device below: open its link from the dashboard, or import its file")
+            cfg == null -> entry(ui, conn, "Configuration", "has an error: import it again")
+            else -> {
+                entry(ui, conn, "benchlink", cfg.hubUrl.substringAfter("://").substringBefore('/'))
+                // on or off: the page is built again when that changes (MainActivity.state)
+                val (row, _, _) = ui.switchRow("Connected", "off: this app's devices stay offline, also after a restart", Settings.enabled(a) && AgentState.running) { on ->
+                    if (on) {
+                        Settings.setEnabled(a, true)
+                        AgentService.send(a, AgentService.ACTION_RESTART)
+                    } else {
+                        Settings.setEnabled(a, false)
+                        AgentService.send(a, AgentService.ACTION_STOP)
+                    }
+                }
+                row.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
+                ui.add(conn, android.view.View(a).apply { setBackgroundColor(Ui.LINE) }, 0).layoutParams =
+                    LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 1).apply { leftMargin = ui.dp(8); rightMargin = ui.dp(8) }
+                ui.add(conn, row, 0)
+            }
+        }
+
+        // the devices: each opens its page (status, what it is, Remove)
+        val dev = section(ui, col, if (cfg?.devices?.size == 1) "This app's device" else "This app's devices")
+        if (cfg != null) {
+            val effective = try { Settings.load(a).devices.associateBy { it.id } } catch (e: ConfigException) { emptyMap() }
+            for (d in cfg.devices) {
+                states[d.id] = entry(ui, dev, d.id, describeDevice(d, effective[d.id])) { a.openSub("device:${d.id}") }
+            }
+        }
+        entry(ui, dev, "Add a device", "import its configuration file (a link from the dashboard opens here by itself)") { a.pickConfig() }
+
+        // on a phone: what Android allows benchlink
         if (a.isPhone()) {
-            val ph = group(col, "This phone")
-            line(ph, "What this phone shares", "camera, sensors, microphone, position: in the Phone tab", ui.button("Open") { a.select("phone") })
-            if (Settings.cameraDevices(a).isNotEmpty()) line(ph, "Camera", "for pictures", allowed(a.hasPermission(android.Manifest.permission.CAMERA)) { a.askForCamera() })
-            if (Settings.microphoneDevices(a).isNotEmpty()) line(ph, "Microphone", "for recordings", allowed(PhoneMicrophone.hasPermission(a)) { a.askForMicrophone() })
-            if (Settings.locationDevices(a).isNotEmpty()) line(ph, "Position", "where the phone is", allowed(PhoneSensors.hasLocationPermission(a)) { a.askForLocation() })
-            if (android.os.Build.VERSION.SDK_INT >= 33) line(ph, "Notifications", "the status notification", allowed(a.hasPermission(android.Manifest.permission.POST_NOTIFICATIONS)) {
+            val ph = section(ui, col, "Android permissions")
+            entry(ui, ph, "What this phone shares", "camera, sensors, microphone, position") { a.select("phone") }
+            if (Settings.cameraDevices(a).isNotEmpty()) entry(ui, ph, "Camera", "for pictures", allowed(a.hasPermission(android.Manifest.permission.CAMERA)) { a.askForCamera() })
+            if (Settings.microphoneDevices(a).isNotEmpty()) entry(ui, ph, "Microphone", "for recordings", allowed(PhoneMicrophone.hasPermission(a)) { a.askForMicrophone() })
+            if (Settings.locationDevices(a).isNotEmpty()) entry(ui, ph, "Position", "where the phone is", allowed(PhoneSensors.hasLocationPermission(a)) { a.askForLocation() })
+            if (android.os.Build.VERSION.SDK_INT >= 33) entry(ui, ph, "Notifications", "the status notification", allowed(a.hasPermission(android.Manifest.permission.POST_NOTIFICATIONS)) {
                 a.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, a.packageName))
             })
             val battery = android.os.Build.VERSION.SDK_INT >= 23 && a.service<android.os.PowerManager>(Context.POWER_SERVICE)?.isIgnoringBatteryOptimizations(a.packageName) == false
-            line(ph, "Battery use", if (battery) "restricted: the phone may stop benchlink" else "keeps running", if (!battery) ui.text("OK", 13f, bold = true, color = Ui.OK) else ui.pill("Change", Ui.WARN_BG, Ui.WARN).apply {
+            entry(ui, ph, "Battery use", if (battery) "restricted: the phone may stop benchlink" else "not restricted: keeps running", if (!battery) ui.text("OK", 13f, bold = true, color = Ui.OK) else ui.pill("Change", Ui.WARN_BG, Ui.WARN).apply {
                 textSize = 14f; setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8)); isClickable = true
                 setOnClickListener {
                     try { a.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
@@ -289,19 +322,62 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
             })
         }
 
-        val app = group(col, "App")
-        line(app, "Version", "${io.github.angeeinstein.benchlink.BuildConfig.VERSION_NAME} · updates are installed from the dashboard (device page → App update)")
-        line(app, "Notifications", "later: only for events you choose", ui.pill("later", Ui.GREY_BG, Ui.MUT))
-        line(app, "Dashboard in the app", "later: the dashboard in the first tab", ui.pill("later", Ui.GREY_BG, Ui.MUT))
-        line(app, "About", "open source: github.com/angeeinstein/benchlink", ui.button("Open") {
+        // the app itself
+        val app = section(ui, col, "App")
+        entry(ui, app, "Version ${io.github.angeeinstein.benchlink.BuildConfig.VERSION_NAME}", "updates: in the dashboard, this device's page → App update")
+        entry(ui, app, "About benchlink", "open source: github.com/angeeinstein/benchlink") {
             try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/angeeinstein/benchlink"))) } catch (e: Exception) { toast(a, "No browser on this device.") }
-        })
+        }
         refresh()
         return ui.page(col)
     }
 
-    /** Removes one device from this app, after asking; the others run on. */
-    private fun remove(id: String) {
+    override fun refresh() {
+        for ((id, v) in states) {
+            val base = v.tag as? String ?: v.text.toString().also { v.tag = it }
+            v.text = "$base · ${linkState(id).first}"
+        }
+    }
+}
+
+/**
+ * A device's own page (from Settings): its state, what it is, its newest log lines, and Remove. The
+ * place for more about one device later (its settings in the app, the dashboard's page for it).
+ */
+class DevicePage(a: MainActivity, private val id: String) : TabPage(a) {
+    private lateinit var state: TextView
+    private lateinit var lines: TextView
+    private var shown: List<String>? = null
+    override val view: View = build()
+
+    private fun build(): View {
+        val col = ui.column(16)
+        val d = a.fileDevices().first { it.id == id }
+        val effective = try { Settings.load(a).devices.firstOrNull { it.id == id } } catch (e: ConfigException) { null }
+        val st = section(ui, col, "State")
+        state = entry(ui, st, describeDevice(d, effective), "…")
+        if (d.driver == "phone" || d.driver == "serial") entry(ui, st, "What it shares and its settings", "in the Phone tab") { a.select("phone") }
+        val host = (d.raw["host"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+        if (host != null && host != Settings.THIS_INSTRUMENT) entry(ui, st, "Instrument", host)
+        // Remove here, near the top (a small screen shows it without scrolling); it asks first
+        val rm = entry(ui, st, "Remove from this app", "asks first; its key stays valid in benchlink", ui.text("")) { remove() }
+        (rm.parent as? LinearLayout)?.let { col2 ->
+            (col2.getChildAt(0) as? TextView)?.setTextColor(Ui.BAD)
+            (col2.parent as? View)?.contentDescription = "Remove $id"
+        }
+
+        val log = section(ui, col, "Newest log lines")
+        // one line each, not wrapped (scrolls sideways): a few lines, and Remove stays close below
+        lines = ui.text("", 12f).apply { typeface = Typeface.MONOSPACE; setHorizontallyScrolling(true); setLineSpacing(0f, 1.2f); setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8)) }
+        ui.add(log, android.widget.HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false; addView(lines) }, 0)
+        entry(ui, log, "The whole log", "Log tab") { a.select("log") }
+
+        refresh()
+        return ui.page(col)
+    }
+
+    /** Removes this device from the app, after asking; the others run on. */
+    private fun remove() {
         val last = try { Settings.loadFile(a).devices.size <= 1 } catch (e: ConfigException) { false }
         android.app.AlertDialog.Builder(a)
             .setTitle("Remove $id?")
@@ -320,6 +396,7 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
                 } catch (e: java.io.IOException) {
                     toast(a, "Not removed: ${e.message}")
                 }
+                a.closeSub()
                 a.rebuild()
             }
             .setNegativeButton("Cancel", null)
@@ -327,11 +404,12 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
     }
 
     override fun refresh() {
-        val links = AgentState.links.associateBy { it.deviceId }
-        for ((id, v) in status) {
-            val l = links[id] ?: continue
-            val base = v.tag as? String ?: v.text.toString().also { v.tag = it }
-            v.text = "$base · ${if (l.connected) "online" else l.status}"
-        }
+        val (t, c) = linkState(id)
+        state.text = t
+        state.setTextColor(c)
+        val l = AgentState.log(500).asReversed().filter { it.contains(" $id:") || it.contains(" $id.") }.take(6)
+        if (l == shown) return
+        shown = l
+        lines.text = if (l.isEmpty()) "Nothing yet." else l.joinToString("\n")
     }
 }

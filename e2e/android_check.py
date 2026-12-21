@@ -437,9 +437,13 @@ try:
         st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/devices?id={LINK}")
         return st == 200 and bool(json.loads(body)) and bool(json.loads(body)[0].get("online"))
     wait_for(lambda: ui_has(r'text="Settings"', tap=True), 20)
+    # Settings lists the devices; each opens its own page, which has Remove
+    opened = wait_for(lambda: ui_has(f'content-desc="{LINK}"', tap=True) and wait_for(lambda: ui_has(f'content-desc="Remove {LINK}"'), 30), 60)
+    check("remove: Settings lists the devices, each opens its page", opened,
+          "described: " + " | ".join(re.findall(r'content-desc="([^"]+)"', app_ui[0])) + " · texts: " + " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:500])
     asked = wait_for(lambda: ui_has(f'content-desc="Remove {LINK}"', tap=True) and
                      wait_for(lambda: ui_has(f"Remove {LINK}\\?", unless=f"Remove {LINK}"), 10), 30)
-    check("remove: Settings has a Remove button per device, and it asks first", asked,
+    check("remove: the device's page has Remove, and it asks first", asked,
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     wait_for(lambda: ui_has(r'text="Remove"', tap=True, unless=f"Remove {LINK}"), 20)
     check("remove: the removed device goes offline", wait_for(lambda: not link_online(), 60))

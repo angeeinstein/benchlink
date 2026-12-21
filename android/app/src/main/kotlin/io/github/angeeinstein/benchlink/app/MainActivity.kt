@@ -44,8 +44,13 @@ class MainActivity : Activity() {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private var current = "home"
+    /** A page opened from a tab (a device's page: "device:<id>"), shown with a back arrow; null: the tab itself. */
+    private var sub: String? = null
     private lateinit var content: FrameLayout
     private lateinit var chip: TextView
+    private lateinit var title: TextView
+    private lateinit var back: View
+    private lateinit var logo: View
     private val nav = mutableMapOf<String, Pair<ImageView, TextView>>()
     private var navKeys: List<String> = emptyList()
     private var page: TabPage? = null
@@ -62,6 +67,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         ui = Ui(this)
         current = savedInstanceState?.getString("tab") ?: "home"
+        sub = savedInstanceState?.getString("sub")
         buildShell()
         // a connect link's question that was open when the screen turned: asked again
         val pending = savedInstanceState?.getString("pending_link")
@@ -125,6 +131,8 @@ class MainActivity : Activity() {
                         else if (!plan.replacesDevice) Settings.forgetChoices(this, listOf(link.id))
                     }
                     importResult("Connected: ${link.id} to $host", ok = true)
+                    // the new device's tab, not a device's page that was open before
+                    sub = null
                     current = if (phone || link.driver == "serial") "phone" else "home"
                     rebuild()
                     ensureCameraAccess()
@@ -141,6 +149,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString("tab", current)
+        sub?.let { outState.putString("sub", it) }
         pendingLink?.let { outState.putString("pending_link", it.toString()) }
     }
 
@@ -174,7 +183,7 @@ class MainActivity : Activity() {
     /** Top bar, content and the tabs: at the bottom on a phone, at the side on a wide screen (the scope). */
     private fun buildShell() {
         navKeys = tabKeys()
-        if (current !in navKeys) current = "home"
+        if (current !in navKeys) { current = "home"; sub = null }
         nav.clear()
         val wide = resources.configuration.screenWidthDp >= 600
         content = FrameLayout(this)
@@ -182,9 +191,17 @@ class MainActivity : Activity() {
         val top = ui.row().apply {
             setBackgroundColor(Ui.CARD)
             setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
-            val logo = ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_tab_dashboard); setColorFilter(Ui.ACCENT); contentDescription = null }
+            logo = ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_tab_dashboard); setColorFilter(Ui.ACCENT); contentDescription = null }
+            // a page opened from a tab: an arrow back to it (as Android's Back)
+            back = ui.text("\u2190", 22f, bold = true).apply {
+                setPadding(ui.dp(4), 0, ui.dp(10), 0)
+                contentDescription = "Back"
+                ui.tappable(this) { closeSub() }
+            }
+            ui.addInRow(this, back)
             if (!wide) ui.addInRow(this, logo)
-            ui.addInRow(this, ui.text("benchlink", 19f, bold = true), 1f, gap = 10)
+            title = ui.text("benchlink", 19f, bold = true).apply { setSingleLine(true); ellipsize = android.text.TextUtils.TruncateAt.END }
+            ui.addInRow(this, title, 1f, gap = 10)
             ui.addInRow(this, chip)
         }
         val tabs = LinearLayout(this).apply {
@@ -193,19 +210,23 @@ class MainActivity : Activity() {
             if (wide) setPadding(ui.dp(10), ui.dp(16), ui.dp(10), ui.dp(16))
         }
         for (k in navKeys) {
-            val icon = ImageView(this).apply { setImageResource(icon(k)); contentDescription = null }
+            // the selected tab's icon sits on a pill (as Android's navigation bars)
+            val icon = ImageView(this).apply {
+                setImageResource(icon(k)); contentDescription = null
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(0, ui.dp(4), 0, ui.dp(4))
+            }
             val lbl = ui.text(label(k), 12f).apply { gravity = Gravity.CENTER }
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 minimumHeight = ui.dp(if (wide) 64 else 60)
                 setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6))
-                addView(icon, LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)))
-                addView(lbl)
-                isClickable = true
-                isFocusable = true
+                addView(icon, LinearLayout.LayoutParams(ui.dp(56), ui.dp(32)))
+                addView(lbl, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = ui.dp(2) })
                 contentDescription = label(k)
-                setOnClickListener { select(k) }
+                // the tab again: back to its own page (from a device's page)
+                ui.tappable(this) { if (k == current) closeSub() else select(k) }
             }
             if (wide) tabs.addView(item, LinearLayout.LayoutParams(ui.dp(80), WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
             else tabs.addView(item, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -239,24 +260,50 @@ class MainActivity : Activity() {
         select(current)
     }
 
+    /** Opens a page from the current tab (a device's page), with a back arrow. */
+    internal fun openSub(key: String) {
+        sub = key
+        select(current)
+    }
+
+    internal fun closeSub() {
+        if (sub == null) return
+        sub = null
+        select(current)
+    }
+
+    @Deprecated("Activity's Back on Android before 13; also used by the system on later ones")
+    override fun onBackPressed() {
+        if (sub != null) closeSub() else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
     internal fun select(key: String) {
+        if (key != current) sub = null
         current = key
         for ((k, v) in nav) {
             val on = k == key
+            v.first.background = if (on) ui.rounded(Ui.INFO_BG, 999) else null
             v.first.setColorFilter(if (on) Ui.ACCENT else Ui.MUT)
             v.second.setTextColor(if (on) Ui.ACCENT else Ui.MUT)
             v.second.setTypeface(null, if (on) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
             (v.first.parent as View).isSelected = on
         }
         // the same tab built again (a switch tapped, the agent restarted): it stays where it was scrolled to
-        val keepY = if (key == pageKey) (page?.view as? android.widget.ScrollView)?.scrollY ?: 0 else 0
-        pageKey = key
-        page = when (key) {
-            "phone" -> PhonePage(this)
-            "log" -> LogPage(this)
-            "settings" -> SettingsPage(this)
+        val shownKey = sub ?: key
+        val keepY = if (shownKey == pageKey) (page?.view as? android.widget.ScrollView)?.scrollY ?: 0 else 0
+        pageKey = shownKey
+        val s = sub
+        page = when {
+            s != null && s.startsWith("device:") && fileDevices().any { it.id == s.removePrefix("device:") } -> DevicePage(this, s.removePrefix("device:"))
+            key == "phone" -> PhonePage(this)
+            key == "log" -> LogPage(this)
+            key == "settings" -> SettingsPage(this)
             else -> HomePage(this)
         }
+        if (s != null && page !is DevicePage) sub = null // that device is gone (removed)
+        back.visibility = if (sub != null) View.VISIBLE else View.GONE
+        logo.visibility = if (sub != null) View.GONE else View.VISIBLE
+        title.text = sub?.removePrefix("device:") ?: "benchlink"
         content.removeAllViews()
         content.addView(page!!.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         if (keepY > 0) (page!!.view as? android.widget.ScrollView)?.let { v ->

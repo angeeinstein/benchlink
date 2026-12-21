@@ -45,8 +45,8 @@ class PhonePage(a: MainActivity) : TabPage(a) {
         val file = a.fileDevices()
         val phones = file.filter { it.driver == "phone" }
         if (phones.isNotEmpty()) {
-            ui.add(col, ui.text("Turn on what benchlink may use; the dashboard shows it within seconds. Whether Claude may use it freely " +
-                "or only when you ask is set in the dashboard (Manage → Permissions).", 13f, color = Ui.MUT), 0)
+            ui.add(col, ui.note("Turn on what benchlink may use. Whether Claude may use it freely or only when you ask: in the dashboard, " +
+                "the device's Manage → Permissions.").apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) }, 0)
         }
         for (p in phones) phone(col, p)
         // devices set up before the phone device: their camera settings stay here
@@ -67,9 +67,9 @@ class PhonePage(a: MainActivity) : TabPage(a) {
         val on = Settings.share(a, p).toMutableSet()
         val vals = mutableMapOf<String, TextView>()
         values[p.id] = vals
-        val head = ui.text("", 13f, color = Ui.MUT)
+        val head = ui.text("", 13f, color = Ui.MUT).apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) }
         headers[p.id] = head
-        ui.add(col, head)
+        ui.add(col, head, 10)
 
         fun toggle(key: String, enable: Boolean) {
             if (enable) on += key else on -= key
@@ -157,11 +157,14 @@ class PhonePage(a: MainActivity) : TabPage(a) {
         val now = System.currentTimeMillis()
         for ((id, head) in headers) {
             val l = link(id)
-            head.text = when {
-                l == null -> "$id · not running"
-                !l.connected -> "$id · ${l.status}"
+            val (word, colour) = linkState(id)
+            val text = when {
+                l == null || !l.connected -> "$id · $word"
                 l.lastSentAt == 0L -> "$id · online" + if (l.isLive) " · live: a page is watching" else ""
                 else -> "$id · values sent ${ago(now - l.lastSentAt)}" + if (l.isLive) " · live: a page is watching" else ""
+            }
+            head.text = android.text.SpannableString("\u25cf  $text").apply {
+                setSpan(android.text.style.ForegroundColorSpan(colour), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             val v = l?.lastValues
             val map = values[id] ?: continue
@@ -189,21 +192,35 @@ class PhonePage(a: MainActivity) : TabPage(a) {
             val size = (d["max_size"] as? JsonArray)?.joinToString("x") { it.toString() } ?: "?"
             "${c.name} ($size)"
         }
-        ui.add(parent, Spinner(a).apply {
+        fun labelled(label: String, v: View) {
+            val r = ui.row()
+            ui.addInRow(r, ui.text(label, 14f, color = Ui.MUT).apply { minWidth = ui.dp(76) })
+            ui.addInRow(r, v, 1f)
+            ui.add(parent, r, 6)
+        }
+        labelled("Camera", Spinner(a).apply {
             adapter = ArrayAdapter(a, android.R.layout.simple_spinner_dropdown_item, labels)
             setSelection(cams.indexOfFirst { it.name == Settings.camera(a, id) } + 1)
             onItemSelectedListener = a.selected { i -> Settings.setCamera(a, id, if (i == 0) null else cams[i - 1].name) }
         })
-        val rotations = listOf("rotation as configured", "rotate 0°", "rotate 90°", "rotate 180°", "rotate 270°")
-        ui.add(parent, Spinner(a).apply {
+        val rotations = listOf("as configured", "0°", "90°", "180°", "270°")
+        labelled("Rotation", Spinner(a).apply {
             adapter = ArrayAdapter(a, android.R.layout.simple_spinner_dropdown_item, rotations)
             setSelection(Settings.rotation(a, id)?.let { it / 90 + 1 } ?: 0)
             onItemSelectedListener = a.selected { i -> if (i == 0) Settings.setRotation(a, id, -1) else Settings.setRotation(a, id, (i - 1) * 90) }
-        }, 4)
-        val result = ui.text("", 13f, color = Ui.MUT)
-        val picture = ImageView(a).apply { adjustViewBounds = true }
+        })
+        val result = ui.text("", 13f, color = Ui.MUT).apply { visibility = View.GONE }
+        // only once there is a picture: no empty space below the button before that
+        val picture = ImageView(a).apply {
+            adjustViewBounds = true
+            maxHeight = ui.dp(360)
+            visibility = View.GONE
+            contentDescription = "Test picture (tap to see it larger)"
+            setOnClickListener { v -> ((v as ImageView).drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let { full(it) } }
+        }
         ui.add(parent, ui.button("Test picture") { b ->
             b.isEnabled = false
+            result.visibility = View.VISIBLE
             result.text = "taking a picture..."
             a.scope.launch {
                 try {
@@ -218,6 +235,7 @@ class PhonePage(a: MainActivity) : TabPage(a) {
                         b64decode(img.strOrNull("data") ?: "") to "${meta?.strOrNull("camera")}: ${meta?.get("width")}x${meta?.get("height")}"
                     }
                     picture.setImageBitmap(a.upright(bytes))
+                    picture.visibility = View.VISIBLE
                     result.text = "$label, ${bytes.size / 1024} KB: as the dashboard gets it"
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -229,7 +247,19 @@ class PhonePage(a: MainActivity) : TabPage(a) {
             }
         })
         ui.add(parent, result, 6)
-        ui.add(parent, picture, 6).layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(180))
+        ui.add(parent, picture, 8).layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(8) }
+    }
+
+    /** The test picture over the whole screen; a tap closes it. */
+    private fun full(bmp: android.graphics.Bitmap) {
+        val d = android.app.Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        d.setContentView(ImageView(a).apply {
+            setImageBitmap(bmp)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(0xff000000.toInt())
+            setOnClickListener { d.dismiss() }
+        })
+        d.show()
     }
 
     // -- USB instruments ------------------------------------------------------------------------------

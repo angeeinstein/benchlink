@@ -20,7 +20,9 @@ see below) and `serial` (an instrument at the phone's USB port).
 **The app's screen:** tabs at the bottom (on a wide screen such as the scope, at the side):
 *Dashboard* (this app's devices, a link to the web dashboard and one STOP; later the dashboard
 itself), *Phone* (on phones only), *Log* (this app's own log, filtered, to share or copy) and
-*Settings* (the connection, import, start and stop, Android's permissions, the battery, the app).
+*Settings* (the connection and a switch to take it offline, this app's devices: each opens its own
+page with its state, newest log lines and *Remove*; adding a device, Android's permissions, the
+battery, the app). The app follows the phone's dark mode, as the dashboard does.
 
 **A phone** (Android 5 or later) is one device with `driver = "phone"` (dashboard: device type
 *Android phone with the benchlink app*). **What it shares is chosen in the app**, in the *Phone* tab,
@@ -205,7 +207,7 @@ device's agent config from the dashboard on the phone too, open the benchlink ap
 before it replaces a configuration, and starts. The steps below (ADB) are for instruments without a
 browser, such as the scope; the import works there too, on the scope's screen.
 
-**Removing a device from the app:** *Settings*, *Remove* next to the device (the app asks first).
+**Removing a device from the app:** *Settings*, the device, *Remove* (the app asks first).
 The other devices run on; what it shared and its settings in the *Phone* tab are forgotten. The last
 device removed leaves the app unconfigured until a new import or link. Its key stays valid in
 benchlink: delete the device in the dashboard (or give it a new key) to revoke it.
