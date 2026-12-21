@@ -361,8 +361,9 @@ class DevicePage(a: MainActivity, private val id: String) : TabPage(a) {
         if (host != null && host != Settings.THIS_INSTRUMENT) entry(ui, st, "Instrument", host)
 
         val log = section(ui, col, "Newest log lines")
-        lines = ui.text("", 12f).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true); setLineSpacing(0f, 1.2f); setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8)) }
-        ui.add(log, lines, 0)
+        // one line each, not wrapped (scrolls sideways): a few lines, and Remove stays close below
+        lines = ui.text("", 12f).apply { typeface = Typeface.MONOSPACE; setHorizontallyScrolling(true); setLineSpacing(0f, 1.2f); setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8)) }
+        ui.add(log, android.widget.HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false; addView(lines) }, 0)
         entry(ui, log, "The whole log", "Log tab") { a.select("log") }
 
         val danger = section(ui, col, "Remove")
@@ -403,7 +404,7 @@ class DevicePage(a: MainActivity, private val id: String) : TabPage(a) {
         val (t, c) = linkState(id)
         state.text = t
         state.setTextColor(c)
-        val l = AgentState.log(500).asReversed().filter { it.contains(" $id:") || it.contains(" $id.") }.take(12)
+        val l = AgentState.log(500).asReversed().filter { it.contains(" $id:") || it.contains(" $id.") }.take(6)
         if (l == shown) return
         shown = l
         lines.text = if (l.isEmpty()) "Nothing yet." else l.joinToString("\n")
