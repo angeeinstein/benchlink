@@ -157,6 +157,10 @@ devices the owner allowed in the app, and every action is in the category `bluet
 | `serial` (classic SPP) | **explicit**, mutating | `address`, `hex` or `text`?, `read_s`?, `until`? | what came back: `{"bytes", "hex", "text"?}`; the connection stays open |
 | `disconnect` | normal | `address`? (none: all) | `{"connected": [...]}` |
 
-UUIDs as their 16-bit short form (`180f`) or in full. `emergency_stop` closes every connection.
+UUIDs as their 16-bit short form (`180f`) or in full. `emergency_stop` closes every connection, also
+one still being set up, and ends a `ble_listen`. A write without response is one packet (at most the
+agreed MTU − 3 bytes); with response up to 512 bytes. An operation the device does not answer in
+time drops the connection (the next call connects again). A device the owner switches off in the
+app is disconnected at once.
 Classic devices are paired in Android's Bluetooth settings first.
 

@@ -209,6 +209,8 @@ object Settings {
         val now = btAllowed(ctx).toMutableSet()
         if (allow) now += address.uppercase() else now -= address.uppercase()
         prefs(ctx).edit().putStringSet("bt.allowed", now).apply()
+        // switched off: connected no longer
+        if (!allow) PhoneBluetooth.forget(address)
     }
 
     /** Off after a stop in the app or over ADB: then neither boot nor the watchdog start it. */

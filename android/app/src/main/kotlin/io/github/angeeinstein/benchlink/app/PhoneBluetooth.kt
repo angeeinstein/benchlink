@@ -47,6 +47,28 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     private val gatts = ConcurrentHashMap<String, Gatt>()
     private val sockets = ConcurrentHashMap<String, BluetoothSocket>()
     private val connectLock = Mutex()
+    /** Connections being set up: an emergency stop closes them too. */
+    private val connecting: MutableSet<java.io.Closeable> = ConcurrentHashMap.newKeySet()
+    /** Counts emergency stops (disconnect of all): an operation started before one does not go on. */
+    private val stops = java.util.concurrent.atomic.AtomicInteger()
+
+    init { synchronized(live) { live += this } }
+
+    /** Ends what an emergency stop came in the middle of. */
+    private fun checkStops(gen: Int) {
+        if (stops.get() != gen) throw IOException("stopped by an emergency stop")
+    }
+
+    /** Connections to devices the owner no longer allows (the Phone tab) are closed. */
+    private fun prune() {
+        val ok = allowed()
+        for (a in (gatts.keys + sockets.keys).filter { it !in ok }) close(a)
+    }
+
+    private fun close(address: String) {
+        gatts.remove(address)?.shut()
+        sockets.remove(address)?.let { try { it.close() } catch (e: IOException) {} }
+    }
 
     override fun problem(): String? = when {
         adapter == null -> "this phone has no Bluetooth"
@@ -55,7 +77,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         else -> null
     }
 
-    override fun allowed(): Set<String> = Settings.btAllowed(ctx)
+    override fun allowed(): Set<String> = Settings.btAllowed(ctx).map { it.uppercase() }.toSet()
 
     // -- scanning ------------------------------------------------------------------------------------
     @SuppressLint("MissingPermission") // problem() checked it
@@ -107,13 +129,35 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
 
     // -- Bluetooth LE --------------------------------------------------------------------------------
     /** One device's GATT connection: its operations one after the other, each answered by its callback. */
-    private inner class Gatt(val address: String) : BluetoothGattCallback() {
-        lateinit var gatt: BluetoothGatt
+    private inner class Gatt(val address: String) : BluetoothGattCallback(), java.io.Closeable {
+        @Volatile var gatt: BluetoothGatt? = null
+        val g: BluetoothGatt get() = gatt ?: throw IOException("$address is not connected")
         val op = Mutex()
-        @Volatile var connected = CompletableDeferred<Boolean>()
-        @Volatile var discovered = CompletableDeferred<Int>()
+        val connected = CompletableDeferred<Boolean>()
+        val discovered = CompletableDeferred<Int>()
+        val mtuChanged = CompletableDeferred<Int>()
+        /** The usable MTU (23 until a larger one is agreed). */
+        @Volatile var mtu = 23
+        /** The operation waiting for its answer, and what it is about (a characteristic or descriptor). */
         @Volatile var pending: CompletableDeferred<Pair<Int, ByteArray?>>? = null
+        @Volatile var pendingKey: String? = null
+        /** The characteristic listened to, and where its notifications go. */
+        @Volatile var sinkUuid: UUID? = null
         @Volatile var sink: ((ByteArray) -> Unit)? = null
+
+        /** Disconnects and releases this connection; an operation waiting for an answer gets "disconnected". */
+        fun shut() {
+            pending?.complete(-1 to null)
+            connected.complete(false)
+            gatt?.let { g -> try { g.disconnect() } catch (e: Exception) {}; try { g.close() } catch (e: Exception) {} }
+        }
+
+        override fun close() = shut()
+
+        private fun answer(key: String, r: Pair<Int, ByteArray?>) {
+            // a late answer to an operation that timed out is not the answer to the next one
+            if (pendingKey == key) pending?.complete(r)
+        }
 
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) connected.complete(true)
@@ -127,95 +171,140 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) { discovered.complete(status) }
 
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) this.mtu = mtu
+            mtuChanged.complete(status)
+        }
+
         @Deprecated("before Android 13")
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
-            @Suppress("DEPRECATION") pending?.complete(status to c.value)
+            @Suppress("DEPRECATION") answer("c:${c.uuid}", status to c.value)
         }
 
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
-            pending?.complete(status to value)
+            answer("c:${c.uuid}", status to value)
         }
 
-        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) { pending?.complete(status to null) }
+        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) { answer("c:${c.uuid}", status to null) }
 
-        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) { pending?.complete(status to null) }
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) { answer("d:${d.characteristic?.uuid}", status to null) }
 
         @Deprecated("before Android 13")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
-            @Suppress("DEPRECATION") c.value?.let { v -> sink?.invoke(v.copyOf()) }
+            @Suppress("DEPRECATION") c.value?.let { v -> if (c.uuid == sinkUuid) sink?.invoke(v.copyOf()) }
         }
 
-        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) { sink?.invoke(value.copyOf()) }
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            if (c.uuid == sinkUuid) sink?.invoke(value.copyOf())
+        }
 
-        /** Starts an operation ([start] false: Android refused it at once) and waits for its callback. */
-        suspend fun call(what: String, start: () -> Boolean): Pair<Int, ByteArray?> {
+        /**
+         * Starts an operation about [key] ([start] false: Android refused it at once) and waits for its
+         * callback. Without an answer in time the connection is dropped: what the device does with the
+         * operation is unknown, and its late answer must not count for the next one.
+         */
+        suspend fun call(what: String, key: String, start: () -> Boolean): Pair<Int, ByteArray?> {
             val d = CompletableDeferred<Pair<Int, ByteArray?>>()
+            pendingKey = key
             pending = d
             try {
                 if (!start()) throw IOException("$what: Android refused the request (busy or not allowed)")
-                val r = withTimeoutOrNull(OP_TIMEOUT_MS) { d.await() } ?: throw IOException("$what: no answer from $address within ${OP_TIMEOUT_MS / 1000} s")
+                val r = withTimeoutOrNull(OP_TIMEOUT_MS) { d.await() }
+                if (r == null) {
+                    close(address)
+                    shut()
+                    throw IOException("$what: no answer from $address within ${OP_TIMEOUT_MS / 1000} s (disconnected; the next call connects again)")
+                }
                 if (r.first == -1) throw IOException("$what: $address disconnected")
                 if (r.first != BluetoothGatt.GATT_SUCCESS) throw IOException("$what: the device answered with error ${r.first}")
                 return r
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // the request was cancelled while the device works on it: as a timeout
+                close(address)
+                shut()
+                throw e
             } finally {
                 pending = null
+                pendingKey = null
             }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun gatt(address: String): Gatt = connectLock.withLock {
+    private suspend fun gatt(address: String, gen: Int): Gatt = connectLock.withLock {
+        prune()
+        checkStops(gen)
         gatts[address]?.let { return it }
         val dev = adapter?.getRemoteDevice(address) ?: throw IOException("no Bluetooth")
         val g = Gatt(address)
-        g.gatt = withContext(Dispatchers.Main) {
-            if (Build.VERSION.SDK_INT >= 23) dev.connectGatt(ctx, false, g, BluetoothDevice.TRANSPORT_LE) else dev.connectGatt(ctx, false, g)
-        } ?: throw IOException("could not connect to $address")
-        val ok = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { g.connected.await() } ?: false
-        if (!ok) { try { g.gatt.close() } catch (e: Exception) {}; throw IOException("$address did not connect within ${CONNECT_TIMEOUT_MS / 1000} s (in range? switched on? connected to another phone?)") }
-        if (!g.gatt.discoverServices()) throw IOException("$address: could not ask for its services")
-        val st = withTimeoutOrNull(OP_TIMEOUT_MS) { g.discovered.await() } ?: throw IOException("$address did not list its services in time")
-        if (st != BluetoothGatt.GATT_SUCCESS) throw IOException("$address: listing its services failed (error $st)")
-        Log.i("benchlink.bluetooth", "connected to $address (Bluetooth LE)")
-        gatts[address] = g
-        g
+        connecting += g
+        try {
+            g.gatt = withContext(Dispatchers.Main) {
+                if (Build.VERSION.SDK_INT >= 23) dev.connectGatt(ctx, false, g, BluetoothDevice.TRANSPORT_LE) else dev.connectGatt(ctx, false, g)
+            } ?: throw IOException("could not connect to $address")
+            val ok = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { g.connected.await() } ?: false
+            checkStops(gen)
+            if (!ok) throw IOException("$address did not connect within ${CONNECT_TIMEOUT_MS / 1000} s (in range? switched on? connected to another phone?)")
+            // longer writes and notifications than the 20 bytes of the start, where the device agrees
+            if (g.g.requestMtu(MAX_MTU)) withTimeoutOrNull(OP_TIMEOUT_MS) { g.mtuChanged.await() }
+            if (!g.g.discoverServices()) throw IOException("$address: could not ask for its services")
+            val st = withTimeoutOrNull(OP_TIMEOUT_MS) { g.discovered.await() } ?: throw IOException("$address did not list its services in time")
+            if (st != BluetoothGatt.GATT_SUCCESS) throw IOException("$address: listing its services failed (error $st)")
+            checkStops(gen)
+            Log.i("benchlink.bluetooth", "connected to $address (Bluetooth LE, MTU ${g.mtu})")
+            gatts[address] = g
+            g
+        } catch (e: Throwable) {
+            // failed, cancelled or stopped while connecting: nothing stays connected in the background
+            g.shut()
+            throw e
+        } finally {
+            connecting -= g
+        }
     }
 
     private fun characteristic(g: Gatt, service: String, characteristic: String): BluetoothGattCharacteristic {
-        val s = g.gatt.getService(uuid(service)) ?: throw IOException("${g.address} has no service $service (see ble_services)")
+        val s = g.g.getService(uuid(service)) ?: throw IOException("${g.address} has no service $service (see ble_services)")
         return s.getCharacteristic(uuid(characteristic)) ?: throw IOException("service $service has no characteristic $characteristic")
     }
 
     override suspend fun services(address: String): List<BtService> {
-        val g = gatt(address)
-        return g.gatt.services.map { s ->
+        val g = gatt(address, stops.get())
+        return g.g.services.map { s ->
             BtService(short(s.uuid), s.characteristics.map { c -> short(c.uuid) to props(c.properties) })
         }
     }
 
     @SuppressLint("MissingPermission")
     override suspend fun read(address: String, service: String, characteristic: String): ByteArray {
-        val g = gatt(address)
+        val gen = stops.get()
+        val g = gatt(address, gen)
         return g.op.withLock {
+            checkStops(gen)
             val c = characteristic(g, service, characteristic)
-            g.call("read") { g.gatt.readCharacteristic(c) }.second ?: ByteArray(0)
+            g.call("read", "c:${c.uuid}") { g.g.readCharacteristic(c) }.second ?: ByteArray(0)
         }
     }
 
     @SuppressLint("MissingPermission")
     override suspend fun write(address: String, service: String, characteristic: String, data: ByteArray, withResponse: Boolean) {
-        val g = gatt(address)
+        val gen = stops.get()
+        val g = gatt(address, gen)
         g.op.withLock {
+            checkStops(gen)
             val c = characteristic(g, service, characteristic)
+            // without response a write is one packet (MTU - 3 bytes); with response Android splits up to 512
+            val most = if (withResponse) 512 else g.mtu - 3
+            if (data.size > most) throw IOException("at most $most bytes in one write ${if (withResponse) "" else "without response (MTU ${g.mtu}); with_response allows up to 512"}".trim())
             val type = if (withResponse) BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            g.call("write") {
-                if (Build.VERSION.SDK_INT >= 33) g.gatt.writeCharacteristic(c, data, type) == android.bluetooth.BluetoothStatusCodes.SUCCESS
+            g.call("write", "c:${c.uuid}") {
+                if (Build.VERSION.SDK_INT >= 33) g.g.writeCharacteristic(c, data, type) == android.bluetooth.BluetoothStatusCodes.SUCCESS
                 else {
                     @Suppress("DEPRECATION")
                     c.value = data
                     c.writeType = type
                     @Suppress("DEPRECATION")
-                    g.gatt.writeCharacteristic(c)
+                    g.g.writeCharacteristic(c)
                 }
             }
         }
@@ -223,25 +312,33 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
 
     @SuppressLint("MissingPermission")
     override suspend fun listen(address: String, service: String, characteristic: String, seconds: Double, max: Int): List<BtNotification> {
-        val g = gatt(address)
+        val gen = stops.get()
+        val g = gatt(address, gen)
         val got = java.util.Collections.synchronizedList(mutableListOf<BtNotification>())
         val full = CompletableDeferred<Unit>()
         val t0 = System.nanoTime()
         g.op.withLock {
+            checkStops(gen)
             val c = characteristic(g, service, characteristic)
             val cccd = c.getDescriptor(CCCD) ?: throw IOException("characteristic $characteristic cannot notify (no client configuration)")
             val indicate = c.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0 && c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0
             val on = if (indicate) BluetoothGattDescriptor.ENABLE_INDICATION_VALUE else BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            g.sinkUuid = c.uuid
             g.sink = { v -> if (got.size < max) got += BtNotification((System.nanoTime() - t0) / 1e9, v); if (got.size >= max) full.complete(Unit) }
             try {
-                if (!g.gatt.setCharacteristicNotification(c, true)) throw IOException("characteristic $characteristic: notifications refused")
-                g.call("subscribe") { writeDescriptor(g.gatt, cccd, on) }
-                withTimeoutOrNull((seconds * 1000).toLong()) { full.await() }
+                if (!g.g.setCharacteristicNotification(c, true)) throw IOException("characteristic $characteristic: notifications refused")
+                g.call("subscribe", "d:${c.uuid}") { writeDescriptor(g.g, cccd, on) }
+                // until enough came, the time is over, or an emergency stop or a lost connection ends it
+                withTimeoutOrNull((seconds * 1000).toLong()) {
+                    while (!full.isCompleted && stops.get() == gen && gatts[address] === g) delay(50)
+                }
+                checkStops(gen)
             } finally {
                 g.sink = null
-                try {
-                    g.gatt.setCharacteristicNotification(c, false)
-                    g.call("unsubscribe") { writeDescriptor(g.gatt, cccd, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE) }
+                g.sinkUuid = null
+                if (gatts[address] === g) try {
+                    g.g.setCharacteristicNotification(c, false)
+                    g.call("unsubscribe", "d:${c.uuid}") { writeDescriptor(g.g, cccd, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE) }
                 } catch (e: Exception) {
                     // disconnected meanwhile: nothing to switch off
                 }
@@ -263,14 +360,25 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     // -- classic serial (SPP) ------------------------------------------------------------------------
     @SuppressLint("MissingPermission")
     override suspend fun serial(address: String, data: ByteArray?, readS: Double, until: ByteArray?): ByteArray = withContext(Dispatchers.IO) {
-        val sock = sockets[address] ?: connectLock.withLock {
+        val gen = stops.get()
+        val sock = connectLock.withLock {
+            prune()
+            checkStops(gen)
             sockets[address] ?: run {
                 val dev = adapter?.getRemoteDevice(address) ?: throw IOException("no Bluetooth")
                 adapter.cancelDiscovery() // discovery slows a connection down a lot
                 val s = dev.createRfcommSocketToServiceRecord(SPP)
-                try { s.connect() } catch (e: IOException) {
+                // an emergency stop closes it while it connects (connect() then fails)
+                connecting += s
+                try {
+                    s.connect()
+                    checkStops(gen)
+                } catch (e: Throwable) {
                     try { s.close() } catch (x: IOException) {}
-                    throw IOException("$address: serial connection failed (paired in Android's Bluetooth settings? switched on?): ${e.message}")
+                    if (stops.get() != gen) throw IOException("stopped by an emergency stop")
+                    throw if (e is IOException) IOException("$address: serial connection failed (paired in Android's Bluetooth settings? switched on?): ${e.message}") else e
+                } finally {
+                    connecting -= s
                 }
                 Log.i("benchlink.bluetooth", "connected to $address (serial)")
                 sockets[address] = s
@@ -278,12 +386,13 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
             }
         }
         try {
+            checkStops(gen)
             if (data != null && data.isNotEmpty()) sock.outputStream.apply { write(data); flush() }
             val out = java.io.ByteArrayOutputStream()
             val inp = sock.inputStream
             val end = System.currentTimeMillis() + (readS * 1000).toLong()
             val buf = ByteArray(1024)
-            while (System.currentTimeMillis() < end && out.size() < MAX_READ) {
+            while (System.currentTimeMillis() < end && out.size() < MAX_READ && stops.get() == gen) {
                 if (inp.available() > 0) {
                     val n = inp.read(buf, 0, minOf(buf.size, inp.available()))
                     if (n < 0) break
@@ -305,17 +414,28 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         return -1
     }
 
-    override fun connected(): List<String> = (gatts.keys + sockets.keys).distinct().sorted()
+    override fun connected(): List<String> { prune(); return (gatts.keys + sockets.keys).distinct().sorted() }
 
-    @SuppressLint("MissingPermission")
+    /** One device's connections, or (null: an emergency stop) every one, also those still being set up. */
     override suspend fun disconnect(address: String?) {
-        val gs = if (address == null) gatts.values.toList() else listOfNotNull(gatts[address])
-        for (g in gs) { gatts.remove(g.address); try { g.gatt.disconnect(); g.gatt.close() } catch (e: Exception) {} }
-        val ss = if (address == null) sockets.entries.toList() else sockets.entries.filter { it.key == address }
-        for ((k, s) in ss) { sockets.remove(k); try { s.close() } catch (e: IOException) {} }
+        if (address == null) {
+            stops.incrementAndGet()
+            for (c in connecting.toList()) try { c.close() } catch (e: Exception) {}
+            for (a in (gatts.keys + sockets.keys).toList()) close(a)
+        } else close(address)
     }
 
     companion object {
+        /** The sources of this app (one per running bluetooth driver): told when the owner disallows a device. */
+        private val live: MutableSet<PhoneBluetooth> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
+        /** The owner switched [address] off in the Phone tab: its connections end at once. */
+        fun forget(address: String) {
+            val a = address.uppercase()
+            synchronized(live) { live.toList() }.forEach { it.close(a) }
+        }
+
+        private const val MAX_MTU = 517
         private const val CONNECT_TIMEOUT_MS = 15_000L
         private const val OP_TIMEOUT_MS = 10_000L
         private const val MAX_READ = 64 * 1024
