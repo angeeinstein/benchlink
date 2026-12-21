@@ -1,0 +1,97 @@
+package io.github.angeeinstein.benchlink.core
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** The signal output: waveforms, playing in the background, stopping, and a frequency response through a cable. */
+class GeneratorDriverTest {
+    private fun cfg() = DeviceConfig("gen", "k", "generator", buildJsonObject { put("options", buildJsonObject { put("backend", "sim") }) })
+    private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
+    private val rate = GeneratorDriver.RATE
+
+    private fun mono(stereo: ShortArray, right: Boolean = false) = ShortArray(stereo.size / 2) { stereo[2 * it + if (right) 1 else 0] }
+
+    @Test fun aSineHasItsLevelAtItsFrequencyOnTheChannelAsked() {
+        val t = Tone("sine", 0.5, "left", rate, 0.5, { 1000.0 })
+        val buf = ShortArray(2 * rate / 2)
+        assertEquals(rate / 2, t.fill(buf))
+        assertEquals(0.5, Tone.amplitude(mono(buf), 1000, 8000, 1000.0, rate), 0.01)
+        assertEquals(0.0, Tone.amplitude(mono(buf), 1000, 8000, 3000.0, rate), 0.01) // nothing elsewhere
+        assertTrue(mono(buf, right = true).all { it.toInt() == 0 })
+        // the end: no more frames than asked for
+        assertEquals(0, t.fill(buf))
+    }
+
+    @Test fun aSquareHasOddHarmonicsAndASweepPassesThrough() {
+        val sq = ShortArray(2 * rate / 4).also { Tone("square", 0.5, "both", rate, 0.25, { 500.0 }).fill(it) }
+        val m = mono(sq)
+        assertEquals(4 / Math.PI * 0.5, Tone.amplitude(m, 500, 8000, 500.0, rate), 0.02) // its fundamental
+        assertEquals(4 / Math.PI * 0.5 / 3, Tone.amplitude(m, 500, 8000, 1500.0, rate), 0.02) // the third harmonic
+        val f = Tone.sweep(100.0, 10000.0, 2.0, log = true)
+        assertEquals(1000.0, f(1.0), 1e-6) // half way: the middle on a log scale
+        assertEquals(listOf(100.0, 1000.0, 10000.0), Tone.logSpaced(100.0, 10000.0, 3).map { Math.round(it).toDouble() })
+    }
+
+    @Test fun playRunsInTheBackgroundUntilStopOrEmergencyStop() = runBlocking<Unit> {
+        val sink = SimAudioSink()
+        val d = GeneratorDriver("gen", cfg(), sink)
+        assertTrue(listOf("play", "sweep", "stop", "get_info", "emergency_stop").all { a -> d.manifest()["actions"]!!.jsonArray.any { it.jsonObject["name"]!!.jsonPrimitive.content == a } })
+        assertTrue(d.manifest()["actions"]!!.jsonArray.none { it.jsonObject["name"]!!.jsonPrimitive.content == "frequency_response" }) // no microphone
+        val r = d.handle("play", args("""{"frequency_hz": 440, "level": 0.3, "seconds": 30}"""))[0]["data"]!!.jsonObject
+        assertTrue(r["playing"]!!.jsonPrimitive.boolean)
+        delay(100)
+        assertEquals(440.0, d.handle("get_info", null)[0]["data"]!!.jsonObject["playing"]!!.jsonObject["frequency_hz"]!!.jsonPrimitive.double)
+        assertEquals("the signal output was stopped", d.handle("emergency_stop", null)[0]["text"]!!.jsonPrimitive.content)
+        assertEquals(JsonNull, d.handle("get_info", null)[0]["data"]!!.jsonObject["playing"])
+        assertTrue(sink.played.isNotEmpty() && sink.played.size < 2 * rate * 30) // it played, and not to the end
+        assertFailsWith<ActionException> { d.handle("play", args("""{"waveform": "sawtooth"}""")) }
+        d.handle("sweep", args("""{"from_hz": 100, "to_hz": 1000, "seconds": 5}"""))
+        assertTrue(d.handle("stop", null)[0]["data"]!!.jsonObject["stopped"]!!.jsonPrimitive.boolean)
+        d.close()
+    }
+
+    /** A cable from the output to the microphone input: what was played comes back later and quieter. */
+    private class Cable(val sink: SimAudioSink, val gain: Double, val delayS: Double, val lowPassHz: Double? = null) : AudioSource {
+        override val backend = "sim"
+        override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray {
+            val before = sink.played
+            while (sink.played === before) delay(20) // the output has finished
+            val out = mono(sink.played)
+            val shift = (delayS * rate).toInt()
+            return ShortArray((seconds * rate).toInt()) { i -> if (i - shift in out.indices) (out[i - shift] * gain).toInt().toShort() else 0 }
+        }
+        private fun mono(s: ShortArray) = ShortArray(s.size / 2) { s[2 * it] }
+    }
+
+    @Test fun theFrequencyResponseOfAFlatCable() = runBlocking<Unit> {
+        val sink = SimAudioSink()
+        val d = GeneratorDriver("gen", cfg(), sink, Cable(sink, gain = 0.5, delayS = 0.06))
+        val fr = d.manifest()["actions"]!!.jsonArray.map { it.jsonObject }.single { it["name"]!!.jsonPrimitive.content == "frequency_response" }
+        assertEquals("microphone", fr["category"]!!.jsonPrimitive.content) // it records: the microphone's access applies
+        assertEquals("explicit", fr["access"]!!.jsonPrimitive.content)
+        val r = d.handle("frequency_response", args("""{"from_hz": 100, "to_hz": 10000, "points": 8, "level": 0.5}"""))[0]["data"]!!.jsonObject
+        val pts = r["points"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(8, pts.size)
+        // flat: every frequency within 1 dB, at 0.5 × 0.5 of full scale (-12 dBFS)
+        for (p in pts) {
+            assertTrue(abs(p["relative_db"]!!.jsonPrimitive.double) < 1.0, "$p")
+            assertEquals(-12.0, p["level_dbfs"]!!.jsonPrimitive.double, 1.0)
+        }
+        assertEquals(60.0, r["latency_ms"]!!.jsonPrimitive.double, 10.0)
+        d.close()
+    }
+}

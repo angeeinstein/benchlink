@@ -150,12 +150,16 @@ object Drivers {
     /** The phone's microphone, set by the app (Android's AudioRecord); null where there is none (the JVM). */
     @Volatile var audioSource: ((DeviceConfig) -> AudioSource)? = null
 
+    /** The phone's audio output (headset jack, speaker), set by the app (Android's AudioTrack); null where there is none (the JVM). */
+    @Volatile var audioSink: ((DeviceConfig) -> AudioSink)? = null
+
     val factories: Map<String, (String, DeviceConfig) -> Driver> = linkedMapOf(
         "scpi_raw" to ::ScpiDriver,
         "rigol_mho" to ::RigolDriver,
         "camera" to { id, dev -> CameraDriver(id, dev, cameraSourceFor(dev)) },
         "sensors" to { id, dev -> SensorsDriver(id, dev, sensorSourceFor(dev)) },
         "microphone" to { id, dev -> MicrophoneDriver(id, dev, audioSourceFor(dev)) },
+        "generator" to { id, dev -> GeneratorDriver(id, dev, audioSinkFor(dev)) },
         "serial" to { id, dev -> SerialDriver(id, dev, serialPortFor(dev)) },
         "phone" to ::phone,
     )
@@ -168,7 +172,7 @@ object Drivers {
         val listed = PhoneDriver.listedFeatures(dev)
         val parts = LinkedHashMap<String, Driver>()
         var model: String? = null
-        for (feature in listed ?: PhoneDriver.FEATURES) {
+        for (feature in listed ?: PhoneDriver.DEFAULT_FEATURES) {
             val sub = PhoneDriver.partConfig(dev, feature)
             val part: Driver? = try {
                 when (feature) {
@@ -177,6 +181,8 @@ object Drivers {
                         model = model ?: src.model
                         if (listed == null && src.available().isEmpty() && !src.hasLocation) null else SensorsDriver(id, sub, src)
                     }
+                    // frequency_response also records: only with the microphone shared too
+                    "generator" -> GeneratorDriver(id, sub, audioSinkFor(sub), if ("microphone" in (listed ?: PhoneDriver.DEFAULT_FEATURES)) audioSourceFor(PhoneDriver.partConfig(dev, "microphone")) else null)
                     else -> audioSourceFor(sub).let { src -> model = model ?: src.model; MicrophoneDriver(id, sub, src) }
                 }
             } catch (e: ConfigException) {
@@ -200,6 +206,16 @@ object Drivers {
             "auto", "android" -> serialPort?.invoke(dev, settings)
                 ?: throw ConfigException("device '${dev.id}': this program has no serial ports (the benchlink app on a phone has, with a USB serial adapter); backend = \"sim\" gives a simulated instrument")
             else -> throw ConfigException("device '${dev.id}': serial backend must be auto, android or sim (not '$backend')")
+        }
+    }
+
+    private fun audioSinkFor(dev: DeviceConfig): AudioSink {
+        val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject
+        return when (val backend = opts?.strOrNull("backend") ?: "auto") {
+            "sim" -> SimAudioSink()
+            "auto", "android" -> audioSink?.invoke(dev)
+                ?: throw ConfigException("device '${dev.id}': this program has no audio output (the benchlink app on a phone has); backend = \"sim\" plays nowhere")
+            else -> throw ConfigException("device '${dev.id}': generator backend must be auto, android or sim (not '$backend')")
         }
     }
 

@@ -91,6 +91,9 @@ export function createServer(env: Env): McpServer {
           s.manifest.traits?.includes("audio/1")
             ? "This is a microphone: record_audio returns a WAV recording (audio content), a summary with the level and the loudest frequency over time (beeps, tones, a hum) and a spectrogram picture; for more than about 10 s pass timeout_ms of at least seconds × 1000 + 20000. If record_audio has access 'explicit', record only when the user asked for it (confirm: true); if it is 'normal', the user has allowed recordings whenever they help."
             : "",
+          s.manifest.traits?.includes("audio_out/1")
+            ? "This device has a signal output (a phone's headset jack): play and sweep run in the background until stop; frequency_response (where offered) measures an audio circuit between the jack's output and its microphone input. The output is AC only, about 1 V at most; mind what is connected."
+            : "",
           row?.read_only ? "This device is read-only: mutating actions and non-query SCPI commands are refused." : "",
         ].filter(Boolean),
       });

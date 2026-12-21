@@ -110,8 +110,10 @@ class PhoneDriver(
     }
 
     companion object {
-        val FEATURES = listOf("camera", "sensors", "microphone")
-        val LABELS = mapOf("camera" to "camera", "sensors" to "sensors", "microphone" to "microphone")
+        val FEATURES = listOf("camera", "sensors", "microphone", "generator")
+        /** A phone without a features list (a configuration from before the app's switches): these, never an output. */
+        val DEFAULT_FEATURES = listOf("camera", "sensors", "microphone")
+        val LABELS = mapOf("camera" to "camera", "sensors" to "sensors", "microphone" to "microphone", "generator" to "signal output")
 
         /**
          * The features a configured device has, with each one's options: a phone's listed (or, without
@@ -122,7 +124,7 @@ class PhoneDriver(
             val opts = dev.raw["options"] as? JsonObject ?: JsonObject(emptyMap())
             return when (dev.driver) {
                 in FEATURES -> mapOf(dev.driver to opts)
-                "phone" -> (listedFeatures(dev) ?: FEATURES).associateWith { partOptions(opts, it) }
+                "phone" -> (listedFeatures(dev) ?: DEFAULT_FEATURES).associateWith { partOptions(opts, it) }
                 else -> emptyMap()
             }
         }
@@ -139,7 +141,7 @@ class PhoneDriver(
         }
 
         /** The app's switches (Phone tab): what a phone shares; nothing unless switched on. */
-        val SHARE_KEYS = listOf("camera", "camera.light", "sensors.motion", "sensors.compass", "sensors.light", "sensors.pressure", "sensors.battery", "microphone", "location")
+        val SHARE_KEYS = listOf("camera", "camera.light", "sensors.motion", "sensors.compass", "sensors.light", "sensors.pressure", "sensors.battery", "microphone", "location", "generator")
 
         /** The switches' first state for a configuration from before them: what its `features` list names, else nothing. */
         fun initialShare(dev: DeviceConfig): Set<String> {
@@ -152,6 +154,7 @@ class PhoneDriver(
                 if (((opts?.get("sensors") as? JsonObject)?.get("location") as? JsonPrimitive)?.content == "true") out += "location"
             }
             if ("microphone" in listed) out += "microphone"
+            if ("generator" in listed) out += "generator"
             return out
         }
 
@@ -163,6 +166,7 @@ class PhoneDriver(
                 if ("camera" in on) add("camera")
                 if (groups.isNotEmpty() || "location" in on) add("sensors")
                 if ("microphone" in on) add("microphone")
+                if ("generator" in on) add("generator")
             }
             fun table(name: String) = opts[name] as? JsonObject ?: JsonObject(emptyMap())
             val newOpts = JsonObject(opts.filterKeys { it !in setOf("features", "camera", "sensors") } + mapOf(

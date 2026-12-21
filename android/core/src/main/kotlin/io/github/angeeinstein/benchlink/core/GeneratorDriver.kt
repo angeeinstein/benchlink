@@ -1,0 +1,410 @@
+package io.github.angeeinstein.benchlink.core
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Where the signal goes: the phone's headset jack or speaker in the app (Android's AudioTrack), or nowhere (tests). Stereo, 16-bit. */
+interface AudioSink {
+    /** "android" or "sim". */
+    val backend: String
+    val model: String? get() = null
+
+    /**
+     * Plays [seconds] at [rate] Hz: [fill] puts the next frames into a buffer (left, right, left, ...)
+     * and returns how many frames it filled (fewer: the end). Ends early once [shouldStop] says so.
+     */
+    suspend fun play(rate: Int, seconds: Double, fill: (ShortArray) -> Int, shouldStop: () -> Boolean)
+
+    /** Where the sound goes now ("headset", "usb", "speaker"), where known. */
+    fun route(): String? = null
+
+    /** The phone's media volume in %, which scales every level (the owner sets it). */
+    fun volumePercent(): Int? = null
+}
+
+/**
+ * The waveforms a generator plays: [wave] at a frequency that may change over time ([freqAt]),
+ * [level] of full scale (0..1), on the left, right or both channels. Fills interleaved stereo frames.
+ */
+class Tone(
+    private val wave: String,
+    private val level: Double,
+    private val channel: String,
+    private val rate: Int,
+    private val seconds: Double,
+    private val freqAt: (Double) -> Double,
+    /** Silence at the start (seconds), e.g. before a measurement. */
+    private val lead: Double = 0.0,
+    private val seed: Long = 1,
+) {
+    private var n = 0L
+    private var phase = 0.0
+    private val total = (seconds * rate).toLong()
+    private val random = java.util.Random(seed)
+
+    fun fill(buf: ShortArray): Int {
+        val frames = buf.size / 2
+        var i = 0
+        while (i < frames && n < total) {
+            val t = n.toDouble() / rate
+            val v = if (t < lead) 0.0 else {
+                val f = freqAt(t - lead)
+                phase += 2 * PI * f / rate
+                if (phase > 2 * PI) phase -= 2 * PI * kotlin.math.floor(phase / (2 * PI))
+                when (wave) {
+                    "square" -> if (sin(phase) >= 0) 1.0 else -1.0
+                    "triangle" -> 2 / PI * asin(sin(phase))
+                    "noise" -> random.nextDouble() * 2 - 1
+                    else -> sin(phase)
+                }
+            }
+            // a short fade in and out: no click at the ends
+            val edge = minOf(1.0, (t - lead).coerceAtLeast(0.0) / 0.005, (total - n).toDouble() / rate / 0.005)
+            val s = (v * level * edge * 32767).toInt().coerceIn(-32768, 32767).toShort()
+            buf[2 * i] = if (channel != "right") s else 0
+            buf[2 * i + 1] = if (channel != "left") s else 0
+            n++
+            i++
+        }
+        return i
+    }
+
+    companion object {
+        val WAVES = listOf("sine", "square", "triangle", "noise")
+        val CHANNELS = listOf("both", "left", "right")
+
+        /** A sweep from [f1] to [f2] over [seconds]: logarithmic (each octave as long) or linear. */
+        fun sweep(f1: Double, f2: Double, seconds: Double, log: Boolean): (Double) -> Double =
+            if (log) { t -> f1 * (f2 / f1).pow((t / seconds).coerceIn(0.0, 1.0)) }
+            else { t -> f1 + (f2 - f1) * (t / seconds).coerceIn(0.0, 1.0) }
+
+        /** Steps through [freqs], [dwell] seconds each. */
+        fun steps(freqs: List<Double>, dwell: Double): (Double) -> Double = { t -> freqs[(t / dwell).toInt().coerceIn(0, freqs.size - 1)] }
+
+        /** [n] frequencies from [f1] to [f2], equally spaced on a log scale. */
+        fun logSpaced(f1: Double, f2: Double, n: Int): List<Double> =
+            if (n < 2) listOf(f1) else List(n) { i -> f1 * (f2 / f1).pow(i.toDouble() / (n - 1)) }
+
+        /**
+         * The amplitude (0..1 of full scale) of [f] in [x] from [from] for [len] samples (Goertzel,
+         * with a Hann window so neighbouring tones and the window's edges do not leak in).
+         */
+        fun amplitude(x: ShortArray, from: Int, len: Int, f: Double, rate: Int): Double {
+            val start = from.coerceIn(0, x.size)
+            val n = minOf(len, x.size - start)
+            if (n < 16) return 0.0
+            val w = 2 * PI * f / rate
+            val c = 2 * cos(w)
+            var s1 = 0.0
+            var s2 = 0.0
+            var wsum = 0.0
+            for (i in 0 until n) {
+                val win = 0.5 - 0.5 * cos(2 * PI * i / (n - 1))
+                wsum += win
+                val s0 = x[start + i] / 32768.0 * win + c * s1 - s2
+                s2 = s1
+                s1 = s0
+            }
+            val power = s1 * s1 + s2 * s2 - c * s1 * s2
+            return 2 * sqrt(max(0.0, power)) / wsum
+        }
+
+        fun db(a: Double) = if (a <= 1e-9) -180.0 else 20 * log10(a)
+    }
+}
+
+/**
+ * Signal output (the phone's headset jack, or its speaker): tones, sweeps and noise, e.g. into an
+ * audio circuit, a filter or a speaker under test. With the microphone shared too, also the frequency
+ * response: a tone at each frequency out, the microphone input (the headset jack's, when a headset
+ * cable is in) measured at that frequency.
+ *
+ * The level is a share of full scale; what that is in volts depends on the phone and its media volume
+ * (a headset output gives about 0.5 to 1 V peak at full volume). The output is AC: no DC.
+ */
+class GeneratorDriver(
+    deviceId: String,
+    config: DeviceConfig,
+    private val sink: AudioSink,
+    /** The microphone, when the phone shares it too: for frequency_response. */
+    private val input: AudioSource? = null,
+) : Driver(deviceId, config) {
+    override val vendor = "benchlink"
+    override val model: String = config.str("model") ?: sink.model ?: if (sink.backend == "sim") "Simulated signal output" else "Signal output"
+    override val kind = "generator"
+    override val category: String get() = "generator"
+    override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() } ?: DESCRIPTION
+    override val traits = listOf("audio_out/1")
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var job: Job? = null
+    private var stopFlag = AtomicBoolean(false)
+    @Volatile private var playing: JsonObject? = null
+    @Volatile private var playingUntil = 0L
+
+    init {
+        val levelP = buildJsonObject { put("type", "number"); put("minimum", 0); put("maximum", 1); put("description", "share of full scale (default 0.5); the phone's media volume scales it too") }
+        val channelP = buildJsonObject { put("type", "string"); put("enum", JsonArray(Tone.CHANNELS.map { JsonPrimitive(it) })); put("description", "default both") }
+        val secondsP = buildJsonObject { put("type", "number"); put("minimum", 0.1); put("maximum", MAX_S); put("description", "how long (default 10); plays on in the background, stop ends it") }
+        action(ActionSpec(
+            "play",
+            "Play a tone (sine, square, triangle) or noise from the phone's headset jack (or speaker) in the background " +
+                "for seconds, e.g. into an audio circuit; a new play or sweep replaces it, stop ends it. AC only.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("waveform") { put("type", "string"); put("enum", JsonArray(Tone.WAVES.map { JsonPrimitive(it) })); put("description", "default sine") }
+                    putJsonObject("frequency_hz") { put("type", "number"); put("minimum", 10); put("maximum", 22000); put("description", "default 1000 (not for noise)") }
+                    put("level", levelP); put("channel", channelP); put("seconds", secondsP)
+                }
+                put("additionalProperties", false)
+            },
+            mutating = true,
+            category = "generator",
+            ui = group(),
+        )) { a ->
+            val wave = a.strOrNull("waveform") ?: "sine"
+            if (wave !in Tone.WAVES) throw ActionException("waveform must be one of ${Tone.WAVES}")
+            val f = (a.num("frequency_hz") ?: 1000.0).coerceIn(10.0, 22000.0)
+            val (level, channel, seconds) = common(a)
+            start(Tone(wave, level, channel, RATE, seconds, { f }), seconds, buildJsonObject {
+                put("waveform", wave); if (wave != "noise") put("frequency_hz", f); put("level", level); put("channel", channel)
+            })
+        }
+        action(ActionSpec(
+            "sweep",
+            "Play a sine that glides from from_hz to to_hz over seconds (logarithmic by default: each octave as long), in the background.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("from_hz") { put("type", "number"); put("minimum", 10); put("maximum", 22000); put("description", "default 20") }
+                    putJsonObject("to_hz") { put("type", "number"); put("minimum", 10); put("maximum", 22000); put("description", "default 20000") }
+                    putJsonObject("log") { put("type", "boolean"); put("description", "logarithmic (default true) or linear") }
+                    put("level", levelP); put("channel", channelP); put("seconds", secondsP)
+                }
+                put("additionalProperties", false)
+            },
+            mutating = true,
+            category = "generator",
+            ui = group(),
+        )) { a ->
+            val f1 = (a.num("from_hz") ?: 20.0).coerceIn(10.0, 22000.0)
+            val f2 = (a.num("to_hz") ?: 20000.0).coerceIn(10.0, 22000.0)
+            val log = (a["log"] as? JsonPrimitive)?.content != "false"
+            val (level, channel, seconds) = common(a)
+            start(Tone("sine", level, channel, RATE, seconds, Tone.sweep(f1, f2, seconds, log)), seconds, buildJsonObject {
+                put("sweep", true); put("from_hz", f1); put("to_hz", f2); put("log", log); put("level", level); put("channel", channel)
+            })
+        }
+        action(ActionSpec("stop", "Stop the signal output.", mutating = true, category = "generator", ui = group())) {
+            val was = playing != null
+            stopOutput()
+            buildJsonObject { put("stopped", was) }
+        }
+        if (input != null) action(ActionSpec(
+            "frequency_response",
+            "Measure an audio circuit's frequency response: a tone at each of points frequencies (log spaced) out of the " +
+                "headset jack while the microphone input (the headset jack's, with a headset cable) records; returns the " +
+                "level at each frequency in dBFS and relative to the loudest. Takes about points × 0.3 s + 1 s; it uses the " +
+                "microphone (its access applies). Without cables it measures speaker and microphone in the room.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("from_hz") { put("type", "number"); put("minimum", 20); put("maximum", 20000); put("description", "default 50") }
+                    putJsonObject("to_hz") { put("type", "number"); put("minimum", 20); put("maximum", 20000); put("description", "default 15000") }
+                    putJsonObject("points") { put("type", "integer"); put("minimum", 3); put("maximum", 60); put("description", "default 24") }
+                    put("level", levelP); put("channel", channelP)
+                }
+                put("additionalProperties", false)
+            },
+            access = "explicit",
+            accessMin = "normal",
+            category = "microphone",
+            ui = group(),
+        )) { a -> frequencyResponse(a) }
+        action(ActionSpec("get_info", "What the signal output plays now, where the sound goes (headset, speaker) and the phone's media volume.", ui = group())) {
+            buildJsonObject {
+                put("backend", sink.backend)
+                put("sample_rate", RATE)
+                put("playing", if (job?.isActive == true) playing ?: JsonNull else JsonNull)
+                put("route", sink.route())
+                put("media_volume_percent", sink.volumePercent())
+                put("frequency_response", input != null)
+            }
+        }
+        action(ActionSpec("emergency_stop", "Stops the signal output.", mutating = true)) {
+            val was = playing != null && job?.isActive == true
+            stopOutput()
+            if (was) "the signal output was stopped" else "nothing was playing"
+        }
+    }
+
+    private fun group() = buildJsonObject { put("group", "Signal output") }
+
+    private fun common(a: JsonObject): Triple<Double, String, Double> {
+        val level = (a.num("level") ?: 0.5).coerceIn(0.0, 1.0)
+        val channel = a.strOrNull("channel") ?: "both"
+        if (channel !in Tone.CHANNELS) throw ActionException("channel must be one of ${Tone.CHANNELS}")
+        val seconds = (a.num("seconds") ?: 10.0).coerceIn(0.1, MAX_S)
+        return Triple(level, channel, seconds)
+    }
+
+    private suspend fun start(tone: Tone, seconds: Double, desc: JsonObject): JsonObject {
+        stopOutput()
+        val flag = AtomicBoolean(false)
+        stopFlag = flag
+        playing = desc
+        playingUntil = System.currentTimeMillis() + (seconds * 1000).toLong()
+        job = scope.launch {
+            try {
+                sink.play(RATE, seconds, tone::fill) { flag.get() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("benchlink.$deviceId", "signal output: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                if (stopFlag === flag) playing = null
+            }
+        }
+        return JsonObject(desc + mapOf("playing" to JsonPrimitive(true), "seconds" to JsonPrimitive(seconds)))
+    }
+
+    private suspend fun stopOutput() {
+        stopFlag.set(true)
+        job?.cancelAndJoin()
+        job = null
+        playing = null
+    }
+
+    private suspend fun frequencyResponse(a: JsonObject): JsonObject {
+        val mic = input ?: throw ActionException("frequency_response needs the microphone shared too")
+        val f1 = (a.num("from_hz") ?: 50.0).coerceIn(20.0, 20000.0)
+        val f2 = (a.num("to_hz") ?: 15000.0).coerceIn(20.0, 20000.0)
+        val points = (a.num("points")?.toInt() ?: 24).coerceIn(3, 60)
+        val level = (a.num("level") ?: 0.5).coerceIn(0.0, 1.0)
+        val channel = a.strOrNull("channel") ?: "both"
+        if (channel !in Tone.CHANNELS) throw ActionException("channel must be one of ${Tone.CHANNELS}")
+        stopOutput()
+        val freqs = Tone.logSpaced(f1, f2, points)
+        val total = LEAD + points * DWELL + TAIL
+        val tone = Tone("sine", level, channel, RATE, total - TAIL, Tone.steps(freqs, DWELL), lead = LEAD)
+        // out and in at once: the recording starts first and runs a little longer
+        val rec = coroutineScope {
+            val r = async(Dispatchers.Default) { mic.record(total, RATE) { false } }
+            delay(50)
+            launch(Dispatchers.Default) { sink.play(RATE, total - TAIL, tone::fill) { false } }
+            r.await()
+        }
+        if (rec.size < (RATE * (LEAD + DWELL)).toInt()) throw ActionException("the microphone gave too little sound (${rec.size} samples)")
+        val offset = onset(rec, LEAD)
+        val out = mutableListOf<Pair<Double, Double>>()
+        val floor = mutableListOf<Double>()
+        for ((i, f) in freqs.withIndex()) {
+            // the middle of each step: the tone has settled, the next has not begun
+            val from = ((LEAD + i * DWELL + 0.08) * RATE).toInt() + offset
+            out += f to Tone.amplitude(rec, from, ((DWELL - 0.12) * RATE).toInt(), f, RATE)
+            floor += Tone.amplitude(rec, (0.05 * RATE).toInt(), ((LEAD - 0.1) * RATE).toInt(), f, RATE)
+        }
+        val top = out.maxOf { it.second }.coerceAtLeast(1e-9)
+        return buildJsonObject {
+            putJsonArray("points") {
+                for ((i, p) in out.withIndex()) add(buildJsonObject {
+                    put("f_hz", Math.round(p.first * 10) / 10.0)
+                    put("level_dbfs", round1(Tone.db(p.second)))
+                    put("relative_db", round1(Tone.db(p.second / top)))
+                    put("noise_dbfs", round1(Tone.db(floor[i])))
+                })
+            }
+            put("latency_ms", Math.round(offset * 1000.0 / RATE))
+            put("level", level)
+            put("channel", channel)
+            put("sample_rate", RATE)
+            put("note", "relative_db: against the loudest frequency. The phone's own output and input are part of what is measured: use a headset cable for a circuit; noise_dbfs is the input without the tone.")
+        }
+    }
+
+    private fun round1(v: Double) = Math.round(v * 10) / 10.0
+
+    /** Where the tone starts in the recording, in samples after [lead] (the latency of output and input), 0..0.4 s. */
+    private fun onset(x: ShortArray, lead: Double): Int {
+        val win = RATE / 200 // 5 ms
+        val quiet = (0 until (lead * 0.8 * RATE).toInt().coerceAtMost(x.size)).maxOfOrNull { abs(x[it].toInt()) } ?: 0
+        val threshold = max(quiet * 3, 300)
+        val start = (lead * RATE).toInt()
+        val end = minOf(x.size, start + (0.4 * RATE).toInt())
+        var i = start
+        while (i < end) {
+            var peak = 0
+            for (k in i until minOf(i + win, x.size)) peak = max(peak, abs(x[k].toInt()))
+            if (peak > threshold) return i - start
+            i += win
+        }
+        return 0
+    }
+
+    override suspend fun close() {
+        stopOutput()
+        scope.cancel()
+    }
+
+    companion object {
+        const val RATE = 48000
+        const val MAX_S = 600.0
+        private const val LEAD = 0.4
+        private const val DWELL = 0.3
+        private const val TAIL = 0.6
+        const val DESCRIPTION = "A signal output (the phone's headset jack): tones, sweeps and noise for audio circuits; with the microphone, their frequency response."
+    }
+}
+
+/** Plays nowhere, as fast as a real output (tests and the dashboard without a phone); keeps what it played. */
+class SimAudioSink : AudioSink {
+    override val backend = "sim"
+    @Volatile var played: ShortArray = ShortArray(0)
+
+    override suspend fun play(rate: Int, seconds: Double, fill: (ShortArray) -> Int, shouldStop: () -> Boolean) {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ShortArray(2 * 1024)
+        var frames = 0L
+        val total = (seconds * rate).toLong()
+        try {
+            while (frames < total && !shouldStop()) {
+                val n = fill(buf)
+                if (n == 0) break
+                for (i in 0 until 2 * n) { out.write(buf[i].toInt() and 0xff); out.write(buf[i].toInt() shr 8 and 0xff) }
+                frames += n
+                delay((n * 1000L / rate).coerceAtLeast(1))
+            }
+        } finally {
+            // also when stopped: what was played up to then
+            val b = out.toByteArray()
+            played = ShortArray(b.size / 2) { ((b[2 * it].toInt() and 0xff) or (b[2 * it + 1].toInt() shl 8)).toShort() }
+        }
+    }
+}

@@ -141,6 +141,15 @@ class PhonePage(a: MainActivity) : TabPage(a) {
         ui.add(mp, ui.switchRow("Position (GPS)", "where the phone is" + if ("location" in on && !loc) " · not allowed yet" else " · asks Android when turned on", "location" in on) { toggle("location", it) }.first)
         if ("location" in on && !loc) ui.add(mp, ui.button("Allow location") { a.askForLocation() })
         ui.add(col, mp)
+
+        // signal output: tones and sweeps from the headset jack (no permission needed)
+        val out = ui.card()
+        ui.add(out, ui.title("Signal output"), 0)
+        ui.add(out, ui.switchRow("Tones and sweeps", "from the headset jack (or the speaker): sine, square, noise, sweeps" +
+            if ("generator" in on && "microphone" in on) "; with the microphone: frequency response" else "", "generator" in on) { toggle("generator", it) }.first)
+        if ("generator" in on) ui.add(out, ui.note("The level is a share of full scale; the phone's media volume scales it. AC only, about 1 V at most. " +
+            "For a circuit: a headset cable (TRRS) from the jack; with the microphone shared too, Claude can measure its frequency response."))
+        ui.add(col, out)
     }
 
     private fun link(id: String): DeviceLink? = AgentState.links.firstOrNull { it.deviceId == id }

@@ -170,6 +170,16 @@ position (GPS; the dashboard's checkbox *Position*).
   the camera, open the app once after a restart.
 - Nothing is recorded or sent beyond these values; sensors are read only while the agent runs.
 
+**Signal output** (the headset jack as a tone generator, Android 5 or later): the phone's feature
+`generator`, switched on in the Phone tab (*Signal output*), never on by default.
+- `play` (sine, square, triangle or noise; frequency, level, left/right/both; up to 10 minutes in
+  the background), `sweep` (logarithmic or linear) and `stop`; `emergency_stop` stops it too.
+- With the microphone shared as well, `frequency_response`: a tone at each frequency out of the jack
+  while the jack's microphone input records, e.g. through a filter with a TRRS headset cable; it
+  uses the microphone, so the microphone's access (explicit by default) applies.
+- The level is a share of full scale; the phone's media volume scales it. AC only, about 1 V at
+  most: for audio circuits and a scope's input, not instead of a real generator.
+
 **Microphone** (recordings Claude can listen to or read, Android 5 or later): the phone's feature
 `microphone`; options in `[device.options.microphone]`: `sample_rate` (default 16000) and
 `level = true` for the sound level as live values.
