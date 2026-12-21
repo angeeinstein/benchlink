@@ -150,8 +150,11 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
 
     private fun share(name: String, note: String, vp: String, tmc: Boolean, baud: Int?, scpi: Boolean?) {
         val app = a.applicationContext
+        // one share per adapter at a time (a second tap while the first runs)
+        if (!SHARING.add(vp)) { toast(a, "$vp is being shared already"); return }
         toast(a, "Sharing $vp…")
         AppScope.io.launch {
+          try {
             val result: Result<String> = try {
                 val cfg = Settings.loadFile(app)
                 val phone = cfg.devices.firstOrNull { it.driver == "phone" }
@@ -176,6 +179,10 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                         if (now.hubUrl != cfg.hubUrl || now.devices.none { it.driver == "phone" && it.key == phone.key }) {
                             throw ConfigException("this phone was paired again meanwhile: share it again")
                         }
+                        // the same adapter shared meanwhile: one device per instrument (this one is removed again)
+                        now.devices.firstOrNull { it.driver in Settings.USB_DRIVERS &&
+                            (((it.raw["options"] as? JsonObject)?.get("usb")) as? JsonPrimitive)?.content?.lowercase() == vp }
+                            ?.let { throw ConfigException("$vp is shared already, as ${it.id}") }
                         val text = InstrumentLink.withDevice(Settings.configFile(app).readText(), dev)
                         // paused: it stays paused (the instrument connects on Resume), as removing one does
                         if (Settings.enabled(app)) Settings.install(app, text) else Settings.save(app, text)
@@ -197,6 +204,9 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                 toast(app, result.fold({ "Shared: $it is in benchlink, plugged into this phone" + if (Settings.enabled(app)) "" else " (connects when you resume)" }, { "Not shared: ${it.message}" }))
                 if (!a.isDestroyed) a.handler.postDelayed({ a.rebuild() }, 300)
             }
+          } finally {
+            SHARING.remove(vp)
+          }
         }
     }
 
@@ -235,4 +245,9 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
     }
 
     private fun JsonObject?.orEmpty(): JsonObject = this ?: JsonObject(emptyMap())
+
+    companion object {
+        /** Adapters (VID:PID) whose Share with benchlink runs now. */
+        private val SHARING: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+    }
 }
