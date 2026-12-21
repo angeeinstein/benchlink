@@ -439,7 +439,8 @@ try:
     wait_for(lambda: ui_has(r'text="Settings"', tap=True), 20)
     # Settings lists the devices; each opens its own page, which has Remove
     opened = wait_for(lambda: ui_has(f'content-desc="{LINK}"', tap=True) and wait_for(lambda: ui_has(f'content-desc="Remove {LINK}"'), 30), 60)
-    check("remove: Settings lists the devices, each opens its page", opened, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    check("remove: Settings lists the devices, each opens its page", opened,
+          "described: " + " | ".join(re.findall(r'content-desc="([^"]+)"', app_ui[0])) + " · texts: " + " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:500])
     asked = wait_for(lambda: ui_has(f'content-desc="Remove {LINK}"', tap=True) and
                      wait_for(lambda: ui_has(f"Remove {LINK}\\?", unless=f"Remove {LINK}"), 10), 30)
     check("remove: the device's page has Remove, and it asks first", asked,

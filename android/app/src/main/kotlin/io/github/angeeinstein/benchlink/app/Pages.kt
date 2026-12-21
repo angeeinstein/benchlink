@@ -359,6 +359,12 @@ class DevicePage(a: MainActivity, private val id: String) : TabPage(a) {
         if (d.driver == "phone" || d.driver == "serial") entry(ui, st, "What it shares and its settings", "in the Phone tab") { a.select("phone") }
         val host = (d.raw["host"] as? kotlinx.serialization.json.JsonPrimitive)?.content
         if (host != null && host != Settings.THIS_INSTRUMENT) entry(ui, st, "Instrument", host)
+        // Remove here, near the top (a small screen shows it without scrolling); it asks first
+        val rm = entry(ui, st, "Remove from this app", "asks first; its key stays valid in benchlink", ui.text("")) { remove() }
+        (rm.parent as? LinearLayout)?.let { col2 ->
+            (col2.getChildAt(0) as? TextView)?.setTextColor(Ui.BAD)
+            (col2.parent as? View)?.contentDescription = "Remove $id"
+        }
 
         val log = section(ui, col, "Newest log lines")
         // one line each, not wrapped (scrolls sideways): a few lines, and Remove stays close below
@@ -366,9 +372,6 @@ class DevicePage(a: MainActivity, private val id: String) : TabPage(a) {
         ui.add(log, android.widget.HorizontalScrollView(a).apply { isHorizontalScrollBarEnabled = false; addView(lines) }, 0)
         entry(ui, log, "The whole log", "Log tab") { a.select("log") }
 
-        val danger = section(ui, col, "Remove")
-        ui.add(danger, ui.note("This app stops connecting as $id. Its key stays valid in benchlink: delete the device in the dashboard (or give it a new key) to revoke it.").apply { setPadding(ui.dp(8), ui.dp(8), ui.dp(8), 0) }, 0)
-        ui.add(danger, ui.button("Remove $id from this app", danger = true) { remove() }.apply { contentDescription = "Remove $id" }, 10)
         refresh()
         return ui.page(col)
     }
