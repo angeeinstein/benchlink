@@ -81,6 +81,7 @@ class PhonePage(a: MainActivity) : TabPage(a) {
                 "camera" -> a.askForCamera()
                 "microphone" -> a.askForMicrophone()
                 "location" -> a.askForLocation()
+                "bluetooth" -> a.askForBluetooth()
             }
             a.applyChanges()
             a.handler.post { a.rebuild() }
@@ -142,6 +143,8 @@ class PhonePage(a: MainActivity) : TabPage(a) {
         if ("location" in on && !loc) ui.add(mp, ui.button("Allow location") { a.askForLocation() })
         ui.add(col, mp)
 
+        bluetooth(col, "bluetooth" in on) { toggle("bluetooth", it) }
+
         // signal output: tones and sweeps from the headset jack (no permission needed)
         val out = ui.card()
         ui.add(out, ui.title("Signal output"), 0)
@@ -150,6 +153,44 @@ class PhonePage(a: MainActivity) : TabPage(a) {
         if ("generator" in on) ui.add(out, ui.note("The level is a share of full scale; the phone's media volume scales it. AC only, about 1 V at most. " +
             "For a circuit: a headset cable (TRRS) from the jack; with the microphone shared too, Claude can measure its frequency response."))
         ui.add(col, out)
+    }
+
+    // -- Bluetooth: the switch, and which devices Claude may use ------------------------------------
+    private fun bluetooth(col: LinearLayout, on: Boolean, toggle: (Boolean) -> Unit) {
+        val c = ui.card()
+        ui.add(c, ui.title("Bluetooth"), 0)
+        val allowedPerm = PhoneBluetooth.hasPermission(a)
+        ui.add(c, ui.switchRow("Bluetooth devices", "scan, Bluetooth LE and serial (SPP), only with the devices allowed below" +
+            if (on && !allowedPerm) " · not allowed yet" else "", on) { toggle(it) }.first)
+        if (on) {
+            if (!allowedPerm) ui.add(c, ui.button("Allow Bluetooth") { a.askForBluetooth() })
+            ui.add(c, ui.note("Claude may connect only to the devices switched on here. Classic (serial) devices are paired in Android's Bluetooth settings first. Writing to a device is explicit: Claude asks first, unless you allow more in the dashboard."), 10)
+            val bt = PhoneBluetooth(a)
+            val allowed = Settings.btAllowed(a)
+            val known = linkedMapOf<String, io.github.angeeinstein.benchlink.core.BtDevice>()
+            for (d in lastScan) known[d.address] = d
+            for (addr in allowed) if (addr !in known) known[addr] = io.github.angeeinstein.benchlink.core.BtDevice(addr, null, "?")
+            if (known.isEmpty()) ui.add(c, ui.text("No devices yet: look for them (in range and switched on).", 13f, color = Ui.MUT), 10)
+            for (d in known.values.sortedWith(compareBy({ it.address !in allowed }, { -(it.rssi ?: -200) }))) {
+                val sub = listOfNotNull(d.address, d.type.takeIf { it != "?" }, d.rssi?.let { "$it dBm" }, "paired".takeIf { d.paired }).joinToString(" · ")
+                ui.add(c, ui.switchRow(d.name ?: "(no name)", sub, d.address in allowed) { allow -> Settings.setBtAllowed(a, d.address, allow) }.first, 4)
+            }
+            ui.add(c, ui.button("Look for devices") { b ->
+                val problem = bt.problem()
+                if (problem != null) { toast(a, problem); return@button }
+                b.isEnabled = false
+                (b as android.widget.Button).text = "Looking…"
+                a.scope.launch {
+                    try {
+                        lastScan = withContext(Dispatchers.IO) { bt.scan(5.0) }
+                    } catch (e: Exception) {
+                        toast(a, "Bluetooth: ${e.message}")
+                    }
+                    a.rebuild()
+                }
+            })
+        }
+        ui.add(col, c)
     }
 
     private fun link(id: String): DeviceLink? = AgentState.links.firstOrNull { it.deviceId == id }
@@ -326,4 +367,9 @@ class PhonePage(a: MainActivity) : TabPage(a) {
     }
 
     private fun JsonObject?.orEmpty(): JsonObject = this ?: JsonObject(emptyMap())
+
+    companion object {
+        /** The devices the last "Look for devices" found (kept while the app runs). */
+        @Volatile var lastScan: List<io.github.angeeinstein.benchlink.core.BtDevice> = emptyList()
+    }
 }

@@ -94,6 +94,9 @@ export function createServer(env: Env): McpServer {
           s.manifest.traits?.includes("audio_out/1")
             ? "This device has a signal output (a phone's headset jack): play and sweep run in the background until stop; frequency_response (where offered) measures an audio circuit between the jack's output and its microphone input. The output is AC only, about 1 V at most; mind what is connected."
             : "",
+          s.manifest.traits?.includes("bluetooth/1")
+            ? "This device has Bluetooth: scan lists devices nearby; only those the owner allowed in the app can be used (ble_services, ble_read, ble_listen; ble_write and serial are writes, explicit by default). Bytes are hex; UUIDs may be short (180f)."
+            : "",
           row?.read_only ? "This device is read-only: mutating actions and non-query SCPI commands are refused." : "",
         ].filter(Boolean),
       });

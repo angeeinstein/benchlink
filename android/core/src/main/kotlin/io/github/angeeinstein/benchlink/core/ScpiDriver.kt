@@ -153,6 +153,9 @@ object Drivers {
     /** The phone's audio output (headset jack, speaker), set by the app (Android's AudioTrack); null where there is none (the JVM). */
     @Volatile var audioSink: ((DeviceConfig) -> AudioSink)? = null
 
+    /** The phone's Bluetooth, set by the app (Android's Bluetooth API); null where there is none (the JVM). */
+    @Volatile var bluetooth: ((DeviceConfig) -> BluetoothSource)? = null
+
     val factories: Map<String, (String, DeviceConfig) -> Driver> = linkedMapOf(
         "scpi_raw" to ::ScpiDriver,
         "rigol_mho" to ::RigolDriver,
@@ -160,6 +163,7 @@ object Drivers {
         "sensors" to { id, dev -> SensorsDriver(id, dev, sensorSourceFor(dev)) },
         "microphone" to { id, dev -> MicrophoneDriver(id, dev, audioSourceFor(dev)) },
         "generator" to { id, dev -> GeneratorDriver(id, dev, audioSinkFor(dev)) },
+        "bluetooth" to { id, dev -> BluetoothDriver(id, dev, bluetoothFor(dev)) },
         "serial" to { id, dev -> SerialDriver(id, dev, serialPortFor(dev)) },
         "phone" to ::phone,
     )
@@ -184,6 +188,7 @@ object Drivers {
                         if (listed == null && src.available().isEmpty() && !src.hasLocation) null else SensorsDriver(id, sub, src)
                     }
                     // frequency_response also records: only with the microphone shared too
+                    "bluetooth" -> BluetoothDriver(id, sub, bluetoothFor(sub))
                     "generator" -> GeneratorDriver(id, sub, audioSinkFor(sub), if ("microphone" in (listed ?: PhoneDriver.DEFAULT_FEATURES)) audioSourceFor(PhoneDriver.partConfig(dev, "microphone")) else null, micLock)
                     else -> audioSourceFor(sub).let { src -> model = model ?: src.model; MicrophoneDriver(id, sub, src, micLock) }
                 }
@@ -208,6 +213,16 @@ object Drivers {
             "auto", "android" -> serialPort?.invoke(dev, settings)
                 ?: throw ConfigException("device '${dev.id}': this program has no serial ports (the benchlink app on a phone has, with a USB serial adapter); backend = \"sim\" gives a simulated instrument")
             else -> throw ConfigException("device '${dev.id}': serial backend must be auto, android or sim (not '$backend')")
+        }
+    }
+
+    private fun bluetoothFor(dev: DeviceConfig): BluetoothSource {
+        val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject
+        return when (val backend = opts?.strOrNull("backend") ?: "auto") {
+            "sim" -> SimBluetooth()
+            "auto", "android" -> bluetooth?.invoke(dev)
+                ?: throw ConfigException("device '${dev.id}': this program has no Bluetooth (the benchlink app on a phone has); backend = \"sim\" simulates two devices")
+            else -> throw ConfigException("device '${dev.id}': bluetooth backend must be auto, android or sim (not '$backend')")
         }
     }
 

@@ -29,6 +29,15 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- USB serial adapters on the USB port (OTG), only for serial devices -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <!-- Bluetooth for Claude (the phone's feature bluetooth; only devices allowed in the app):
+         Android 12+ asks for "nearby devices" and the scan is not used for the position; Android 6
+         to 11 need the position permission for scanning (above) -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="s" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
 
     <application

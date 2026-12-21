@@ -141,3 +141,26 @@ the jack's microphone contact); without cables it measures speaker and microphon
 marker gives the latency; where it does not come back, `latency_ms` is null and a `warning` says
 the levels may be wrong.
 
+## `bluetooth/1`
+
+A phone's Bluetooth for Claude, as raw bytes (the phone's feature `bluetooth`, switched on in the
+app's Phone tab; never on by default). Claude can look for devices freely; it connects only to the
+devices the owner allowed in the app, and every action is in the category `bluetooth`.
+
+| Action | Access | Arguments | Result |
+|---|---|---|---|
+| `scan` | normal | `seconds`? (1..30) | `{"devices": [{"address", "name", "type", "rssi", "paired", "allowed", "services"?, "manufacturer_data"?}]}` |
+| `ble_services` | normal | `address` | `{"services": [{"uuid", "characteristics": [{"uuid", "properties"}]}]}` |
+| `ble_read` | normal | `address`, `service`, `characteristic` | `{"bytes", "hex", "text"?}` |
+| `ble_write` | **explicit** (`access_min` normal), mutating | `address`, `service`, `characteristic`, `hex` or `text`, `with_response`? | `{"written": n}` |
+| `ble_listen` | normal | `address`, `service`, `characteristic`, `seconds`?, `max`? | `{"notifications": [{"t_s", "hex", "text"?}]}` |
+| `serial` (classic SPP) | **explicit**, mutating | `address`, `hex` or `text`?, `read_s`?, `until`? | what came back: `{"bytes", "hex", "text"?}`; the connection stays open |
+| `disconnect` | normal | `address`? (none: all) | `{"connected": [...]}` |
+
+UUIDs as their 16-bit short form (`180f`) or in full. `emergency_stop` closes every connection, also
+one still being set up, and ends a `ble_listen`. A write without response is one packet (at most the
+agreed MTU − 3 bytes); with response up to 512 bytes. An operation the device does not answer in
+time drops the connection (the next call connects again). A device the owner switches off in the
+app is disconnected at once.
+Classic devices are paired in Android's Bluetooth settings first.
+

@@ -451,7 +451,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != ASK_CAMERA && requestCode != ASK_LOCATION && requestCode != ASK_MICROPHONE) return
+        if (requestCode != ASK_CAMERA && requestCode != ASK_LOCATION && requestCode != ASK_MICROPHONE && requestCode != ASK_BLUETOOTH) return
         rebuild()
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) ensureCameraAccess()
     }
@@ -464,6 +464,11 @@ class MainActivity : Activity() {
 
     internal fun askForMicrophone() {
         if (Build.VERSION.SDK_INT >= 23 && !PhoneMicrophone.hasPermission(this)) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), ASK_MICROPHONE)
+    }
+
+    /** Bluetooth: Android 12+ "nearby devices", Android 6 to 11 the position (scanning needs it there). */
+    internal fun askForBluetooth() {
+        if (Build.VERSION.SDK_INT >= 23 && !PhoneBluetooth.hasPermission(this)) requestPermissions(PhoneBluetooth.permissions(), ASK_BLUETOOTH)
     }
 
     internal fun askForCamera() {
@@ -649,6 +654,7 @@ class MainActivity : Activity() {
         private const val ASK_NOTIFICATIONS = 2
         private const val ASK_LOCATION = 3
         private const val ASK_MICROPHONE = 5
+        private const val ASK_BLUETOOTH = 6
         private const val MAX_CONFIG_BYTES = 64 * 1024
     }
 }

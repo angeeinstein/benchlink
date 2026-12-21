@@ -202,6 +202,17 @@ object Settings {
 
     fun setWebDashboard(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("web_dashboard", on).apply()
 
+    /** The Bluetooth devices the owner allows benchlink to connect to (Phone tab → Bluetooth), upper-case addresses. */
+    fun btAllowed(ctx: Context): Set<String> = prefs(ctx).getStringSet("bt.allowed", null)?.toSet() ?: emptySet()
+
+    fun setBtAllowed(ctx: Context, address: String, allow: Boolean) {
+        val now = btAllowed(ctx).toMutableSet()
+        if (allow) now += address.uppercase() else now -= address.uppercase()
+        prefs(ctx).edit().putStringSet("bt.allowed", now).apply()
+        // switched off: connected no longer
+        if (!allow) PhoneBluetooth.forget(address)
+    }
+
     /** Off after a stop in the app or over ADB: then neither boot nor the watchdog start it. */
     fun enabled(ctx: Context) = prefs(ctx).getBoolean("enabled", true)
 
@@ -234,6 +245,9 @@ object Settings {
 
     /** Devices with the microphone (not the simulated one). */
     fun microphoneDevices(ctx: Context): List<String> = devicesWith(ctx) { d -> features(d)["microphone"]?.let { it.flag("backend") != "sim" } == true }
+
+    /** Phone devices that share Bluetooth (not the simulated one). */
+    fun bluetoothDevices(ctx: Context): List<String> = devicesWith(ctx) { d -> features(d)["bluetooth"]?.let { it.flag("backend") != "sim" } == true }
 
     /** The configuration's serial devices on a USB adapter (not the simulated one). */
     fun serialDevices(ctx: Context): List<String> = devicesWith(ctx) { d ->
@@ -325,6 +339,7 @@ class BenchlinkApp : Application() {
         // microphone devices use the phone's microphone
         Drivers.audioSource = { _ -> PhoneMicrophone(this) }
         Drivers.audioSink = { _ -> PhoneAudioOut(this) }
+        Drivers.bluetooth = { _ -> PhoneBluetooth(this) }
         // serial devices use a USB serial adapter on the phone's USB port
         Drivers.serialPort = { _, settings -> UsbSerialTransport(this, settings) }
         val previous = Log.sink

@@ -314,6 +314,7 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
             if (Settings.cameraDevices(a).isNotEmpty()) entry(ui, ph, "Camera", "for pictures", allowed(a.hasPermission(android.Manifest.permission.CAMERA)) { a.askForCamera() })
             if (Settings.microphoneDevices(a).isNotEmpty()) entry(ui, ph, "Microphone", "for recordings", allowed(PhoneMicrophone.hasPermission(a)) { a.askForMicrophone() })
             if (Settings.locationDevices(a).isNotEmpty()) entry(ui, ph, "Position", "where the phone is", allowed(PhoneSensors.hasLocationPermission(a)) { a.askForLocation() })
+            if (Settings.bluetoothDevices(a).isNotEmpty()) entry(ui, ph, "Bluetooth", if (android.os.Build.VERSION.SDK_INT >= 31) "nearby devices" else "scanning needs the position", allowed(PhoneBluetooth.hasPermission(a)) { a.askForBluetooth() })
             if (android.os.Build.VERSION.SDK_INT >= 33) entry(ui, ph, "Notifications", "the status notification", allowed(a.hasPermission(android.Manifest.permission.POST_NOTIFICATIONS)) {
                 a.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, a.packageName))
             })
