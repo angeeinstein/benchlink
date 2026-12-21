@@ -86,7 +86,7 @@ export function createServer(env: Env): McpServer {
           "access (missing = normal): 'explicit' needs confirm: true in call, only when the user explicitly asked for this exact change; 'dashboard' only a person in the dashboard; 'none' nobody through benchlink.",
           s.manifest.telemetry ? "This device sends telemetry: read it with get_telemetry." : "",
           s.manifest.traits?.includes("camera/1")
-            ? "This is a camera: capture returns a picture. If capture has access 'explicit', take pictures only when the user asked for them (confirm: true); if it is 'normal', the user has switched the camera to free mode and you may take pictures whenever they help."
+            ? "This is a camera: capture returns a picture. If capture has access 'explicit', take pictures only when the user asked for them (confirm: true); if it is 'normal', the user has switched the camera to free mode and you may take pictures whenever they help. Where capture has crop, take only the part you need (e.g. an instrument's display) and read it yourself; wait_for_change (where offered) answers when that part changes, so you need not poll."
             : "",
           s.manifest.traits?.includes("audio/1")
             ? "This is a microphone: record_audio returns a WAV recording (audio content), a summary with the level and the loudest frequency over time (beeps, tones, a hum) and a spectrogram picture; for more than about 10 s pass timeout_ms of at least seconds × 1000 + 20000. If record_audio has access 'explicit', record only when the user asked for it (confirm: true); if it is 'normal', the user has allowed recordings whenever they help."

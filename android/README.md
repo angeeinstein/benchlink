@@ -130,6 +130,12 @@ The camera is opened only for a picture and closed right after.
   and *Light on* / *Light off* in the camera card.
 - Pictures follow the dashboard's camera rules: only on explicit request for Claude unless you
   switch the camera to free mode (device page).
+- **Watching a display** (an old phone on a stand in front of an instrument without an interface):
+  - `capture` takes `crop` (only the display, taken at a higher resolution so the digits stay sharp),
+    `focus_m` (a fixed focus, e.g. 0.15) and `exposure_ev` (e.g. -1 for a bright display).
+  - With `count` and `interval_s` it returns up to 10 pictures in one answer.
+  - `wait_for_change` watches the cropped area and answers only when it changes (a reading, an LED),
+    with a picture of that moment: the phone compares small frames itself, Claude reads the picture.
 
 Files written by app versions up to 0.1.154 (`benchlink_<name>.txt`, mode 0600, owned by the app)
 cannot be loaded, and `adb shell` cannot remove them; remove them as root:

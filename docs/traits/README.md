@@ -65,6 +65,14 @@ shows after each change while debugging.
 | `capture` | **explicit**, with `access_min: "normal"`; not mutating | `width`?, `height`? (largest size, the aspect ratio is kept), `quality`? (JPEG, 1–100), `delay_s`? (wait before taking it, 0–30), `camera`? (devices with several cameras), `light`? (only where a camera has a light: on for this picture) | one `image` item (`image/jpeg`, or `image/png`), and a `json` item `{"width", "height", "taken_at", "camera"}` |
 | `get_info` | normal, not mutating | none | `{"cameras": [{"id", "name"}], "default_size": [w, h], "light": bool, "zoom": bool}` |
 | `set_light` (optional, only where a camera has a light) | normal, mutating | `on`, `camera`? | `{"light": bool, "camera"}`; stays so until switched again; `emergency_stop` switches it off |
+| `wait_for_change` (optional: a phone's camera) | as `capture` | `timeout_s`? (1–280, default 60), `sensitivity_percent`?, `level`?, and `capture`'s `crop`, `focus_m`, `exposure_ev`, `width`, `height`, `camera` | one `image` of the moment it changed (or of the end), and `{"changed", "after_s", "changed_percent"?}` |
+
+Optional arguments of `capture` where the camera offers them (a phone's camera, for watching an
+instrument's display): `crop` `{x, y, w, h}` (part of the picture as shown, fractions 0..1; taken
+at a higher resolution so it stays sharp), `focus_m` (fixed focus), `exposure_ev` (brighter or
+darker than automatic), and `count` (up to 10) with `interval_s` for several pictures in one answer
+(an `image` item each, then `{"pictures": [{"n", "t_s", ...}]}`). Reading the display is Claude's
+part: the device only delivers small, sharp pictures and says when something changed.
 
 - **Picture mode**: `capture` is `explicit` by default, so Claude takes a picture only when you ask
   for one in the conversation (`confirm: true`). Because the device allows `normal`

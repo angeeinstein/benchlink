@@ -294,6 +294,19 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   by the app. The web dashboard stays usable as it is, and as a PWA for anyone who does not want the
   app, and on iPhones. Next: what only an installed app can do (see the ideas discussed with the
   owner, December 2026).
+- Next, agreed with the owner (December 2026): an old phone as a device Claude uses, not a remote
+  control at the bench. In this order, one pull request each:
+  1. **Watching a display** with the phone's camera: `capture` with `crop`, `focus_m`,
+     `exposure_ev` and a series (`count`, `interval_s`); `wait_for_change` answers when the watched
+     area changes. No text recognition on the phone: Claude reads the pictures (better than
+     on-device OCR, and no Google services needed).
+  2. **The headset jack**: a tone generator (sine, square, triangle, noise; sweep) and, with the
+     microphone input, a frequency response of an audio circuit.
+  3. **Bluetooth for Claude**: Bluetooth LE (scan, connect, services, read, write, subscribe) and
+     classic serial (SPP), connecting only to devices allowed in the app; tested against an ESP32.
+  4. **USBTMC instruments** at the phone's USB port (SCPI over USB), as USB serial ones are.
+  5. A current Android (14) next to Android 6 and 7.1 in the emulator checks: older versions stay
+     supported (an old phone is the typical benchlink phone), newer ones are tested too.
 - Later, not needed now (owner, December 2026):
   - **Notifications**, opt-in per kind of event and none by default: not for a device going
     offline or a power supply's protection tripping on the bench, which happen in everyday use.
