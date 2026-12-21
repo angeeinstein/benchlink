@@ -54,10 +54,16 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
             ui.add(c, ui.button("Allow USB device") { UsbSerialTransport.requestPermission(a, d) })
         }
         // plugged in and allowed, not shared yet: Share with benchlink
-        val shared = serials.map { (((it.raw["options"] as? JsonObject)?.get("usb")) as? JsonPrimitive)?.content.orEmpty().lowercase() }
+        // the USB devices the shared ones use: each configuration resolved to its adapter, as its driver
+        // does (an empty usb option: the first one of its kind), so only those are left out
+        val used = if (mgr == null) emptySet() else serials.mapNotNull { sd ->
+            val want = (Settings.usb(a, sd.id)["usb"] as? JsonPrimitive)?.content
+                ?: (((sd.raw["options"] as? JsonObject)?.get("usb")) as? JsonPrimitive)?.content.orEmpty()
+            try { if (sd.driver == "usbtmc") UsbTmcBulk.find(mgr, want) else UsbSerialTransport.find(mgr, want) } catch (e: Exception) { null }
+        }.map { it.deviceName }.toSet()
         for (d in adapters.filter { mgr?.hasPermission(it) == true }) {
             val vp = "${UsbSerialTransport.hex(d.vendorId)}:${UsbSerialTransport.hex(d.productId)}"
-            if (vp in shared || ("" in shared && serials.size == 1)) continue
+            if (d.deviceName in used) continue
             val tmc = UsbTmcBulk.isTmc(d)
             ui.add(c, ui.text("${d.productName ?: if (tmc) "USB instrument" else "USB serial adapter"} ($vp${if (tmc) ", USBTMC" else ""})", 14f, bold = true), 14)
             ui.add(c, ui.note("Plugged in, not in benchlink yet."), 2)
@@ -154,7 +160,9 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                             scpi?.let { put("scpi", JsonPrimitive(it)) }
                         }))
                     })
-                    Settings.install(app, InstrumentLink.withDevice(Settings.configFile(app).readText(), dev))
+                    val text = InstrumentLink.withDevice(Settings.configFile(app).readText(), dev)
+                    // paused: it stays paused (the instrument connects on Resume), as removing one does
+                    if (Settings.enabled(app)) Settings.install(app, text) else Settings.save(app, text)
                 } catch (e: Exception) {
                     // not in the app: not in benchlink either
                     runCatching { InstrumentLink.remove(cfg.hubUrl, phone.key, added.deviceId) }
@@ -169,7 +177,7 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                 Result.failure(Exception(e.message ?: e.javaClass.simpleName))
             }
             withContext(Dispatchers.Main) {
-                toast(app, result.fold({ "Shared: $it is in benchlink, plugged into this phone" }, { "Not shared: ${it.message}" }))
+                toast(app, result.fold({ "Shared: $it is in benchlink, plugged into this phone" + if (Settings.enabled(app)) "" else " (connects when you resume)" }, { "Not shared: ${it.message}" }))
                 if (!a.isDestroyed) a.handler.postDelayed({ a.rebuild() }, 300)
             }
         }
