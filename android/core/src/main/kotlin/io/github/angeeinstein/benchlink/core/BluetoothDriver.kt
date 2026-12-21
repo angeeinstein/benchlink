@@ -1,0 +1,351 @@
+package io.github.angeeinstein.benchlink.core
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+
+/** A Bluetooth device a scan found (or one paired with the phone). */
+data class BtDevice(
+    val address: String,
+    val name: String?,
+    /** "le", "classic" or "dual". */
+    val type: String,
+    val rssi: Int? = null,
+    val paired: Boolean = false,
+    /** Bluetooth LE: the services it advertises, and its manufacturer data (company id -> hex). */
+    val services: List<String> = emptyList(),
+    val manufacturer: Map<Int, String> = emptyMap(),
+)
+
+/** A Bluetooth LE service of a connected device, with its characteristics (uuid -> properties). */
+data class BtService(val uuid: String, val characteristics: List<Pair<String, List<String>>>)
+
+/** What a Bluetooth LE device sent while subscribed: seconds since the start, and the bytes. */
+data class BtNotification(val t: Double, val data: ByteArray)
+
+/**
+ * The phone's Bluetooth for the bluetooth driver: Android's Bluetooth API in the app, a simulated
+ * device in tests. Connecting needs the address in [allowed] (the app's list, set by the owner).
+ */
+interface BluetoothSource {
+    val backend: String
+    /** Why Bluetooth cannot be used now (no adapter, switched off, no permission); null: ready. */
+    fun problem(): String?
+    /** The addresses the owner allowed in the app (upper case). */
+    fun allowed(): Set<String>
+    suspend fun scan(seconds: Double): List<BtDevice>
+    suspend fun services(address: String): List<BtService>
+    suspend fun read(address: String, service: String, characteristic: String): ByteArray
+    suspend fun write(address: String, service: String, characteristic: String, data: ByteArray, withResponse: Boolean)
+    suspend fun listen(address: String, service: String, characteristic: String, seconds: Double, max: Int): List<BtNotification>
+    /** Classic Bluetooth serial (SPP): sends [data] (if any), then reads for [readS] seconds or until [until] arrives. */
+    suspend fun serial(address: String, data: ByteArray?, readS: Double, until: ByteArray?): ByteArray
+    /** The connections that are open now (addresses). */
+    fun connected(): List<String>
+    /** Closes [address]'s connections, or all. */
+    suspend fun disconnect(address: String?)
+}
+
+/**
+ * Bluetooth for Claude (the phone's feature `bluetooth`): scan for devices, then, with devices the
+ * owner allowed in the app, Bluetooth LE (services, read, write, notifications) and classic serial
+ * (SPP), as raw bytes. Writing counts as explicit: Claude writes only when asked to, unless the
+ * owner allows more in the dashboard.
+ */
+class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: BluetoothSource) : Driver(deviceId, config) {
+    override val vendor = "benchlink"
+    override val model: String = config.str("model") ?: if (bt.backend == "sim") "Simulated Bluetooth" else "Bluetooth"
+    override val kind = "bluetooth"
+    override val category: String get() = "bluetooth"
+    override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() } ?: DESCRIPTION
+    override val traits = listOf("bluetooth/1")
+
+    init {
+        val address = buildJsonObject { put("type", "string"); put("description", "the device's address, e.g. AA:BB:CC:DD:EE:FF (from scan); it must be allowed in the app") }
+        val uuid = { what: String -> buildJsonObject { put("type", "string"); put("description", "the $what's UUID (from ble_services); 16-bit ones as e.g. 180f") } }
+        val dataProps: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {
+            putJsonObject("hex") { put("type", "string"); put("description", "bytes as hex, e.g. \"01 ff a0\"") }
+            putJsonObject("text") { put("type", "string"); put("description", "or text (UTF-8); \\n and \\r as escapes") }
+        }
+        action(ActionSpec(
+            "scan",
+            "Look for Bluetooth devices nearby for a few seconds (LE and classic) and list them with their paired devices: " +
+                "address, name, type, signal (rssi), the services and manufacturer data an LE device advertises, and whether " +
+                "the owner allowed it in the app (only those can be connected).",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") { putJsonObject("seconds") { put("type", "number"); put("minimum", 1); put("maximum", 30); put("description", "default 5") } }
+                put("additionalProperties", false)
+            },
+            category = "bluetooth",
+            ui = group(),
+        )) { a -> scan(a) }
+        action(ActionSpec(
+            "ble_services",
+            "Connect to an allowed Bluetooth LE device and list its services and characteristics (UUIDs and properties: read, write, notify, ...).",
+            schema("address" to address),
+            category = "bluetooth",
+            ui = group(),
+        )) { a ->
+            val addr = allowedAddress(a)
+            val services = call { bt.services(addr) }
+            buildJsonObject {
+                put("address", addr)
+                putJsonArray("services") {
+                    for (s in services) add(buildJsonObject {
+                        put("uuid", s.uuid)
+                        putJsonArray("characteristics") { for ((u, p) in s.characteristics) add(buildJsonObject { put("uuid", u); put("properties", JsonArray(p.map { JsonPrimitive(it) })) }) }
+                    })
+                }
+            }
+        }
+        action(ActionSpec(
+            "ble_read",
+            "Read a characteristic of an allowed Bluetooth LE device: the bytes as hex, and as text where they are text.",
+            schema("address" to address, "service" to uuid("service"), "characteristic" to uuid("characteristic")),
+            category = "bluetooth",
+            ui = group(),
+        )) { a ->
+            val addr = allowedAddress(a)
+            bytes(call { bt.read(addr, need(a, "service"), need(a, "characteristic")) })
+        }
+        action(ActionSpec(
+            "ble_write",
+            "Write bytes (hex) or text to a characteristic of an allowed Bluetooth LE device. with_response (default true) " +
+                "waits for the device's confirmation; false for characteristics that only take writes without response.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    put("address", address); put("service", uuid("service")); put("characteristic", uuid("characteristic"))
+                    dataProps()
+                    putJsonObject("with_response") { put("type", "boolean") }
+                }
+                putJsonArray("required") { add(JsonPrimitive("address")); add(JsonPrimitive("service")); add(JsonPrimitive("characteristic")) }
+                put("additionalProperties", false)
+            },
+            mutating = true,
+            access = "explicit",
+            accessMin = "normal",
+            category = "bluetooth",
+            ui = group(),
+        )) { a ->
+            val addr = allowedAddress(a)
+            val data = dataOf(a) ?: throw ActionException("hex or text is required")
+            val withResponse = (a["with_response"] as? JsonPrimitive)?.booleanOrNull ?: true
+            call { bt.write(addr, need(a, "service"), need(a, "characteristic"), data, withResponse) }
+            buildJsonObject { put("written", data.size) }
+        }
+        action(ActionSpec(
+            "ble_listen",
+            "Subscribe to a characteristic (notify or indicate) of an allowed Bluetooth LE device for a few seconds and " +
+                "return what it sent, with the time of each. Pass timeout_ms of at least seconds × 1000 + 15000.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    put("address", address); put("service", uuid("service")); put("characteristic", uuid("characteristic"))
+                    putJsonObject("seconds") { put("type", "number"); put("minimum", 0.5); put("maximum", MAX_LISTEN_S); put("description", "default 5") }
+                    putJsonObject("max") { put("type", "integer"); put("minimum", 1); put("maximum", 1000); put("description", "stop after this many (default 200)") }
+                }
+                putJsonArray("required") { add(JsonPrimitive("address")); add(JsonPrimitive("service")); add(JsonPrimitive("characteristic")) }
+                put("additionalProperties", false)
+            },
+            category = "bluetooth",
+            ui = group(),
+        )) { a ->
+            val addr = allowedAddress(a)
+            val seconds = (a.num("seconds") ?: 5.0).coerceIn(0.5, MAX_LISTEN_S)
+            val got = call { bt.listen(addr, need(a, "service"), need(a, "characteristic"), seconds, (a.num("max")?.toInt() ?: 200).coerceIn(1, 1000)) }
+            buildJsonObject {
+                put("count", got.size)
+                putJsonArray("notifications") { for (n in got) add(JsonObject(bytes(n.data) + ("t_s" to JsonPrimitive(Math.round(n.t * 1000) / 1000.0)))) }
+            }
+        }
+        action(ActionSpec(
+            "serial",
+            "Classic Bluetooth serial (SPP, e.g. an HC-05 module or a meter): send bytes (hex) or text to an allowed, paired " +
+                "device and read what comes back for read_s seconds, or until the until text arrives. The connection stays " +
+                "open for the next call (disconnect closes it). Sending counts as a write.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    put("address", address)
+                    dataProps()
+                    putJsonObject("read_s") { put("type", "number"); put("minimum", 0); put("maximum", 30); put("description", "how long to read (default 1)") }
+                    putJsonObject("until") { put("type", "string"); put("description", "stop reading once this text arrives (e.g. \\n)") }
+                }
+                putJsonArray("required") { add(JsonPrimitive("address")) }
+                put("additionalProperties", false)
+            },
+            mutating = true,
+            access = "explicit",
+            accessMin = "normal",
+            category = "bluetooth",
+            ui = group(),
+        )) { a ->
+            val addr = allowedAddress(a)
+            val until = a.strOrNull("until")?.let { unescape(it).toByteArray(Charsets.UTF_8) }
+            bytes(call { bt.serial(addr, dataOf(a), (a.num("read_s") ?: 1.0).coerceIn(0.0, 30.0), until) })
+        }
+        action(ActionSpec(
+            "disconnect",
+            "Close the connection to a device (or all), e.g. so another app can use it.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") { put("address", address) }
+                put("additionalProperties", false)
+            },
+            category = "bluetooth",
+            ui = group(),
+        )) { a ->
+            val addr = a.strOrNull("address")?.uppercase()
+            call { bt.disconnect(addr) }
+            buildJsonObject { put("connected", JsonArray(bt.connected().map { JsonPrimitive(it) })) }
+        }
+        action(ActionSpec("get_info", "Whether Bluetooth is ready, the devices the owner allowed in the app, and the open connections.", ui = group())) {
+            buildJsonObject {
+                put("backend", bt.backend)
+                put("ready", bt.problem() == null)
+                bt.problem()?.let { put("problem", it) }
+                put("allowed", JsonArray(bt.allowed().sorted().map { JsonPrimitive(it) }))
+                put("connected", JsonArray(bt.connected().map { JsonPrimitive(it) }))
+            }
+        }
+        action(ActionSpec("emergency_stop", "Closes every Bluetooth connection.", mutating = true)) {
+            val open = bt.connected()
+            bt.disconnect(null)
+            if (open.isEmpty()) "no Bluetooth connection was open" else "closed the Bluetooth connections (${open.joinToString(", ")})"
+        }
+    }
+
+    private fun group() = buildJsonObject { put("group", "Bluetooth") }
+
+    override suspend fun close() {
+        bt.disconnect(null)
+    }
+
+    private fun schema(vararg props: Pair<String, JsonObject>) = buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") { for ((k, v) in props) put(k, v) }
+        putJsonArray("required") { for ((k, _) in props) add(JsonPrimitive(k)) }
+        put("additionalProperties", false)
+    }
+
+    private suspend fun scan(a: JsonObject): JsonObject {
+        bt.problem()?.let { throw ActionException(it) }
+        val allowed = bt.allowed()
+        val found = call { bt.scan((a.num("seconds") ?: 5.0).coerceIn(1.0, 30.0)) }
+        return buildJsonObject {
+            put("count", found.size)
+            putJsonArray("devices") {
+                for (d in found.sortedWith(compareBy({ it.address !in allowed }, { -(it.rssi ?: -200) }))) add(buildJsonObject {
+                    put("address", d.address)
+                    put("name", d.name)
+                    put("type", d.type)
+                    d.rssi?.let { put("rssi", it) }
+                    put("paired", d.paired)
+                    put("allowed", d.address in allowed)
+                    if (d.services.isNotEmpty()) put("services", JsonArray(d.services.map { JsonPrimitive(it) }))
+                    if (d.manufacturer.isNotEmpty()) putJsonObject("manufacturer_data") { for ((id, hex) in d.manufacturer) put("0x%04x".format(id), hex) }
+                })
+            }
+            if (found.none { it.address in allowed }) put("note", "Connecting needs a device allowed in the benchlink app (Phone tab → Bluetooth): ask the owner to allow it.")
+        }
+    }
+
+    private fun allowedAddress(a: JsonObject): String {
+        bt.problem()?.let { throw ActionException(it) }
+        val addr = need(a, "address").uppercase()
+        if (!ADDRESS_RE.matches(addr)) throw ActionException("address must look like AA:BB:CC:DD:EE:FF")
+        if (addr !in bt.allowed()) throw ActionException("$addr is not allowed: the owner allows a device in the benchlink app (Phone tab → Bluetooth) before Claude may connect to it")
+        return addr
+    }
+
+    private fun need(a: JsonObject, k: String) = a.strOrNull(k)?.takeIf { it.isNotBlank() } ?: throw ActionException("$k is required")
+
+    private fun dataOf(a: JsonObject): ByteArray? {
+        a.strOrNull("hex")?.let { return parseHex(it) }
+        a.strOrNull("text")?.let { return unescape(it).toByteArray(Charsets.UTF_8) }
+        return null
+    }
+
+    /** The bytes Bluetooth calls throw as their own errors become the action's. */
+    private suspend fun <T> call(f: suspend () -> T): T = try {
+        f()
+    } catch (e: ActionException) {
+        throw e
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        throw ActionException("bluetooth: ${e.message ?: e.javaClass.simpleName}")
+    }
+
+    companion object {
+        const val MAX_LISTEN_S = 120.0
+        val ADDRESS_RE = Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
+        const val DESCRIPTION = "The phone's Bluetooth: scan, and with devices the owner allowed in the app, Bluetooth LE (read, write, notifications) and classic serial (SPP)."
+
+        /** "01 ff:a0" or "01ffa0" -> bytes. */
+        fun parseHex(s: String): ByteArray {
+            val clean = s.replace(Regex("[\\s:,-]|0x"), "")
+            if (clean.length % 2 != 0 || !clean.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) throw ActionException("hex must be pairs of hex digits, e.g. \"01 ff a0\"")
+            return ByteArray(clean.length / 2) { clean.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
+        }
+
+        fun hex(b: ByteArray) = b.joinToString(" ") { "%02x".format(it.toInt() and 0xff) }
+
+        /** The bytes as a result: hex always, text where they are printable UTF-8. */
+        fun bytes(b: ByteArray): JsonObject = buildJsonObject {
+            put("bytes", b.size)
+            put("hex", hex(b))
+            val text = String(b, Charsets.UTF_8)
+            if (b.isNotEmpty() && text.all { it == '\n' || it == '\r' || it == '\t' || (it >= ' ' && it != '\uFFFD') }) put("text", text)
+        }
+
+        /** \n, \r, \t and \\ in text from a request. */
+        fun unescape(s: String) = s.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t").replace("\\\\", "\\")
+    }
+}
+
+/** A simulated Bluetooth neighbourhood (tests): a thermometer (LE) and a serial module that echoes. */
+class SimBluetooth(private val allow: Set<String> = setOf(THERMO)) : BluetoothSource {
+    override val backend = "sim"
+    private val open = linkedSetOf<String>()
+    val written = mutableListOf<Pair<String, ByteArray>>()
+    override fun problem(): String? = null
+    override fun allowed() = allow
+    override suspend fun scan(seconds: Double) = listOf(
+        BtDevice(THERMO, "Thermo 1", "le", -60, services = listOf("181a"), manufacturer = mapOf(0x0499 to "01 02")),
+        BtDevice(SERIAL, "HC-05", "classic", -70, paired = true),
+    )
+    override suspend fun services(address: String): List<BtService> {
+        open += address
+        return listOf(BtService("181a", listOf("2a6e" to listOf("read", "notify"), "2a19" to listOf("read", "write"))))
+    }
+    override suspend fun read(address: String, service: String, characteristic: String): ByteArray {
+        open += address
+        if (characteristic != "2a6e" && characteristic != "2a19") throw java.io.IOException("no characteristic $characteristic")
+        return if (characteristic == "2a6e") byteArrayOf(0x34, 0x08) else "ok".toByteArray()
+    }
+    override suspend fun write(address: String, service: String, characteristic: String, data: ByteArray, withResponse: Boolean) {
+        open += address; written += characteristic to data
+    }
+    override suspend fun listen(address: String, service: String, characteristic: String, seconds: Double, max: Int) =
+        List(minOf(max, 3)) { BtNotification(it * 0.5, byteArrayOf((0x30 + it).toByte(), 0x08)) }
+    override suspend fun serial(address: String, data: ByteArray?, readS: Double, until: ByteArray?): ByteArray {
+        open += address
+        if (data != null) written += "spp" to data
+        return data ?: ByteArray(0)
+    }
+    override fun connected() = open.toList()
+    override suspend fun disconnect(address: String?) { if (address == null) open.clear() else open -= address }
+
+    companion object {
+        const val THERMO = "A4:C1:38:00:00:01"
+        const val SERIAL = "98:D3:31:00:00:02"
+    }
+}

@@ -170,6 +170,14 @@ position (GPS; the dashboard's checkbox *Position*).
   the camera, open the app once after a restart.
 - Nothing is recorded or sent beyond these values; sensors are read only while the agent runs.
 
+**Bluetooth** (Android 5 or later; the phone's feature `bluetooth`, switched on in the Phone tab):
+Claude can scan for Bluetooth devices and, with the devices you switch on in the Phone tab's
+Bluetooth card (*Look for devices* lists them), use Bluetooth LE (services, read, write,
+notifications) and classic serial (SPP) as raw bytes (docs/traits/README.md, `bluetooth/1`).
+- Android 12+ asks for *Nearby devices*; Android 6 to 11 need the position permission for scanning.
+- Writing (`ble_write`, `serial`) is explicit by default: Claude asks first.
+- Classic devices (an HC-05 module, an older meter) are paired in Android's Bluetooth settings first.
+
 **Signal output** (the headset jack as a tone generator, Android 5 or later): the phone's feature
 `generator`, switched on in the Phone tab (*Signal output*), never on by default.
 - `play` (sine, square, triangle or noise; frequency, level, left/right/both; up to 10 minutes in
