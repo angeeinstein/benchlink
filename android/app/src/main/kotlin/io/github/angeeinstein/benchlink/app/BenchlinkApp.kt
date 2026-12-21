@@ -197,6 +197,11 @@ object Settings {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("benchlink", Context.MODE_PRIVATE)
 
+    /** The web dashboard inside the app (Settings → App); off: its button opens the browser. */
+    fun webDashboard(ctx: Context) = prefs(ctx).getBoolean("web_dashboard", true)
+
+    fun setWebDashboard(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("web_dashboard", on).apply()
+
     /** Off after a stop in the app or over ADB: then neither boot nor the watchdog start it. */
     fun enabled(ctx: Context) = prefs(ctx).getBoolean("enabled", true)
 

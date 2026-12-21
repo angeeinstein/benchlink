@@ -44,7 +44,10 @@
         <activity
             android:name=".app.MainActivity"
             android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:launchMode="singleTop">
+            <!-- configChanges: the screen turns without starting the screen anew (MainActivity lays it
+                 out again), so the dashboard in the first tab stays loaded -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
