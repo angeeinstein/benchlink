@@ -198,6 +198,7 @@ export interface PairingRow {
   created_by: string;
   expires_at: string;
   used_at: string | null;
+  cancelled_at: string | null;
   device_id: string | null;
 }
 
@@ -227,14 +228,14 @@ export async function createPairing(db: D1Database, by: string, ttlS: number): P
 
 export async function getPairing(db: D1Database, id: string): Promise<(PairingRow & { now: string }) | null> {
   return db
-    .prepare(`SELECT id, created_at, created_by, expires_at, used_at, device_id, ${NOW} AS now FROM pairings WHERE id = ?`)
+    .prepare(`SELECT id, created_at, created_by, expires_at, used_at, cancelled_at, device_id, ${NOW} AS now FROM pairings WHERE id = ?`)
     .bind(id)
     .first<PairingRow & { now: string }>();
 }
 
 /** Ends a link that is still waiting; false if it was used, cancelled or unknown. */
 export async function cancelPairing(db: D1Database, id: string): Promise<boolean> {
-  const r = await db.prepare(`UPDATE pairings SET used_at = ${NOW} WHERE id = ? AND used_at IS NULL`).bind(id).run();
+  const r = await db.prepare(`UPDATE pairings SET used_at = ${NOW}, cancelled_at = ${NOW} WHERE id = ? AND used_at IS NULL`).bind(id).run();
   return (r.meta.changes ?? 0) > 0;
 }
 
@@ -244,6 +245,11 @@ export async function claimPairing(db: D1Database, token: string): Promise<{ id:
     .prepare(`UPDATE pairings SET used_at = ${NOW} WHERE token_hash = ? AND used_at IS NULL AND expires_at > ${NOW} RETURNING id, created_by`)
     .bind(await sha256Hex(token))
     .first<{ id: string; created_by: string }>();
+}
+
+/** A claimed link whose device could not be created: ended, so the dashboard stops waiting. */
+export async function failPairing(db: D1Database, id: string): Promise<void> {
+  await db.prepare(`UPDATE pairings SET cancelled_at = ${NOW} WHERE id = ?`).bind(id).run();
 }
 
 export async function setPairingDevice(db: D1Database, id: string, deviceId: string): Promise<void> {

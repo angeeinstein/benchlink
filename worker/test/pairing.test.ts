@@ -37,12 +37,15 @@ describe("freeDeviceId", () => {
 describe("pairingState", () => {
   const now = "2026-12-21T12:00:00.000Z";
   it("waits until it expires", () => {
-    expect(pairingState({ expires_at: "2026-12-21T12:05:00.000Z", used_at: null, device_id: null }, now)).toBe("waiting");
-    expect(pairingState({ expires_at: "2026-12-21T11:59:59.999Z", used_at: null, device_id: null }, now)).toBe("expired");
+    expect(pairingState({ expires_at: "2026-12-21T12:05:00.000Z", used_at: null, cancelled_at: null, device_id: null }, now)).toBe("waiting");
+    expect(pairingState({ expires_at: "2026-12-21T11:59:59.999Z", used_at: null, cancelled_at: null, device_id: null }, now)).toBe("expired");
   });
   it("tells a paired device from a cancelled link", () => {
-    expect(pairingState({ expires_at: "2026-12-21T11:00:00.000Z", used_at: "2026-12-21T10:56:00.000Z", device_id: "phone" }, now)).toBe("paired");
-    expect(pairingState({ expires_at: "2026-12-21T12:05:00.000Z", used_at: "2026-12-21T11:58:00.000Z", device_id: null }, now)).toBe("cancelled");
+    expect(pairingState({ expires_at: "2026-12-21T11:00:00.000Z", used_at: "2026-12-21T10:56:00.000Z", cancelled_at: null, device_id: "phone" }, now)).toBe("paired");
+    expect(pairingState({ expires_at: "2026-12-21T12:05:00.000Z", used_at: "2026-12-21T11:58:00.000Z", cancelled_at: "2026-12-21T11:58:00.000Z", device_id: null }, now)).toBe("cancelled");
+  });
+  it("is not final while benchlink creates the device for a claimed link", () => {
+    expect(pairingState({ expires_at: "2026-12-21T12:05:00.000Z", used_at: "2026-12-21T11:59:59.000Z", cancelled_at: null, device_id: null }, now)).toBe("pairing");
   });
 });
 

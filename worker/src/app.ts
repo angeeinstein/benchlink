@@ -742,9 +742,20 @@ app.post(PAIR_PATH, async (c) => {
       // another device took this id between the two steps: try the next one
     }
   }
-  if (!deviceId) return noStoreJson({ ok: false, error: "could not create the device, try again with a new pairing link" }, 500);
-  const key = await db.createKey(c.env.DB, deviceId, claimed.created_by);
-  await db.setPairingDevice(c.env.DB, claimed.id, deviceId);
+  if (!deviceId) {
+    await db.failPairing(c.env.DB, claimed.id);
+    return noStoreJson({ ok: false, error: "could not create the device, try again with a new pairing link" }, 500);
+  }
+  let key: { key: string };
+  try {
+    key = await db.createKey(c.env.DB, deviceId, claimed.created_by);
+    await db.setPairingDevice(c.env.DB, claimed.id, deviceId);
+  } catch (e) {
+    console.error(`pairing ${claimed.id}: ${String(e)}`);
+    await db.deleteDevice(c.env.DB, deviceId).catch(() => {});
+    await db.failPairing(c.env.DB, claimed.id).catch(() => {});
+    return noStoreJson({ ok: false, error: "could not create the device, try again with a new pairing link" }, 500);
+  }
   await db.writeAudit(c.env.DB, {
     caller: `dashboard:${claimed.created_by}`, tool: "dashboard", device_id: deviceId, action: "pair",
     args: JSON.stringify({ name: req.name, label: req.label }), ok: true, error: null, duration_ms: 0,

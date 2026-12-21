@@ -39,7 +39,7 @@ export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => vo
         const stopClock = every(1000, () => setLeft(Math.max(0, Math.round((deadline - Date.now()) / 1000))));
         const stopPoll = every(2000, () => {
           api.pairing(r.id).then((s) => {
-            if (s.state === "waiting") return;
+            if (s.state === "waiting" || s.state === "pairing") return; // "pairing": a device claimed it, benchlink is creating it
             setSt(s.state);
             waiting.current = null;
             stopPoll(); stopClock();

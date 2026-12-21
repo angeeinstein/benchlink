@@ -7,7 +7,8 @@ CREATE TABLE pairings (
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   created_by  TEXT NOT NULL DEFAULT '',       -- GitHub login (or Access email) of who made it
   expires_at  TEXT NOT NULL,
-  used_at     TEXT,                           -- set once, when a device pairs (or when cancelled)
+  used_at     TEXT,                           -- set once: a device claimed it (or it was cancelled)
+  cancelled_at TEXT,                          -- cancelled in the dashboard, or the device could not be created
   device_id   TEXT                            -- the device that paired with it
 );
 CREATE INDEX idx_pairings_expires ON pairings(expires_at);

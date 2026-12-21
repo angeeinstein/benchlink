@@ -41,12 +41,14 @@ export function freeDeviceId(base: string, taken: Set<string>): string {
   }
 }
 
-export type PairingState = "waiting" | "paired" | "expired" | "cancelled";
+/** "pairing": a device has claimed the link and benchlink is creating it (not final). */
+export type PairingState = "waiting" | "pairing" | "paired" | "expired" | "cancelled";
 
 /** What the dashboard sees of a pairing: `now` and the times are ISO strings in UTC. */
-export function pairingState(row: { expires_at: string; used_at: string | null; device_id: string | null }, now: string): PairingState {
+export function pairingState(row: { expires_at: string; used_at: string | null; cancelled_at: string | null; device_id: string | null }, now: string): PairingState {
   if (row.device_id) return "paired";
-  if (row.used_at) return "cancelled";
+  if (row.cancelled_at) return "cancelled";
+  if (row.used_at) return "pairing";
   return row.expires_at > now ? "waiting" : "expired";
 }
 
