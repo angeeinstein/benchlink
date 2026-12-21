@@ -34,6 +34,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 /**
  * The app's screen: a top bar with the connection, and tabs. On a phone a bar at the bottom
@@ -219,7 +220,7 @@ class MainActivity : Activity() {
         toast(this, "Pairing with ${target.host}…")
         val app = applicationContext
         AppScope.io.launch {
-            val outcome: Result<PairLink.Paired> = try {
+            val outcome: Result<PairLink.Paired> = AppScope.configOps.withLock { try {
                 val paired = PairLink.pair(target, name)
                 val plan = synchronized(Settings) {
                 val text = if (Settings.hasConfig(app)) try { Settings.configFile(app).readText() } catch (e: java.io.IOException) { null } else null
@@ -233,6 +234,8 @@ class MainActivity : Activity() {
                         Settings.forgetChoices(app, plan.replacesPhones.filter { it != paired.deviceId })
                     }
                 }
+                plan
+                }
                 // the same benchlink: the instruments behind this phone move to its new identity, so
                 // deleting the old phone in the dashboard does not take them along (docs/PROTOCOL.md 2.2)
                 if (plan.replacesHub == null) {
@@ -245,8 +248,6 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-                plan
-                }
                 Result.success(paired)
             } catch (e: ConfigException) {
                 Result.failure(e)
@@ -254,7 +255,7 @@ class MainActivity : Activity() {
                 Result.failure(e)
             } catch (e: RuntimeException) { // anything unforeseen: a message, never a crash of the app-wide scope
                 Result.failure(Exception(e.message ?: e.javaClass.simpleName))
-            }
+            } }
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 val text = outcome.fold({ "Paired: this phone is ${it.deviceId} in ${target.host}" }, { "Not paired: ${it.message}" })
                 if (isDestroyed) { toast(app, text); return@withContext }

@@ -12,6 +12,7 @@ import io.github.angeeinstein.benchlink.core.DeviceConfig
 import io.github.angeeinstein.benchlink.core.InstrumentLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -155,7 +156,7 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
         toast(a, "Sharing $vp…")
         AppScope.io.launch {
           try {
-            val result: Result<String> = try {
+            val result: Result<String> = AppScope.configOps.withLock { try {
                 val cfg = Settings.loadFile(app)
                 val phone = cfg.devices.firstOrNull { it.driver == "phone" }
                     ?: throw ConfigException("pair this phone with benchlink first (Settings, Pair with benchlink)")
@@ -199,7 +200,7 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                 Result.failure(e)
             } catch (e: RuntimeException) {
                 Result.failure(Exception(e.message ?: e.javaClass.simpleName))
-            }
+            } }
             withContext(Dispatchers.Main) {
                 toast(app, result.fold({ "Shared: $it is in benchlink, plugged into this phone" + if (Settings.enabled(app)) "" else " (connects when you resume)" }, { "Not shared: ${it.message}" }))
                 if (!a.isDestroyed) a.handler.postDelayed({ a.rebuild() }, 300)
@@ -219,15 +220,15 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                 val app = a.applicationContext
                 AppScope.io.launch {
                     val text = try {
-                        // all of it against the configuration as it is now, with nothing in between: pairing
-                        // again (a new phone identity, another benchlink) waits, and cannot change underneath
-                        synchronized(Settings) {
+                        // against the configuration as it is now: pairing again (a new phone identity,
+                        // another benchlink) waits until this is done, and cannot change it underneath
+                        AppScope.configOps.withLock {
                             val cfg = Settings.loadFile(app)
                             if (cfg.devices.none { it.id == id }) throw ConfigException("not in this app any more")
                             val phone = cfg.devices.firstOrNull { it.driver == "phone" }
                             // false: not this phone's (added with a key from the dashboard), so not deleted in benchlink
                             val deleted = phone != null && InstrumentLink.remove(cfg.hubUrl, phone.key, id)
-                            Settings.removeDevice(app, id)
+                            if (Settings.loadFile(app).devices.any { it.id == id }) Settings.removeDevice(app, id)
                             if (deleted) "$id: no longer shared, deleted in benchlink"
                             else "$id: removed from this app; it was added in the dashboard, delete it there (Devices, $id, Manage)"
                         }
