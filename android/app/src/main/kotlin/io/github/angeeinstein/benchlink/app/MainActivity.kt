@@ -516,14 +516,16 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
         if (requestCode == SAVE_FILE) {
-            val bytes = fileToSave
-            fileToSave = null
-            if (resultCode != RESULT_OK || uri == null || bytes == null) return
+            val pending = pendingSave()
             try {
-                contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw java.io.IOException("cannot write there")
+                if (resultCode != RESULT_OK || uri == null) return
+                if (!pending.isFile) { toast(this, "Not saved: the file is gone, download it again"); return }
+                contentResolver.openOutputStream(uri)?.use { out -> pending.inputStream().use { it.copyTo(out) } } ?: throw java.io.IOException("cannot write there")
                 toast(this, "Saved")
             } catch (e: Exception) {
                 toast(this, "Not saved: ${e.message}")
+            } finally {
+                pending.delete()
             }
             return
         }
@@ -585,7 +587,8 @@ class MainActivity : Activity() {
     }
 
     // -- files the dashboard offers (DashboardWeb) -----------------------------------------------------
-    private var fileToSave: ByteArray? = null
+    /** A file waiting for Android's "save as": in the app's own storage, so it survives the app being ended meanwhile. */
+    private fun pendingSave() = java.io.File(cacheDir, "pending-save.bin")
 
     /**
      * A file from the dashboard: a device's configuration can go straight into this app; any file can
@@ -594,13 +597,15 @@ class MainActivity : Activity() {
     internal fun offerFile(name: String, mime: String, bytes: ByteArray) {
         val text = if (bytes.size <= MAX_CONFIG_BYTES) String(bytes, Charsets.UTF_8) else ""
         val save = {
-            fileToSave = bytes
             try {
+                pendingSave().writeBytes(bytes)
                 @Suppress("DEPRECATION")
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, name), SAVE_FILE)
-            } catch (e: Exception) {
-                fileToSave = null
+            } catch (e: android.content.ActivityNotFoundException) {
+                pendingSave().delete()
                 toast(this, "No app on this phone saves files")
+            } catch (e: java.io.IOException) {
+                toast(this, "Not saved: ${e.message}")
             }
         }
         if (text.startsWith("# benchlink agent config")) {
