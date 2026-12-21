@@ -27,6 +27,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -449,15 +450,21 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         /** Names seen in scans (address -> name), so the list of connections can show them. */
         val names = ConcurrentHashMap<String, String>()
 
-        /** The connections open now, of every running bluetooth driver (addresses). */
-        fun openConnections(): List<String> = synchronized(live) { live.toList() }.flatMap { it.connected() }.distinct().sorted()
+        /** Bluetooth serial instruments' connections (BtSppTransport), for the same list and Disconnect. */
+        internal val sppLive: MutableSet<BtSppTransport> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
+        private fun spp() = synchronized(sppLive) { sppLive.toList() }
+
+        /** The connections open now, of every running bluetooth driver and Bluetooth serial instrument (addresses). */
+        fun openConnections(): List<String> =
+            (synchronized(live) { live.toList() }.flatMap { it.connected() } + spp().filter { it.isOpen }.map { it.address }).distinct().sorted()
 
         /** How [address] is connected now: "le", "classic", or null. */
         fun kindOf(address: String): String? {
             val srcs = synchronized(live) { live.toList() }
             return when {
                 srcs.any { address in it.gatts.keys } -> "le"
-                srcs.any { address in it.sockets.keys } -> "classic"
+                srcs.any { address in it.sockets.keys } || spp().any { it.address == address && it.isOpen } -> "classic"
                 else -> null
             }
         }
@@ -481,6 +488,8 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
                 if (a == null) { src.stops.incrementAndGet(); src.connecting.keys.toList().forEach { c -> try { c.close() } catch (e: Exception) {} } }
                 (if (a == null) src.connected() else listOf(a)).forEach { src.close(it) }
             }
+            // a serial instrument opens its connection again with its next request
+            spp().filter { a == null || it.address == a }.forEach { it.close() }
         }
 
         private const val MAX_MTU = 517
@@ -534,10 +543,16 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
  * Paired in Android's Bluetooth settings first.
  */
 @SuppressLint("MissingPermission") // open() checks the permission first, with a message saying where to allow it
-class BtSppTransport(private val ctx: Context, private val address: String) : io.github.angeeinstein.benchlink.core.ByteTransport {
+class BtSppTransport(private val ctx: Context, val address: String) : io.github.angeeinstein.benchlink.core.ByteTransport {
     @Volatile private var socket: BluetoothSocket? = null
+    /** The socket while it connects: close() (pause, a stop, Disconnect) ends that too. */
+    @Volatile private var pending: BluetoothSocket? = null
+    /** Counts close(): a connection that finishes after one is closed at once, not kept. */
+    private val closes = java.util.concurrent.atomic.AtomicInteger()
     override val name get() = "Bluetooth $address"
     override val isOpen get() = socket?.isConnected == true
+
+    init { synchronized(PhoneBluetooth.sppLive) { PhoneBluetooth.sppLive += this } }
 
     override suspend fun open(): Unit = withContext(Dispatchers.IO) {
         if (!PhoneBluetooth.hasPermission(ctx)) throw io.github.angeeinstein.benchlink.core.ScpiException("Bluetooth is not allowed yet: open the benchlink app, This phone, Bluetooth, and allow it")
@@ -545,14 +560,25 @@ class BtSppTransport(private val ctx: Context, private val address: String) : io
             ?: throw io.github.angeeinstein.benchlink.core.ScpiException("this phone has no Bluetooth")
         if (!adapter.isEnabled) throw io.github.angeeinstein.benchlink.core.ScpiException("Bluetooth is switched off on the phone")
         adapter.cancelDiscovery() // discovery slows a connection down a lot
+        val gen = closes.get()
         val s = adapter.getRemoteDevice(address).createRfcommSocketToServiceRecord(SPP_UUID)
+        pending = s
         try {
-            s.connect() // blocks; close() from another thread ends it
+            s.connect() // blocks; close() from another thread (pending) ends it
         } catch (e: IOException) {
             try { s.close() } catch (x: IOException) {}
             throw io.github.angeeinstein.benchlink.core.ScpiException("$address: serial connection failed (paired in Android's Bluetooth settings? switched on, in range?): ${e.message}")
+        } finally {
+            pending = null
         }
-        socket = s
+        synchronized(this@BtSppTransport) {
+            // closed while it connected (paused, stopped, disconnected): not kept
+            if (closes.get() != gen || !coroutineContext.isActive) {
+                try { s.close() } catch (x: IOException) {}
+                throw io.github.angeeinstein.benchlink.core.ScpiException("$address: closed while connecting")
+            }
+            socket = s
+        }
     }
 
     override suspend fun read(buf: ByteArray, timeoutMs: Int): Int = withContext(Dispatchers.IO) {
@@ -583,8 +609,12 @@ class BtSppTransport(private val ctx: Context, private val address: String) : io
     }
 
     override fun close() {
-        socket?.let { try { it.close() } catch (e: IOException) {} }
-        socket = null
+        synchronized(this) {
+            closes.incrementAndGet()
+            pending?.let { try { it.close() } catch (e: IOException) {} }
+            socket?.let { try { it.close() } catch (e: IOException) {} }
+            socket = null
+        }
     }
 
     companion object {
