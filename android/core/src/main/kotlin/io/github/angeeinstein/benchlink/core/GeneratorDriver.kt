@@ -258,8 +258,8 @@ class GeneratorDriver(
                 put("frequency_response", input != null)
             }
         }
-        action(ActionSpec("emergency_stop", "Stops the signal output.", mutating = true)) {
-            val was = playing != null && job?.isActive == true
+        action(ActionSpec("emergency_stop", "Stops the signal output (and a frequency response being measured).", mutating = true)) {
+            val was = playing != null
             stopOutput()
             if (was) "the signal output was stopped" else "nothing was playing"
         }
@@ -314,13 +314,22 @@ class GeneratorDriver(
         val freqs = Tone.logSpaced(f1, f2, points)
         val total = LEAD + points * DWELL + TAIL
         val tone = Tone("sine", level, channel, RATE, total - TAIL, Tone.steps(freqs, DWELL), lead = LEAD)
+        // the measurement is what plays now: stop and emergency_stop end it (tones and recording)
+        val flag = AtomicBoolean(false)
+        stopFlag = flag
+        playing = buildJsonObject { put("frequency_response", true); put("from_hz", f1); put("to_hz", f2); put("points", points) }
         // out and in at once: the recording starts first and runs a little longer
-        val rec = coroutineScope {
-            val r = async(Dispatchers.Default) { mic.record(total, RATE) { false } }
-            delay(50)
-            launch(Dispatchers.Default) { sink.play(RATE, total - TAIL, tone::fill) { false } }
-            r.await()
+        val rec = try {
+            coroutineScope {
+                val r = async(Dispatchers.Default) { mic.record(total, RATE) { flag.get() } }
+                delay(50)
+                launch(Dispatchers.Default) { sink.play(RATE, total - TAIL, tone::fill) { flag.get() } }
+                r.await()
+            }
+        } finally {
+            if (stopFlag === flag) playing = null
         }
+        if (flag.get()) throw ActionException("the frequency response was stopped (an emergency stop or stop)")
         if (rec.size < (RATE * (LEAD + DWELL)).toInt()) throw ActionException("the microphone gave too little sound (${rec.size} samples)")
         val offset = onset(rec, LEAD)
         val out = mutableListOf<Pair<Double, Double>>()

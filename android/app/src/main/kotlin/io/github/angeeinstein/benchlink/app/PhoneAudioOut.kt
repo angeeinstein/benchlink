@@ -8,6 +8,7 @@ import android.media.AudioTrack
 import android.os.Build
 import io.github.angeeinstein.benchlink.core.AudioSink
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -31,7 +32,8 @@ class PhoneAudioOut(private val ctx: Context) : AudioSink {
             val buf = ShortArray(2 * 1024)
             var frames = 0L
             val total = (seconds * rate).toLong()
-            while (frames < total && !shouldStop()) {
+            // a cancelled request (timeout, the hub gone) ends the sound too
+            while (frames < total && !shouldStop() && isActive) {
                 val n = fill(buf)
                 if (n == 0) break
                 var off = 0

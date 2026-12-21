@@ -1,5 +1,6 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -75,6 +76,28 @@ class GeneratorDriverTest {
             return ShortArray((seconds * rate).toInt()) { i -> if (i - shift in out.indices) (out[i - shift] * gain).toInt().toShort() else 0 }
         }
         private fun mono(s: ShortArray) = ShortArray(s.size / 2) { s[2 * it] }
+    }
+
+    /** A microphone that records until told to stop (and then gives what it has). */
+    private class Listening : AudioSource {
+        override val backend = "sim"
+        override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray {
+            val end = System.currentTimeMillis() + (seconds * 1000).toLong()
+            while (System.currentTimeMillis() < end && !shouldStop()) delay(10)
+            return ShortArray(rate / 10)
+        }
+    }
+
+    @Test fun anEmergencyStopEndsAFrequencyResponse() = runBlocking<Unit> {
+        val d = GeneratorDriver("gen", cfg(), SimAudioSink(), Listening())
+        val t0 = System.currentTimeMillis()
+        val m = async { runCatching { d.handle("frequency_response", args("""{"points": 40}""")) } }
+        delay(300)
+        assertEquals("the signal output was stopped", d.handle("emergency_stop", null)[0]["text"]!!.jsonPrimitive.content)
+        val r = m.await()
+        assertTrue(r.isFailure && "stopped" in (r.exceptionOrNull()?.message ?: ""), r.toString())
+        assertTrue(System.currentTimeMillis() - t0 < 5000) // not the whole 13 s
+        d.close()
     }
 
     @Test fun theFrequencyResponseOfAFlatCable() = runBlocking<Unit> {
