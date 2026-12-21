@@ -106,14 +106,15 @@ class PhoneDriver(
     }
 
     override suspend fun close() {
-        for (p in parts.values) runCatching { p.close() }.onFailure { Log.w(tag, "closing ${p.kind}: ${it.message}") }
+        // in reverse: the measurements end before the sensors, microphone and camera they read
+        for (p in parts.values.reversed()) runCatching { p.close() }.onFailure { Log.w(tag, "closing ${p.kind}: ${it.message}") }
     }
 
     companion object {
         val FEATURES = listOf("camera", "sensors", "microphone", "generator", "bluetooth")
         /** A phone without a features list (a configuration from before the app's switches): these, never an output. */
         val DEFAULT_FEATURES = listOf("camera", "sensors", "microphone")
-        val LABELS = mapOf("camera" to "camera", "sensors" to "sensors", "microphone" to "microphone", "generator" to "signal output", "bluetooth" to "Bluetooth")
+        val LABELS = mapOf("camera" to "camera", "sensors" to "sensors", "microphone" to "microphone", "generator" to "signal output", "bluetooth" to "Bluetooth", "measure" to "measurements")
 
         /**
          * The features a configured device has, with each one's options: a phone's listed (or, without

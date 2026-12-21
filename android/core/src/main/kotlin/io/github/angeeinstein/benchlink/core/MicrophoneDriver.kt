@@ -42,6 +42,24 @@ interface AudioSource {
 
     /** Whether the microphone records at [rate] Hz (Android only promises 44100). */
     fun supportsRate(rate: Int): Boolean = true
+
+    /**
+     * Sound without end for the measurement engine (as [recordRaw]): hands [chunk] each piece as it
+     * comes (the buffer and how many samples are in it; the buffer is reused) until [shouldStop]. This
+     * fallback records pieces of 0.1 s one after the other, at the pace of real time.
+     */
+    suspend fun stream(rate: Int, shouldStop: () -> Boolean, chunk: (ShortArray, Int) -> Unit) {
+        val t0 = System.nanoTime()
+        var n = 0L
+        while (!shouldStop()) {
+            val s = recordRaw(0.1, rate, shouldStop)
+            if (s.isEmpty()) break
+            chunk(s, s.size)
+            n += s.size
+            val ahead = (n * 1000 / rate) - (System.nanoTime() - t0) / 1_000_000
+            if (ahead > 0) kotlinx.coroutines.delay(ahead)
+        }
+    }
 }
 
 /**
@@ -54,19 +72,26 @@ class MicrophoneLock {
     @Volatile var busy = false
         private set
 
-    suspend fun <T> use(block: suspend () -> T): T = mutex.withLock {
+    /** What holds the microphone for long (a measurement, a frequency response), else null: others say it is busy instead of waiting. */
+    @Volatile var longUse: String? = null
+        private set
+
+    suspend fun <T> use(long: String? = null, block: suspend () -> T): T = mutex.withLock {
         busy = true
-        try { block() } finally { busy = false }
+        longUse = long
+        try { block() } finally { busy = false; longUse = null }
     }
 
     /** [block] if nobody records now, else null (the telemetry skips a sample instead of waiting). */
-    suspend fun <T> useIfFree(block: suspend () -> T): T? {
+    suspend fun <T> useIfFree(long: String? = null, block: suspend () -> T): T? {
         if (!mutex.tryLock()) return null
         return try {
             busy = true
+            longUse = long
             block()
         } finally {
             busy = false
+            longUse = null
             mutex.unlock()
         }
     }
@@ -179,6 +204,8 @@ class MicrophoneDriver(
         if (rate !in RATES) throw ActionException("sample_rate must be one of ${RATES.joinToString(", ")}")
         val withAudio = (a["audio"] as? JsonPrimitive)?.booleanOrNull != false
         val withPicture = (a["spectrogram"] as? JsonPrimitive)?.booleanOrNull != false
+        // a measurement or frequency response may hold the microphone for long: no waiting (it would hold up the phone's other requests)
+        lock.longUse?.let { throw ActionException("the microphone is busy ($it): measure_stop ends a measurement") }
         val stop = stops.get()
         active.incrementAndGet()
         val samples = try {
@@ -495,5 +522,24 @@ class SimAudioSource(private val toneHz: Double = 1000.0) : AudioSource {
             out[i] = (v * 32767).roundToInt().coerceIn(-32767, 32767).toShort()
         }
         return out
+    }
+
+    /** Without end and in real time: the same beeps, continuing from piece to piece. */
+    override suspend fun stream(rate: Int, shouldStop: () -> Boolean, chunk: (ShortArray, Int) -> Unit) {
+        val t0 = System.nanoTime()
+        val buf = ShortArray(rate / 50) // 20 ms
+        var n = 0L
+        while (!shouldStop()) {
+            for (i in buf.indices) {
+                val t = (n + i).toDouble() / rate
+                val beep = (t % 0.5) < 0.2
+                val v = (if (beep) 0.5 * sin(2 * PI * toneHz * t) else 0.0) + 0.003 * rnd.nextGaussian()
+                buf[i] = (v * 32767).roundToInt().coerceIn(-32767, 32767).toShort()
+            }
+            n += buf.size
+            val ahead = n * 1000 / rate - (System.nanoTime() - t0) / 1_000_000
+            if (ahead > 0) kotlinx.coroutines.delay(ahead)
+            chunk(buf, buf.size)
+        }
     }
 }

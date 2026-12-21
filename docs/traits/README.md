@@ -164,3 +164,20 @@ time drops the connection (the next call connects again). A device the owner swi
 app is disconnected at once.
 Classic devices are paired in Android's Bluetooth settings first.
 
+## `measure/1`
+
+Measurements a device runs on its own (a phone with the benchlink app): Claude describes a pipeline
+of steps and formulas, or picks a preset, and the device measures at its inputs' full rate and
+returns numbers and curves. The whole reference is [docs/MEASURE.md](../MEASURE.md).
+
+| Action | Access | Arguments | Result |
+|---|---|---|---|
+| `measure` | normal, mutating (it may switch the flashlight), category `measure` | `preset` + `params`?, or `pipeline`; `camera`? | the report: `state`, `ended_by`, `steps`, `results`, `inputs`, `curves`, `warnings`? |
+| `measure_start` | as `measure` | as `measure` | `{"run", "state": "started", "inputs", "ends_after_s"}` at once |
+| `measure_status` | normal | `curves`? | the report so far |
+| `measure_result` | normal | `wait_s`? | the report with curves |
+| `measure_stop` | normal, mutating | none | the report with curves |
+| `measure_presets` | normal | `name`? | the presets (with `name`: one with its pipeline) |
+
+`emergency_stop` ends the measurement and switches its flashlight off.
+

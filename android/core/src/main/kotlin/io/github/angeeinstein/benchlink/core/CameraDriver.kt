@@ -72,7 +72,22 @@ interface CameraSource {
      */
     suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched =
         throw UnsupportedOperationException("this camera cannot watch")
+
+    /**
+     * Every frame of [shot]'s area, as fast as the camera delivers them (feature "frames"), with the
+     * exposure held still after a second and the light on where [light]; until [shouldStop] says so
+     * or the coroutine is cancelled.
+     */
+    suspend fun frames(camera: CameraInfo, rotation: Int, shot: Shot, light: Boolean, shouldStop: () -> Boolean, frame: (CamFrame) -> Unit): Unit =
+        throw UnsupportedOperationException("this camera cannot deliver frames")
 }
+
+/**
+ * One camera frame for the measurement engine: [grid] the brightness of the watched area (32 × 24
+ * cells, 0..1, rows from the top), [u] and [v] its mean colour (-0.5..0.5, YUV), [tNanos] when the
+ * frame was exposed (the source's clock: only differences count).
+ */
+class CamFrame(val tNanos: Long, val grid: FloatArray, val u: Float, val v: Float)
 
 /** What [CameraSource.watch] saw: whether the area changed, and the frame where it did (a JPEG), where known. */
 class Watched(val changed: Boolean, val moment: ByteArray? = null)
@@ -293,6 +308,59 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         return buildJsonObject { put("light", on); put("camera", name) }
     }
 
+    // -- for the measurement engine --------------------------------------------------------------
+
+    /** Whether the measurement engine can read this camera's frames. */
+    val canStream: Boolean get() = "frames" in source.features
+
+    /** Whether the default camera's light may be switched (the app's switch, and the camera has one). */
+    val lightOffered: Boolean get() = defaultCamera() in lit
+
+    /** The shot (crop, focus, exposure) from a measurement's camera options. */
+    fun shotFor(o: JsonObject) = shotOf(o)
+
+    /**
+     * The default camera's frames for a measurement until [shouldStop] (see [CameraSource.frames]),
+     * under the camera's lock; an emergency stop of the camera ends it as it ends watching.
+     */
+    suspend fun frames(shot: Shot, light: Boolean, shouldStop: () -> Boolean, frame: (CamFrame) -> Unit) {
+        val name = defaultCamera()
+        val cam = cameras.getValue(name)
+        if (!canStream) throw ActionException("the ${source.backend} camera cannot deliver frames for measuring")
+        if (light && name !in lit) throw ActionException("camera '$name' has no light that may be used (the app's light switch)")
+        val gen = estops.get()
+        try {
+            kotlinx.coroutines.coroutineScope {
+                val job = async { lock.withLock { source.frames(cam, source.chosenRotation ?: rotation, shot, light, shouldStop, frame) } }
+                val r = Running(job, light || name in lightsOn())
+                running += r
+                try {
+                    job.await()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    if (job.isCancelled && isActive) throw ActionException("the camera was stopped by an emergency stop")
+                    throw e
+                } finally {
+                    running -= r
+                }
+            }
+        } catch (e: ActionException) {
+            throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw ActionException("camera '$name': ${e.message ?: e.javaClass.simpleName}")
+        }
+        if (estops.get() != gen) throw ActionException("the camera was stopped by an emergency stop")
+    }
+
+    /** The default camera's light on or off (a stroboscope blinks it); counted as set_light, so an emergency stop switches it off. */
+    suspend fun switchLight(on: Boolean) {
+        val name = defaultCamera()
+        if (name !in lit) throw ActionException("camera '$name' has no light that may be used (the app's light switch)")
+        lock.withLock { source.setLight(cameras.getValue(name), on) }
+        lights[name] = on
+    }
+
     /** The app's choice, else the configuration's `device`, else the first camera. */
     fun defaultCamera(): String {
         // the app saves the phone's name for a camera (back, front2, ...): find the name it has here
@@ -511,13 +579,39 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
 }
 
 /** A generated PNG test picture that changes with every picture (tests, and a camera without hardware). */
-class SimCameraSource : CameraSource {
+class SimCameraSource(
+    /** With a light (as a phone's flash LED): for the measurement engine's tests; off by default, as the PC agent's simulated camera. */
+    private val light: Boolean = false,
+) : CameraSource {
     override val backend = "sim"
     private var n = 0
     override fun cameras() = listOf(CameraInfo("", "main"))
 
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray =
         testPicture(minOf(maxW, 640), minOf(maxH, 480), n++ + (System.currentTimeMillis() / 500).toInt())
+
+    override val features = setOf("frames")
+    override fun hasLight(camera: CameraInfo) = light
+    @Volatile private var torch = false
+    override suspend fun setLight(camera: CameraInfo, on: Boolean) { torch = on }
+    override fun isLightOn(camera: CameraInfo) = torch
+
+    /** What the simulated camera sees: brightness (0..1) of the area at a time (s); default a mark passing 5 times a second. */
+    @Volatile var scene: (Double) -> Double = { t -> if ((t * 5) % 1.0 < 0.2) 0.9 else 0.2 }
+
+    /** 30 frames a second of [scene], in real time. */
+    override suspend fun frames(camera: CameraInfo, rotation: Int, shot: Shot, light: Boolean, shouldStop: () -> Boolean, frame: (CamFrame) -> Unit) {
+        val t0 = System.nanoTime()
+        var k = 0L
+        while (!shouldStop()) {
+            val t = t0 + k * 33_333_333L
+            val wait = (t - System.nanoTime()) / 1_000_000
+            if (wait > 0) kotlinx.coroutines.delay(wait)
+            val b = scene((t - t0) / 1e9).toFloat()
+            frame(CamFrame(t, FloatArray(32 * 24) { b }, 0f, 0f))
+            k++
+        }
+    }
 
     companion object {
         fun testPicture(width: Int, height: Int, n: Int): ByteArray {

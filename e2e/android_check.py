@@ -377,6 +377,34 @@ try:
         return orient.get("ok") is True
     check("phone: the same device reads the emulator's sensors (tilt)", wait_for(tilted, 30), json.dumps(orient)[:300])
 
+    # measurements on the phone (docs/MEASURE.md): the sensors at full rate, computed on the phone
+    res = call("measure", {"pipeline": {"steps": [{"id": "g", "formula": "hypot(acc.x, acc.y, acc.z)"}, {"id": "s", "type": "stats", "input": "g"}],
+                                        "duration_s": 2, "rate_hz": 50}}, device=CAM, timeout_ms=60_000)
+    rep = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
+    samples = rep.get("inputs", {}).get("acc", {}).get("samples", 0)
+    mean_g = (rep.get("steps", {}).get("s") or {}).get("mean") or 0
+    check("measure: the phone measures its accelerometer for 2 s and computes on the spot (about 9.8 m/s²)",
+          res.get("ok") is True and rep.get("state") == "done" and samples > 20 and 8 < mean_g < 12, json.dumps(res)[:400])
+    # a camera area in the background: start, status while it runs, the result
+    def cam_measure() -> dict:
+        return call("measure_start", {"preset": "led_blink", "params": {"seconds": 3}, "camera": {"crop": {"x": 0.4, "y": 0.4, "w": 0.2, "h": 0.2}}}, device=CAM, timeout_ms=30_000)
+    res = cam_measure()
+    check("measure_start: a camera measurement starts in the background", res.get("ok") is True, json.dumps(res)[:300])
+    time.sleep(2)
+    st = call("measure_status", device=CAM)
+    st_data = next((c["data"] for c in st.get("content", []) if c.get("type") == "json"), {})
+    check("measure_status: answers while it runs", st.get("ok") is True and st_data.get("state") in ("running", "done"), json.dumps(st)[:300])
+    res = call("measure_result", {"wait_s": 20}, device=CAM, timeout_ms=60_000)
+    rep = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
+    if rep.get("error") and emulator_camera_crashed("measure camera"):
+        cam_measure()
+        res = call("measure_result", {"wait_s": 20}, device=CAM, timeout_ms=60_000)
+        rep = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
+    frames = rep.get("inputs", {}).get("cam", {}).get("samples", 0)
+    check("measure_result: the camera area's brightness frame by frame (more than 10 frames in 3 s)",
+          rep.get("state") == "done" and not rep.get("error") and frames > 10 and "cam.bright" in rep.get("curves", {}),
+          json.dumps(res)[:400] + ("" if frames > 10 else cam_log()))
+
     n, before, after = asyncio.run(watch_screen())
     check("remote screen: the app relays the web control's screen", n > 2000, f"{n} bytes")
     check("remote screen: a tap reaches the web control through the app", before != "" and after != before, f"{before} -> {after}")

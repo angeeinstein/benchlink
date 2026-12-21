@@ -307,6 +307,14 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   4. **USBTMC instruments** at the phone's USB port (SCPI over USB), as USB serial ones are.
   5. A current Android (14) next to Android 6 and 7.1 in the emulator checks: older versions stay
      supported (an old phone is the typical benchlink phone), newer ones are tested too.
+- Started, agreed with the owner (December 2026): **measurements on the phone**, inspired by
+  phyphox ([docs/MEASURE.md](MEASURE.md)). Claude describes a pipeline of steps and formulas, or
+  picks a preset; the phone measures at its sensors' full rate and returns numbers, with
+  `measure_status` showing what a long one found so far. First: the engine, its steps and formulas,
+  and presets (stopwatches, drop height, pitch, vibration, pendulum, spring, elevator, rotation by
+  sound, by camera and flashlight, stroboscope, LED blinking). Next, after testing on a phone:
+  more steps and inputs (the proximity sensor, a colour or a position in the camera's area),
+  perhaps a step running a script for complex setups; the engine takes new kinds of steps by name.
 - Later, not needed now (owner, December 2026):
   - **Notifications**, opt-in per kind of event and none by default: not for a device going
     offline or a power supply's protection tripping on the bench, which happen in everyday use.
