@@ -221,6 +221,7 @@ class MainActivity : Activity() {
         AppScope.io.launch {
             val outcome: Result<PairLink.Paired> = try {
                 val paired = PairLink.pair(target, name)
+                val plan = synchronized(Settings) {
                 val text = if (Settings.hasConfig(app)) try { Settings.configFile(app).readText() } catch (e: java.io.IOException) { null } else null
                 val plan = PairLink.plan(text, target.hubUrl, paired)
                 Settings.install(app, plan.text) {
@@ -231,6 +232,8 @@ class MainActivity : Activity() {
                         plan.replacesPhones.firstOrNull { it != paired.deviceId }?.let { Settings.moveChoices(app, it, paired.deviceId) }
                         Settings.forgetChoices(app, plan.replacesPhones.filter { it != paired.deviceId })
                     }
+                }
+                plan
                 }
                 // the same benchlink: the instruments behind this phone move to its new identity, so
                 // deleting the old phone in the dashboard does not take them along (docs/PROTOCOL.md 2.2)

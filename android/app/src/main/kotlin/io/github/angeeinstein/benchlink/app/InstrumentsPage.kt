@@ -61,9 +61,17 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                 ?: (((sd.raw["options"] as? JsonObject)?.get("usb")) as? JsonPrimitive)?.content.orEmpty()
             try { if (sd.driver == "usbtmc") UsbTmcBulk.find(mgr, want) else UsbSerialTransport.find(mgr, want) } catch (e: Exception) { null }
         }.map { it.deviceName }.toSet()
-        for (d in adapters.filter { mgr?.hasPermission(it) == true }) {
-            val vp = "${UsbSerialTransport.hex(d.vendorId)}:${UsbSerialTransport.hex(d.productId)}"
+        val allowed = adapters.filter { mgr?.hasPermission(it) == true }
+        fun vpOf(d: UsbDevice) = "${UsbSerialTransport.hex(d.vendorId)}:${UsbSerialTransport.hex(d.productId)}"
+        for (d in allowed) {
+            val vp = vpOf(d)
             if (d.deviceName in used) continue
+            // the configuration picks an adapter by VID:PID: two alike cannot be told apart
+            if (allowed.count { vpOf(it) == vp } > 1) {
+                ui.add(c, ui.text("${d.productName ?: "USB device"} ($vp)", 14f, bold = true), 14)
+                ui.add(c, ui.note("Two adapters of the same kind ($vp) are plugged in: benchlink cannot tell them apart. Share one with only it plugged in."), 2)
+                continue
+            }
             val tmc = UsbTmcBulk.isTmc(d)
             ui.add(c, ui.text("${d.productName ?: if (tmc) "USB instrument" else "USB serial adapter"} ($vp${if (tmc) ", USBTMC" else ""})", 14f, bold = true), 14)
             ui.add(c, ui.note("Plugged in, not in benchlink yet."), 2)
@@ -160,9 +168,12 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                             scpi?.let { put("scpi", JsonPrimitive(it)) }
                         }))
                     })
-                    val text = InstrumentLink.withDevice(Settings.configFile(app).readText(), dev)
-                    // paused: it stays paused (the instrument connects on Resume), as removing one does
-                    if (Settings.enabled(app)) Settings.install(app, text) else Settings.save(app, text)
+                    // read, change and save in one step: two shares at once do not overwrite each other
+                    synchronized(Settings) {
+                        val text = InstrumentLink.withDevice(Settings.configFile(app).readText(), dev)
+                        // paused: it stays paused (the instrument connects on Resume), as removing one does
+                        if (Settings.enabled(app)) Settings.install(app, text) else Settings.save(app, text)
+                    }
                 } catch (e: Exception) {
                     // not in the app: not in benchlink either
                     runCatching { InstrumentLink.remove(cfg.hubUrl, phone.key, added.deviceId) }

@@ -164,6 +164,8 @@ object Settings {
     }
 
     /** Checks the text, then replaces the file atomically. Throws ConfigException. */
+    /** Every change of the configuration file goes through here, one at a time (read, change, save: synchronized(Settings)). */
+    @Synchronized
     fun save(ctx: Context, text: String): Config {
         val cfg = Config.parse(text, ctx.filesDir, env = { null }, defaultHost = THIS_INSTRUMENT)
         // the drivers too (known driver, host given, ...): a config the agent cannot run is refused
@@ -198,6 +200,7 @@ object Settings {
      * it; the others run on. The last one: the configuration is removed and the agent stops.
      * Its key stays valid at the hub until the device is deleted (or gets a new key) in the dashboard.
      */
+    @Synchronized
     fun removeDevice(ctx: Context, id: String) {
         val rest = io.github.angeeinstein.benchlink.core.ConnectLink.without(configFile(ctx).readText(), id)
         if (rest != null) {
