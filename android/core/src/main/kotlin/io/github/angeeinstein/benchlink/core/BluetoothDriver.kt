@@ -307,7 +307,25 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
         }
 
         /** \n, \r, \t and \\ in text from a request. */
-        fun unescape(s: String) = s.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t").replace("\\\\", "\\")
+        fun unescape(s: String): String {
+            // one pass: a backslash taken by an escaped backslash does not start another escape
+            val out = StringBuilder(s.length)
+            var i = 0
+            while (i < s.length) {
+                val c = s[i]
+                if (c == '\\' && i + 1 < s.length) {
+                    when (s[i + 1]) {
+                        'n' -> { out.append('\n'); i += 2; continue }
+                        'r' -> { out.append('\r'); i += 2; continue }
+                        't' -> { out.append('\t'); i += 2; continue }
+                        '\\' -> { out.append('\\'); i += 2; continue }
+                    }
+                }
+                out.append(c)
+                i++
+            }
+            return out.toString()
+        }
     }
 }
 

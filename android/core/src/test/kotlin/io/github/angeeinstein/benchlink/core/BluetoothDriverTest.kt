@@ -74,4 +74,11 @@ class BluetoothDriverTest {
         val d = Drivers.create(on)
         assertTrue(d.manifest()["traits"]!!.jsonArray.any { it.jsonPrimitive.content == "bluetooth/1" })
     }
+
+    @Test fun escapesAreDecodedInOnePass() {
+        assertEquals("a\nb", BluetoothDriver.unescape("a\\nb"))
+        assertEquals("a\\nb", BluetoothDriver.unescape("a\\\\nb")) // an escaped backslash, then n
+        assertEquals("tab\there\r\n", BluetoothDriver.unescape("tab\\there\\r\\n"))
+        assertEquals("ends with \\", BluetoothDriver.unescape("ends with \\"))
+    }
 }
