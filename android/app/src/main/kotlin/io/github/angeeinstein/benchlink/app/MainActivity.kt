@@ -596,9 +596,15 @@ class MainActivity : Activity() {
      */
     internal fun offerFile(name: String, mime: String, bytes: ByteArray) {
         val text = if (bytes.size <= MAX_CONFIG_BYTES) String(bytes, Charsets.UTF_8) else ""
-        val save = {
+        val save = save@{
+            // one file at a time waits for the picker (a leftover older than 10 minutes is stale)
+            val waiting = pendingSave()
+            if (waiting.isFile && System.currentTimeMillis() - waiting.lastModified() < 600_000) {
+                toast(this, "Another file is waiting to be saved: finish that first, then download this one again")
+                return@save
+            }
             try {
-                pendingSave().writeBytes(bytes)
+                waiting.writeBytes(bytes)
                 @Suppress("DEPRECATION")
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE, name), SAVE_FILE)
             } catch (e: android.content.ActivityNotFoundException) {
