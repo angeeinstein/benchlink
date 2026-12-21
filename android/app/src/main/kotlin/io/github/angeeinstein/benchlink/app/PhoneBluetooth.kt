@@ -26,6 +26,8 @@ import io.github.angeeinstein.benchlink.core.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -47,8 +49,8 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     private val gatts = ConcurrentHashMap<String, Gatt>()
     private val sockets = ConcurrentHashMap<String, BluetoothSocket>()
     private val connectLock = Mutex()
-    /** Connections being set up: an emergency stop closes them too. */
-    private val connecting: MutableSet<java.io.Closeable> = ConcurrentHashMap.newKeySet()
+    /** Connections being set up, with their device: an emergency stop, or the owner disallowing the device, closes them too. */
+    private val connecting = ConcurrentHashMap<java.io.Closeable, String>()
     /** Counts emergency stops (disconnect of all): an operation started before one does not go on. */
     private val stops = java.util.concurrent.atomic.AtomicInteger()
 
@@ -59,6 +61,14 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         if (stops.get() != gen) throw IOException("stopped by an emergency stop")
     }
 
+    /** The owner may have switched the device off meanwhile (the Phone tab): checked before a connection is kept and before a write. */
+    private fun checkAllowed(address: String) {
+        if (address.uppercase() !in allowed()) {
+            close(address)
+            throw IOException("$address is no longer allowed (switched off in the app's Phone tab)")
+        }
+    }
+
     /** Connections to devices the owner no longer allows (the Phone tab) are closed. */
     private fun prune() {
         val ok = allowed()
@@ -66,6 +76,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     }
 
     private fun close(address: String) {
+        for ((c, a) in connecting.entries.toList()) if (a == address) try { c.close() } catch (e: Exception) {}
         gatts.remove(address)?.shut()
         sockets.remove(address)?.let { try { it.close() } catch (e: IOException) {} }
     }
@@ -145,14 +156,25 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         @Volatile var sinkUuid: UUID? = null
         @Volatile var sink: ((ByteArray) -> Unit)? = null
 
-        /** Disconnects and releases this connection; an operation waiting for an answer gets "disconnected". */
+        /** Closed or disconnected: never used again (the next call connects anew). */
+        @Volatile var dead = false
+
+        /** Disconnects and releases this connection; whatever waits for an answer gets "disconnected" at once. */
         fun shut() {
-            pending?.complete(-1 to null)
-            connected.complete(false)
+            dead = true
+            wake()
             gatt?.let { g -> try { g.disconnect() } catch (e: Exception) {}; try { g.close() } catch (e: Exception) {} }
         }
 
         override fun close() = shut()
+
+        /** Everything waiting on this connection learns at once that it is gone. */
+        fun wake() {
+            pending?.complete(-1 to null)
+            connected.complete(false)
+            discovered.complete(-1)
+            mtuChanged.complete(-1)
+        }
 
         private fun answer(key: String, r: Pair<Int, ByteArray?>) {
             // a late answer to an operation that timed out is not the answer to the next one
@@ -160,10 +182,12 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         }
 
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) connected.complete(true)
-            else {
-                connected.complete(false)
-                pending?.complete(-1 to null)
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                // connected after all, though given up meanwhile (cancelled, stopped): not kept in the background
+                if (dead) try { g.close() } catch (e: Exception) {} else connected.complete(true)
+            } else {
+                dead = true
+                wake()
                 gatts.remove(address, this)
                 try { g.close() } catch (e: Exception) {}
             }
@@ -211,7 +235,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
                 if (!start()) throw IOException("$what: Android refused the request (busy or not allowed)")
                 val r = withTimeoutOrNull(OP_TIMEOUT_MS) { d.await() }
                 if (r == null) {
-                    close(address)
+                    gatts.remove(address, this)
                     shut()
                     throw IOException("$what: no answer from $address within ${OP_TIMEOUT_MS / 1000} s (disconnected; the next call connects again)")
                 }
@@ -220,7 +244,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
                 return r
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // the request was cancelled while the device works on it: as a timeout
-                close(address)
+                gatts.remove(address, this)
                 shut()
                 throw e
             } finally {
@@ -234,14 +258,16 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     private suspend fun gatt(address: String, gen: Int): Gatt = connectLock.withLock {
         prune()
         checkStops(gen)
-        gatts[address]?.let { return it }
+        gatts[address]?.let { if (!it.dead) return it else gatts.remove(address, it) }
         val dev = adapter?.getRemoteDevice(address) ?: throw IOException("no Bluetooth")
         val g = Gatt(address)
-        connecting += g
+        connecting[g] = address
         try {
-            g.gatt = withContext(Dispatchers.Main) {
-                if (Build.VERSION.SDK_INT >= 23) dev.connectGatt(ctx, false, g, BluetoothDevice.TRANSPORT_LE) else dev.connectGatt(ctx, false, g)
-            } ?: throw IOException("could not connect to $address")
+            // set inside: a cancellation on the way back from the main thread must not lose the client (shut() closes it)
+            withContext(Dispatchers.Main) {
+                g.gatt = if (Build.VERSION.SDK_INT >= 23) dev.connectGatt(ctx, false, g, BluetoothDevice.TRANSPORT_LE) else dev.connectGatt(ctx, false, g)
+            }
+            if (g.gatt == null) throw IOException("could not connect to $address")
             val ok = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { g.connected.await() } ?: false
             checkStops(gen)
             if (!ok) throw IOException("$address did not connect within ${CONNECT_TIMEOUT_MS / 1000} s (in range? switched on? connected to another phone?)")
@@ -249,10 +275,15 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
             if (g.g.requestMtu(MAX_MTU)) withTimeoutOrNull(OP_TIMEOUT_MS) { g.mtuChanged.await() }
             if (!g.g.discoverServices()) throw IOException("$address: could not ask for its services")
             val st = withTimeoutOrNull(OP_TIMEOUT_MS) { g.discovered.await() } ?: throw IOException("$address did not list its services in time")
+            if (g.dead) throw IOException(if (stops.get() != gen) "stopped by an emergency stop" else "$address disconnected while connecting")
             if (st != BluetoothGatt.GATT_SUCCESS) throw IOException("$address: listing its services failed (error $st)")
             checkStops(gen)
+            checkAllowed(address)
+            coroutineContext.ensureActive()
             Log.i("benchlink.bluetooth", "connected to $address (Bluetooth LE, MTU ${g.mtu})")
             gatts[address] = g
+            // stopped or disconnected in the very last moment: not kept as a dead entry
+            if (g.dead) { gatts.remove(address, g); throw IOException(if (stops.get() != gen) "stopped by an emergency stop" else "$address disconnected while connecting") }
             g
         } catch (e: Throwable) {
             // failed, cancelled or stopped while connecting: nothing stays connected in the background
@@ -281,6 +312,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         val g = gatt(address, gen)
         return g.op.withLock {
             checkStops(gen)
+            checkAllowed(address)
             val c = characteristic(g, service, characteristic)
             g.call("read", "c:${c.uuid}") { g.g.readCharacteristic(c) }.second ?: ByteArray(0)
         }
@@ -292,6 +324,8 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         val g = gatt(address, gen)
         g.op.withLock {
             checkStops(gen)
+            checkAllowed(address)
+            coroutineContext.ensureActive()
             val c = characteristic(g, service, characteristic)
             // without response a write is one packet (MTU - 3 bytes); with response Android splits up to 512
             val most = if (withResponse) 512 else g.mtu - 3
@@ -319,6 +353,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         val t0 = System.nanoTime()
         g.op.withLock {
             checkStops(gen)
+            checkAllowed(address)
             val c = characteristic(g, service, characteristic)
             val cccd = c.getDescriptor(CCCD) ?: throw IOException("characteristic $characteristic cannot notify (no client configuration)")
             val indicate = c.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0 && c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0
@@ -369,10 +404,13 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
                 adapter.cancelDiscovery() // discovery slows a connection down a lot
                 val s = dev.createRfcommSocketToServiceRecord(SPP)
                 // an emergency stop closes it while it connects (connect() then fails)
-                connecting += s
+                connecting[s] = address
                 try {
+                    // blocks; a cancelled request cannot interrupt it, so it is checked once it returns
                     s.connect()
                     checkStops(gen)
+                    checkAllowed(address)
+                    coroutineContext.ensureActive()
                 } catch (e: Throwable) {
                     try { s.close() } catch (x: IOException) {}
                     if (stops.get() != gen) throw IOException("stopped by an emergency stop")
@@ -387,6 +425,8 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         }
         try {
             checkStops(gen)
+            checkAllowed(address)
+            coroutineContext.ensureActive()
             if (data != null && data.isNotEmpty()) sock.outputStream.apply { write(data); flush() }
             val out = java.io.ByteArrayOutputStream()
             val inp = sock.inputStream
@@ -420,7 +460,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     override suspend fun disconnect(address: String?) {
         if (address == null) {
             stops.incrementAndGet()
-            for (c in connecting.toList()) try { c.close() } catch (e: Exception) {}
+            for (c in connecting.keys.toList()) try { c.close() } catch (e: Exception) {}
             for (a in (gatts.keys + sockets.keys).toList()) close(a)
         } else close(address)
     }
