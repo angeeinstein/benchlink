@@ -273,6 +273,24 @@ try:
         other_ok = other_ok_of(res)
         check(f"camera: the {other} camera too", other_ok, json.dumps(res)[:300] + ("" if other_ok else cam_log()))
 
+    # watching a display: part of the picture, a short series, and waiting for a change (the phone's
+    # camera only; the emulator's camera shows a moving scene or a still one: either answer is fine)
+    res = call("capture", {"crop": {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}, "width": 320, "height": 240, "exposure_ev": -1}, device=CAM, confirmed=True, timeout_ms=60_000)
+    if not jpeg_ok(res, 320, 320) and emulator_camera_crashed("capture crop"):
+        res = call("capture", {"crop": {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}, "width": 320, "height": 240, "exposure_ev": -1}, device=CAM, confirmed=True, timeout_ms=60_000)
+    check("camera: capture with crop gives the part, no larger than asked", jpeg_ok(res, 320, 320), json.dumps(res)[:300] + ("" if jpeg_ok(res, 320, 320) else cam_log()))
+    res = call("capture", {"count": 2, "interval_s": 0, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=90_000)
+    if res.get("ok") is not True and emulator_camera_crashed("capture count"):
+        res = call("capture", {"count": 2, "interval_s": 0, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=90_000)
+    series = [c for c in res.get("content", []) if c.get("type") == "image"]
+    check("camera: capture with count gives that many pictures in one answer", res.get("ok") is True and len(series) == 2, json.dumps(res)[:300])
+    res = call("wait_for_change", {"timeout_s": 4, "crop": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 0.5}, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
+    if res.get("ok") is not True and emulator_camera_crashed("wait_for_change"):
+        res = call("wait_for_change", {"timeout_s": 4, "crop": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 0.5}, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
+    meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
+    check("camera: wait_for_change answers with changed (true or false) and a picture", res.get("ok") is True and isinstance(meta.get("changed"), bool)
+          and any(c.get("type") == "image" for c in res.get("content", [])), json.dumps(res)[:300] + ("" if res.get("ok") else cam_log()))
+
     # the app's own Test picture button, tapped as on a phone (it crashed the app on every tap: the
     # app had no main-thread dispatcher for its coroutines)
     adb("shell", "svc", "power", "stayon", "true")
