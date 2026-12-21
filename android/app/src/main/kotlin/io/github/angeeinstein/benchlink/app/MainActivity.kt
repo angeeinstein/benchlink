@@ -235,6 +235,8 @@ class MainActivity : Activity() {
                 Result.failure(e)
             } catch (e: java.io.IOException) {
                 Result.failure(e)
+            } catch (e: RuntimeException) { // anything unforeseen: a message, never a crash of the app-wide scope
+                Result.failure(Exception(e.message ?: e.javaClass.simpleName))
             }
             kotlinx.coroutines.withContext(Dispatchers.Main) {
                 val text = outcome.fold({ "Paired: this phone is ${it.deviceId} in ${target.host}" }, { "Not paired: ${it.message}" })

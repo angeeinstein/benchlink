@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -53,6 +54,8 @@ object PairLink {
         val hubUrl = try { Config.hubUrl(hub) } catch (e: ConfigException) { throw ConfigException("the pairing link has no valid benchlink address") }
         if (!TOKEN_RE.matches(token)) throw ConfigException("the pairing link is incomplete: copy it again from the dashboard")
         val base = hubUrl.removeSuffix("/device/connect").replaceFirst("wss://", "https://").replaceFirst("ws://", "http://")
+        // OkHttp has to accept the address too (a port that is no number, ...): an invalid link, not a crash later
+        (base + PATH).toHttpUrlOrNull() ?: throw ConfigException("the pairing link has no valid benchlink address")
         return Target(hubUrl, base + PATH, token)
     }
 
@@ -69,7 +72,8 @@ object PairLink {
     /** Pairs: sends the secret, this device's name and label; the new device's id and key, or a ConfigException with benchlink's reason. Blocking. */
     fun pair(target: Target, name: String, label: String = "", http: OkHttpClient = client): Paired {
         val body = JsonObject(mapOf("token" to JsonPrimitive(target.token), "name" to JsonPrimitive(name.take(100)), "label" to JsonPrimitive(label.take(100))))
-        val req = Request.Builder().url(target.pairUrl).post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        val url = target.pairUrl.toHttpUrlOrNull() ?: throw ConfigException("the pairing link has no valid benchlink address")
+        val req = Request.Builder().url(url).post(body.toString().toRequestBody("application/json".toMediaType())).build()
         val (code, text) = try {
             http.newCall(req).execute().use { it.code to (it.body?.string() ?: "") }
         } catch (e: java.io.IOException) {

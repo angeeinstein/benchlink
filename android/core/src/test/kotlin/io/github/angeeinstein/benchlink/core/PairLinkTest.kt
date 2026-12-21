@@ -30,6 +30,9 @@ class PairLinkTest {
     @Test fun aBrokenEscapeIsAnInvalidLinkNotACrash() {
         assertFailsWith<ConfigException> { PairLink.parse("benchlink://pair?hub=%&t=$token") }
         assertFailsWith<ConfigException> { PairLink.parse("benchlink://pair?hub=wss%3A%2F%2Fx&t=%zz") }
+        // an address OkHttp would refuse later (port no number): refused while reading the link
+        assertFailsWith<ConfigException> { PairLink.parse("https://bench.example:abc/device/connect/pair#$token") }
+        assertFailsWith<ConfigException> { PairLink.parse("benchlink://pair?hub=wss%3A%2F%2Fbench.example%3Aabc&t=$token") }
     }
 
     @Test fun pairingAgainKeepsWhatTheEarlierPhoneHadInItsFile() {
