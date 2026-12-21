@@ -2,7 +2,7 @@
 // WebSocket endpoint. Everything under /mcp is handled by the OAuth provider's apiHandler.
 
 import { connectPage, pairPage } from "./connect";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import {
   LOGIN_STATE_COOKIE,
   SESSION_COOKIE,
@@ -27,7 +27,7 @@ import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries, listPanelDevices } from "./devices";
 import type { Env } from "./env";
 import { HISTORY_MAX_ENTRIES } from "./hub";
-import { deviceIdFromName, freeDeviceId, PAIR_MAX_OPEN, PAIR_PATH, PAIR_TTL_S, pairingState, pairLink, parsePairRequest } from "./pairing";
+import { bearerKey, deviceIdFromName, freeDeviceId, INSTRUMENT_PATH, MAX_INSTRUMENTS, PAIR_MAX_OPEN, PAIR_PATH, PAIR_TTL_S, pairingState, pairLink, parseInstrumentRequest, parsePairRequest } from "./pairing";
 import { CLOSE, DEVICE_ID_RE, type Access } from "./protocol";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -249,7 +249,7 @@ app.get("/dashboard/api/device/:id", async (c) => {
   const h = hub(c.env, id);
   const [st, events, audit, categories] = await Promise.all([h.status(id), h.events(20).catch(() => []), db.readAudit(c.env.DB, id, 10), h.categoryAccess()]);
   return noStoreJson({
-    device: { id, label: row.label, online: st.online, last_seen: st.last_seen, connected_since: st.connected_since, read_only: !!row.read_only, agent_version: st.agent_version },
+    device: { id, label: row.label, online: st.online, last_seen: st.last_seen, connected_since: st.connected_since, read_only: !!row.read_only, agent_version: st.agent_version, gateway_id: row.gateway_id ?? null },
     manifest: st.manifest,
     category_access: categories,
     telemetry_latest: st.telemetry_latest,
@@ -354,6 +354,11 @@ app.post("/dashboard/api/device/:id/delete", async (c) => {
   if (s instanceof Response) return s;
   const id = c.req.param("id");
   if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return noStoreJson({ ok: false, error: `unknown device '${id}'` }, 404);
+  // its instruments (docs/DEVICE_MODEL.md section 2) go with it: they are reached only through it
+  for (const child of await db.listInstruments(c.env.DB, id)) {
+    await hub(c.env, child).reset();
+    await db.deleteDevice(c.env.DB, child);
+  }
   await hub(c.env, id).reset();
   await db.deleteDevice(c.env.DB, id);
   return noStoreJson({ ok: true });
@@ -768,6 +773,111 @@ app.post(PAIR_PATH, async (c) => {
     args: JSON.stringify({ name: req.name, label: req.label }), ok: true, error: null, duration_ms: 0,
   });
   return noStoreJson({ ok: true, device_id: deviceId, label: req.label, key: key.key, hub_url: hubUrl(c.req.url) });
+});
+
+/** The gateway that sends this request (its own device key), or an error response. */
+async function gatewayOf(c: Context<{ Bindings: Env }>): Promise<db.DeviceRow | Response> {
+  const key = bearerKey(c.req.header("Authorization"));
+  const found = key ? await db.lookupKey(c.env.DB, key) : null;
+  const gw = found ? await db.getDevice(c.env.DB, found.device_id) : null;
+  if (!gw) return noStoreJson({ ok: false, error: "send this device's own key: Authorization: Bearer <key>" }, 401);
+  if (gw.gateway_id) return noStoreJson({ ok: false, error: "an instrument cannot add instruments of its own" }, 403);
+  return gw;
+}
+
+/**
+ * A gateway (the benchlink app, a PC agent) adds an instrument it reaches as its own device
+ * (docs/PROTOCOL.md section 2.2): a new device id and key, with the gateway as its gateway.
+ */
+app.post(INSTRUMENT_PATH, async (c) => {
+  const text = await c.req.text();
+  if (text.length > 4096) return noStoreJson({ ok: false, error: "request too large" }, 413);
+  const gw = await gatewayOf(c);
+  if (gw instanceof Response) return gw;
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = null;
+  }
+  const req = parseInstrumentRequest(body);
+  if ("error" in req) return noStoreJson({ ok: false, error: req.error }, 400);
+  if ((await db.listInstruments(c.env.DB, gw.id)).length >= MAX_INSTRUMENTS) {
+    return noStoreJson({ ok: false, error: `${gw.id} has ${MAX_INSTRUMENTS} instruments already: remove one first` }, 409);
+  }
+  const base = deviceIdFromName(req.name || req.label);
+  let deviceId = "";
+  for (let attempt = 0; attempt < 5 && !deviceId; attempt++) {
+    const id = freeDeviceId(base, new Set((await db.listDevices(c.env.DB)).map((d) => d.id)));
+    try {
+      await db.createDevice(c.env.DB, id, req.label, `device:${gw.id}`, gw.id);
+      deviceId = id;
+    } catch {
+      // another device took this id between the two steps: try the next one
+    }
+  }
+  if (!deviceId) return noStoreJson({ ok: false, error: "could not create the instrument, try again" }, 500);
+  let key: { key: string };
+  try {
+    key = await db.createKey(c.env.DB, deviceId, `device:${gw.id}`);
+  } catch (e) {
+    console.error(`instrument of ${gw.id}: ${String(e)}`);
+    await db.deleteDevice(c.env.DB, deviceId).catch(() => {});
+    return noStoreJson({ ok: false, error: "could not create the instrument, try again" }, 500);
+  }
+  await db.writeAudit(c.env.DB, {
+    caller: `device:${gw.id}`, tool: "device", device_id: deviceId, action: "add_instrument",
+    args: JSON.stringify({ name: req.name, label: req.label }), ok: true, error: null, duration_ms: 0,
+  });
+  return noStoreJson({ ok: true, device_id: deviceId, label: req.label, key: key.key, gateway_id: gw.id });
+});
+
+/**
+ * A gateway takes over an instrument whose key it holds (the phone paired again: the instruments it
+ * runs move to its new identity, before the old one is deleted with what is still behind it).
+ */
+app.post(INSTRUMENT_PATH + "/adopt", async (c) => {
+  const text = await c.req.text();
+  if (text.length > 4096) return noStoreJson({ ok: false, error: "request too large" }, 413);
+  const gw = await gatewayOf(c);
+  if (gw instanceof Response) return gw;
+  let body: { key?: unknown } = {};
+  try {
+    body = JSON.parse(text) as { key?: unknown };
+  } catch {
+    body = {};
+  }
+  const found = typeof body.key === "string" ? await db.lookupKey(c.env.DB, body.key) : null;
+  const dev = found ? await db.getDevice(c.env.DB, found.device_id) : null;
+  if (!dev) return noStoreJson({ ok: false, error: "key: the instrument's own device key" }, 400);
+  if (dev.id === gw.id) return noStoreJson({ ok: false, error: "a gateway cannot be its own instrument" }, 400);
+  if ((await db.listInstruments(c.env.DB, dev.id)).length) return noStoreJson({ ok: false, error: `${dev.id} has instruments of its own` }, 409);
+  if (dev.gateway_id !== gw.id) {
+    if ((await db.listInstruments(c.env.DB, gw.id)).length >= MAX_INSTRUMENTS) {
+      return noStoreJson({ ok: false, error: `${gw.id} has ${MAX_INSTRUMENTS} instruments already: remove one first` }, 409);
+    }
+    await db.setGateway(c.env.DB, dev.id, gw.id);
+    await db.writeAudit(c.env.DB, {
+      caller: `device:${gw.id}`, tool: "device", device_id: dev.id, action: "adopt_instrument",
+      args: JSON.stringify({ from: dev.gateway_id }), ok: true, error: null, duration_ms: 0,
+    });
+  }
+  return noStoreJson({ ok: true, device_id: dev.id, gateway_id: gw.id });
+});
+
+/** A gateway removes one of its instruments: the device, its keys and its history go. */
+app.delete(INSTRUMENT_PATH + "/:id", async (c) => {
+  const gw = await gatewayOf(c);
+  if (gw instanceof Response) return gw;
+  const id = c.req.param("id") ?? "";
+  const dev = DEVICE_ID_RE.test(id) ? await db.getDevice(c.env.DB, id) : null;
+  // gone already (404) is not the same as someone else's device (403): only the first is "removed"
+  if (!dev) return noStoreJson({ ok: false, error: `there is no device ${id} (deleted already?)` }, 404);
+  if (dev.gateway_id !== gw.id) return noStoreJson({ ok: false, error: `${id} is not an instrument of ${gw.id}: delete it in the dashboard` }, 403);
+  await hub(c.env, id).reset();
+  await db.deleteDevice(c.env.DB, id);
+  await db.writeAudit(c.env.DB, { caller: `device:${gw.id}`, tool: "device", device_id: id, action: "remove_instrument", args: "{}", ok: true, error: null, duration_ms: 0 });
+  return noStoreJson({ ok: true });
 });
 
 /** A connect link's page: hands the device's address, id and key (after '#': never sent here) to the app. */

@@ -479,6 +479,46 @@ class CameraAgent(AgentProc):
                     f'[[device]]\nid = "cam-sim"\ndriver = "camera"\nkey = "{key}"\n[device.options]\nbackend = "sim"\n')
 
 
+def instrument_check(admin: "Browser", csrf: str, mcp: "Mcp", gw: str, gw_key: str, gw2: str, gw2_key: str) -> None:
+    """Instruments behind a gateway (docs/DEVICE_MODEL.md section 2): the paired device adds one with its own key."""
+    dev = Browser()  # the gateway: no dashboard session
+    def add(key: str, body: dict) -> tuple[int, dict]:
+        st, _, b = dev.request("POST", HUB + "/device/connect/instrument", json.dumps(body), {"Content-Type": "application/json", "Authorization": "Bearer " + key})
+        return st, (json.loads(b) if b.startswith(b"{") else {})
+    def remove(key: str, iid: str) -> int:
+        return dev.request("DELETE", HUB + "/device/connect/instrument/" + iid, None, {"Authorization": "Bearer " + key})[0]
+    cards = lambda: {d["id"]: d for d in json.loads(admin.request("GET", HUB + "/dashboard/api/devices")[2])}  # noqa: E731
+    check("instrument: without the gateway's key nothing is added", add("x" * 43, {"name": "rd6024"})[0] == 401 and add(gw_key, {})[0] == 400)
+    st, r = add(gw_key, {"name": "E2E RD6024", "label": "Riden RD6024, Modbus RTU"})
+    iid, ikey = r.get("device_id", ""), r.get("key", "")
+    if not check("instrument: the gateway adds it, with its own id and key", st == 200 and iid == "e2e-rd6024" and len(ikey) == 43 and r.get("gateway_id") == gw, str(r)[:200]):
+        return
+    try:
+        c = cards().get(iid) or {}
+        check("instrument: the dashboard lists it with its gateway and label", c.get("gateway_id") == gw and c.get("label") == "Riden RD6024, Modbus RTU", str(c)[:200])
+        listed = device(mcp, iid) or {}
+        check("instrument: list_devices says which gateway it is behind", listed.get("gateway_id") == gw, str(listed)[:200])
+        check("instrument: an instrument cannot add instruments", add(ikey, {"name": "nested"})[0] == 403)
+        check("instrument: Activity records that the gateway added it", any(a["action"] == "add_instrument" and a["caller"] == f"device:{gw}"
+              for a in json.loads(admin.request("GET", HUB + "/dashboard/api/activity?device=" + iid)[2]).get("audit", [])))
+        check("instrument: only its own gateway removes it (403), a device that is gone is 404",
+              remove(ikey, iid) == 403 and remove(gw_key, gw) == 403 and remove(gw2_key, iid) == 403 and remove(gw_key, "no-such-device") == 404)
+        check("instrument: the gateway removes it", remove(gw_key, iid) == 200 and iid not in cards())
+        # the phone paired again: the new identity takes over the instruments whose keys it holds
+        st, r = add(gw_key, {"name": "E2E RD6024"})
+        iid, ikey = r.get("device_id", ""), r.get("key", "")
+        adopt = lambda key, body: dev.request("POST", HUB + "/device/connect/instrument/adopt", json.dumps(body), {"Content-Type": "application/json", "Authorization": "Bearer " + key})[0]  # noqa: E731
+        check("instrument: a new gateway takes it over only with the instrument's key",
+              adopt(gw2_key, {"key": "x" * 43}) == 400 and adopt(gw2_key, {"key": gw2_key}) == 400 and adopt(gw2_key, {"key": ikey}) == 200
+              and (cards().get(iid) or {}).get("gateway_id") == gw2)
+        delete_device(admin, csrf, gw)
+        check("instrument: deleting the old gateway keeps what the new one took over", iid in cards() and gw not in cards())
+        delete_device(admin, csrf, gw2)
+        check("instrument: deleting the gateway deletes its instruments", st == 200 and iid not in cards() and gw2 not in cards(), str(r)[:200])
+    finally:
+        delete_device(admin, csrf, iid)
+
+
 def pairing_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
     """Pairing (docs/DEVICE_MODEL.md section 1): a one-time link from the dashboard gives a device its id and key."""
     st, r = jpost(admin, "/dashboard/api/pairings", csrf)
@@ -526,6 +566,7 @@ def pairing_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         _, r2 = jpost(admin, "/dashboard/api/pairings", csrf)
         st, _, b = pair({"token": r2.get("link", "").partition("#")[2], "name": "E2E Pair Phone"})
         check("pairing: a taken name gets the next free id", st == 200 and json.loads(b).get("device_id") == did + "-2", b[:200].decode(errors="replace"))
+        key2 = json.loads(b).get("key", "") if st == 200 else ""
         # cancelled: the device cannot use it any more
         _, r3 = jpost(admin, "/dashboard/api/pairings", csrf)
         st, c3 = jpost(admin, f"/dashboard/api/pairings/{r3['id']}/cancel", csrf)
@@ -541,8 +582,10 @@ def pairing_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("pairing: at most five unused links at once", 1 <= len(made) <= 5 and st == 429, f"{len(made)} made, then HTTP {st}")
         for i in made:
             jpost(admin, f"/dashboard/api/pairings/{i}/cancel", csrf)
+        instrument_check(admin, csrf, mcp, did, key, did + "-2", key2)
     finally:
         delete_device(admin, csrf, did)
+        delete_device(admin, csrf, did + "-2")
         delete_device(admin, csrf, did + "-2")
 
 

@@ -164,6 +164,8 @@ object Settings {
     }
 
     /** Checks the text, then replaces the file atomically. Throws ConfigException. */
+    /** Every change of the configuration file goes through here, one at a time (read, change, save: synchronized(Settings)). */
+    @Synchronized
     fun save(ctx: Context, text: String): Config {
         val cfg = Config.parse(text, ctx.filesDir, env = { null }, defaultHost = THIS_INSTRUMENT)
         // the drivers too (known driver, host given, ...): a config the agent cannot run is refused
@@ -198,6 +200,7 @@ object Settings {
      * it; the others run on. The last one: the configuration is removed and the agent stops.
      * Its key stays valid at the hub until the device is deleted (or gets a new key) in the dashboard.
      */
+    @Synchronized
     fun removeDevice(ctx: Context, id: String) {
         val rest = io.github.angeeinstein.benchlink.core.ConnectLink.without(configFile(ctx).readText(), id)
         if (rest != null) {
@@ -403,4 +406,12 @@ class BenchlinkApp : Application() {
 /** Work that must finish even when the screen that started it closes (pairing: a link works once). */
 object AppScope {
     val io = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    /**
+     * One change of who this phone is and what it shares at a time (pairing, Share with benchlink,
+     * Stop sharing), with its requests to benchlink. Only in background coroutines: it may wait for the
+     * network. The configuration file itself is guarded by synchronized(Settings), held only for a
+     * read, a check and a save, so the screen never waits for the network.
+     */
+    val configOps = kotlinx.coroutines.sync.Mutex()
 }

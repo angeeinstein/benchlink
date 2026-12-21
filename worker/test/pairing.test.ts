@@ -1,6 +1,6 @@
 // Pairing (src/pairing.ts): device ids from names, free ids, states, requests, the link.
 import { describe, expect, it } from "vitest";
-import { deviceIdFromName, freeDeviceId, PAIR_PATH, pairingState, pairLink, parsePairRequest } from "../src/pairing";
+import { bearerKey, deviceIdFromName, freeDeviceId, PAIR_PATH, pairingState, pairLink, parseInstrumentRequest, parsePairRequest } from "../src/pairing";
 import { DEVICE_ID_RE } from "../src/protocol";
 
 describe("deviceIdFromName", () => {
@@ -71,5 +71,20 @@ describe("parsePairRequest", () => {
 describe("pairLink", () => {
   it("puts the secret after '#', so browsers never send it", () => {
     expect(pairLink("https://bench.example.com/", "AbCdEfGhIjKlMnOpQrSt_-")).toBe("https://bench.example.com" + PAIR_PATH + "#AbCdEfGhIjKlMnOpQrSt_-");
+  });
+});
+
+describe("instruments behind a gateway (DEVICE_MODEL.md section 2)", () => {
+  it("reads the gateway's request", () => {
+    expect(parseInstrumentRequest({ name: " rd6024 ", label: "Riden RD6024, Modbus RTU" })).toEqual({ name: "rd6024", label: "Riden RD6024, Modbus RTU" });
+    expect(parseInstrumentRequest({ name: "x".repeat(300) })).toEqual({ name: "x".repeat(100), label: "" });
+    expect("error" in parseInstrumentRequest({})).toBe(true);
+    expect("error" in parseInstrumentRequest(null)).toBe(true);
+  });
+  it("takes the gateway's own key from Authorization", () => {
+    expect(bearerKey("Bearer bl_dev_abcdefghijklmnop")).toBe("bl_dev_abcdefghijklmnop");
+    expect(bearerKey("Bearer short")).toBeNull();
+    expect(bearerKey("Basic abcdefghijklmnopqrstuv")).toBeNull();
+    expect(bearerKey(undefined)).toBeNull();
   });
 });

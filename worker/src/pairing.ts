@@ -68,3 +68,30 @@ export function parsePairRequest(body: unknown): PairRequest | { error: string }
   const label = typeof b.label === "string" ? b.label.trim().slice(0, 100) : "";
   return { token, name, label };
 }
+
+// -- instruments behind a gateway (docs/DEVICE_MODEL.md section 2, docs/PROTOCOL.md section 2.2) --
+
+export const INSTRUMENT_PATH = "/device/connect/instrument";
+/** At most this many instruments per gateway. */
+export const MAX_INSTRUMENTS = 16;
+
+export interface InstrumentRequest {
+  name: string;
+  label: string;
+}
+
+/** Checks a gateway's request for a new instrument; an error text for the device, or the request. */
+export function parseInstrumentRequest(body: unknown): InstrumentRequest | { error: string } {
+  if (!body || typeof body !== "object") return { error: "send JSON: {\"name\": \"…\", \"label\": \"…\"}" };
+  const b = body as Record<string, unknown>;
+  const name = typeof b.name === "string" ? b.name.trim().slice(0, 100) : "";
+  const label = typeof b.label === "string" ? b.label.trim().slice(0, 100) : "";
+  if (!name && !label) return { error: "name: what the instrument is called (e.g. rd6024)" };
+  return { name, label };
+}
+
+/** The device key from `Authorization: Bearer <key>`, or null. */
+export function bearerKey(header: string | null | undefined): string | null {
+  const m = /^Bearer\s+(\S{16,200})$/.exec((header ?? "").trim());
+  return m ? m[1] : null;
+}

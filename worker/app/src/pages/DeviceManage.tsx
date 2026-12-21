@@ -35,7 +35,7 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
     done(r, "Key revoked" + ("disconnected" in r && r.disconnected ? "; the device was disconnected." : "."));
   }
   async function remove() {
-    if (!confirm(`Delete device ${id}, its keys and its measurement history?`)) return;
+    if (!confirm(`Delete device ${id}, its keys and its measurement history? Instruments plugged into it (added by it) are deleted too.`)) return;
     const r = await api.deleteDevice(id);
     if (r.ok) navigate("/app/devices"); else setMsg({ text: r.error ?? "failed", err: true });
   }
@@ -90,7 +90,7 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
       <h3>Delete</h3>
       <div class="mrow">
         <button type="button" class="danger" onClick={remove}>Delete device</button>
-        <span class="mut small">Removes the device, its keys and its measurement history. The audit log is kept.</span>
+        <span class="mut small">Removes the device, its keys and its measurement history, and the instruments it added. The audit log is kept.</span>
       </div>
     </section>
   );

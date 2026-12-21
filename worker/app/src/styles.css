@@ -238,3 +238,7 @@ table.kv{border-collapse:collapse;margin:6px 0;font-size:14px;max-width:100%}tab
 .spinner{display:inline-block;width:11px;height:11px;border:2px solid var(--accent);border-right-color:transparent;border-radius:50%;vertical-align:-1px;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spinner{animation:none;border-right-color:var(--accent)}}
+
+/* an instrument plugged into a phone or PC: right after it, marked with a line on the left */
+.card.dev.child { border-left: 3px solid var(--accent); }
+.via { margin-top: 2px; }
