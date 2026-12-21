@@ -209,13 +209,18 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                 val app = a.applicationContext
                 AppScope.io.launch {
                     val text = try {
-                        val cfg = Settings.loadFile(app)
-                        val phone = cfg.devices.firstOrNull { it.driver == "phone" }
-                        // false: not this phone's (added with a key from the dashboard), so not deleted in benchlink
-                        val deleted = phone != null && InstrumentLink.remove(cfg.hubUrl, phone.key, id)
-                        Settings.removeDevice(app, id)
-                        if (deleted) "$id: no longer shared, deleted in benchlink"
-                        else "$id: removed from this app; it was added in the dashboard, delete it there (Devices, $id, Manage)"
+                        // all of it against the configuration as it is now, with nothing in between: pairing
+                        // again (a new phone identity, another benchlink) waits, and cannot change underneath
+                        synchronized(Settings) {
+                            val cfg = Settings.loadFile(app)
+                            if (cfg.devices.none { it.id == id }) throw ConfigException("not in this app any more")
+                            val phone = cfg.devices.firstOrNull { it.driver == "phone" }
+                            // false: not this phone's (added with a key from the dashboard), so not deleted in benchlink
+                            val deleted = phone != null && InstrumentLink.remove(cfg.hubUrl, phone.key, id)
+                            Settings.removeDevice(app, id)
+                            if (deleted) "$id: no longer shared, deleted in benchlink"
+                            else "$id: removed from this app; it was added in the dashboard, delete it there (Devices, $id, Manage)"
+                        }
                     } catch (e: Exception) {
                         "$id: ${e.message ?: e.javaClass.simpleName}"
                     }
