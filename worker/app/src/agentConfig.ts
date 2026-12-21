@@ -60,7 +60,7 @@ export function agentConfig(k: NewKeyInfo, t: DeviceType, today = new Date().toI
   if (t === "sim_psu") L.push("", "[device.options]", "v_limit = 25", "i_limit = 5");
   if (t === "serial_app") L.push("", "[device.options]", "baud = 9600           # data_bits = 8, parity = \"none\", stop_bits = 1", 'usb = ""              # which adapter, \"VID:PID\" (e.g. \"10c4:ea60\"); empty: the first one found', "scpi = true           # false for a device that is not SCPI (read_lines, send_line, query_line)", "# emergency_stop_commands = [\"OUTP OFF\"]");
   if (t === "usbtmc_app") L.push("", "[device.options]", 'usb = ""              # which instrument, \"VID:PID\" (e.g. \"1ab1:0515\"); empty: the first USBTMC instrument found', "# emergency_stop_commands = [\":OUTP OFF\"]");
-  if (t === "phone_app") L.push("# What this phone shares (camera, sensors, microphone, position): switched on in the app, Phone tab.");
+  if (t === "phone_app") L.push("# What this phone shares (camera, sensors, microphone, position): switched on in the app (This phone).");
   if (t === "camera") L.push("", "[device.options]", 'backend = "auto"      # webcam via ffmpeg, Raspberry Pi camera via rpicam, or "sim"', 'device = ""           # which camera: see  benchlink-agent cameras', "width = 1280", "height = 720");
   return L.join("\n") + "\n";
 }

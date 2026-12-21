@@ -109,9 +109,12 @@ Each step is its own pull request:
    page, Add device with the QR code). The key flow stays for everything that cannot pair yet.
 2. Pairing in the app (a `benchlink://pair` link, or *Paste a pairing link*) and the scope's setup
    script (it pairs from the PC with the link and hands the configuration over ADB).
-3. The app's new layout (section 6), Bluetooth without a list, Pause.
-4. Instruments as their own devices behind a gateway (hub: a device's gateway; app: Share with
+3. The app's new layout (section 6): tabs This phone, Instruments and Dashboard, the features as
+   tiles with their pages, Settings behind the gear (with the Log), STOP and Pause in the top bar.
+4. Activity on the phone (what benchlink did there, the last 24 hours, "in use now"), Bluetooth
+   without a list (section 3).
+5. Instruments as their own devices behind a gateway (hub: a device's gateway; app: Share with
    benchlink; dashboard: devices grouped by gateway).
-5. Pairing in the PC agent.
-6. Access for AI agents simplified (section 4), STOP only where there are outputs; the old
+6. Pairing in the PC agent.
+7. Access for AI agents simplified (section 4), STOP only where there are outputs; the old
    configuration files and device types removed.

@@ -350,38 +350,37 @@ try:
         return False
 
     # the app's tabs (a bar at the bottom on a phone): the camera's test picture is in the Phone tab
-    tabs = wait_for(lambda: all(re.search(f'text="{t}"', app_ui[0]) for t in ("Dashboard", "Phone", "Log", "Settings")) or not ui_has(r'text="Settings"'), 30)
-    check("app: the tabs Dashboard, Phone, Log and Settings are there", tabs, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
-    wait_for(lambda: ui_has(r'text="Phone"', tap=True), 30)
+    tabs = wait_for(lambda: all(re.search(f'content-desc="{t}"', app_ui[0]) for t in ("This phone", "Instruments", "Dashboard", "Settings"))
+                    or not ui_has(r'content-desc="Settings"'), 30)
+    check("app: the tabs This phone, Instruments and Dashboard are there, Settings behind the gear", tabs,
+          " | ".join(re.findall(r'(?:text|content-desc)="([^"]+)"', app_ui[0]))[:600])
+    wait_for(lambda: ui_has(r'content-desc="This phone"', tap=True), 30)
 
     def on_phone_tab(pattern: str) -> bool:
         """True once [pattern] shows; else the Phone tab is tapped again (on Android 14 the app showed the
         dashboard after the first tap: it may still have been loading, or the app opened on it again)."""
         if ui_has(pattern):
             return True
-        ui_has(r'text="Phone"', tap=True)
+        ui_has(r'content-desc="This phone"', tap=True)
         time.sleep(1)
         return False
 
-    check("app: the Phone tab has a switch per sensor (the emulator's accelerometer: Tilt and motion)",
+    check("app: This phone has a tile per sensor, with its switch (the emulator's accelerometer: Tilt and motion)",
           wait_for(lambda: on_phone_tab(r'text="Tilt and motion"'), 45), " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     # a switch tapped: the Phone tab is built again where it was scrolled to (not back at the top)
     def dump() -> None:
         app_ui[0] = ui_dump()
 
     def tilt_row() -> tuple[int, int, int] | None:
-        """The y of the "Tilt and motion" title and the centre of its row's switch, if on the screen."""
+        """The y of the "Tilt and motion" tile's title and the centre of its switch, if on the screen."""
         nodes = re.findall(r"<node [^>]*>", app_ui[0])
         t = next((n for n in nodes if 'text="Tilt and motion"' in n), None)
-        if t is None:
+        sw = next((n for n in nodes if 'class="android.widget.Switch"' in n and 'content-desc="Tilt and motion"' in n), None)
+        if t is None or sw is None:
             return None
-        y1, y2 = map(int, re.search(r'bounds="\[\d+,(\d+)\]\[\d+,(\d+)\]"', t).groups())
-        for n in nodes:
-            if 'class="android.widget.Switch"' in n:
-                a1, b1, a2, b2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n).groups())
-                if b1 <= y2 and b2 >= y1:
-                    return y1, (b1 + b2) // 2, (a1 + a2) // 2
-        return None
+        y1 = int(re.search(r'bounds="\[\d+,(\d+)\]', t).group(1))
+        a1, b1, a2, b2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', sw).groups())
+        return y1, (b1 + b2) // 2, (a1 + a2) // 2
     if 'text="Camera"' in app_ui[0]:  # still at the top: scrolled a bit, so that a jump back would show
         adb("shell", "input", "swipe", "150", "400", "150", "250", "300")
         dump()
@@ -398,11 +397,12 @@ try:
         dump()
         after = tilt_row()
         kept.append(after is not None and abs(after[0] - before[0]) < 60)
-    check("app: a switch in the Phone tab keeps the page where it was scrolled to", kept == [True, True],
+    check("app: a tile's switch keeps the page where it was scrolled to", kept == [True, True],
           f"{kept} " + " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:400])
-    adb("shell", "input", "swipe", "150", "250", "150", "1200", "200")  # back to the top of the Phone tab
-    tapped = wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 60)
-    check("app: the camera section has a Test picture button", tapped,
+    adb("shell", "input", "swipe", "150", "250", "150", "1200", "200")  # back to the top of This phone
+    opened = wait_for(lambda: ui_has(r'text="Camera"', tap=True) and wait_for(lambda: ui_has(r'text="Test picture"'), 10), 60)
+    tapped = opened and wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 60)
+    check("app: the Camera tile opens its page, with a Test picture button", tapped,
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     shown = wait_for(lambda: ui_has(r"as the dashboard gets it", unless=r"taking a picture|no picture:"), 60)
     if not shown and emulator_camera_crashed("Test picture") and wait_for(lambda: ui_has(r'text="Test picture"', tap=True), 30):
@@ -528,7 +528,7 @@ try:
     def link_online() -> bool:
         st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/devices?id={LINK}")
         return st == 200 and bool(json.loads(body)) and bool(json.loads(body)[0].get("online"))
-    wait_for(lambda: ui_has(r'text="Settings"', tap=True), 20)
+    wait_for(lambda: ui_has(r'content-desc="Settings"', tap=True), 20)  # the gear in the top bar
     # Settings lists the devices; each opens its own page, which has Remove
     opened = wait_for(lambda: ui_has(f'content-desc="{LINK}"', tap=True) and wait_for(lambda: ui_has(f'content-desc="Remove {LINK}"'), 30), 60)
     check("remove: Settings lists the devices, each opens its page", opened,

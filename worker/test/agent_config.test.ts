@@ -10,7 +10,7 @@ describe("agent configuration file", () => {
     expect(f).toContain('driver = "phone"');
     expect(f).not.toContain("features");
     expect(f).not.toContain("[device.options");
-    expect(f).toContain("Phone tab");
+    expect(f).toContain("in the app (This phone)");
     expect(f).toContain("For the benchlink app on the phone");
   });
 

@@ -65,7 +65,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     private fun checkAllowed(address: String) {
         if (address.uppercase() !in allowed()) {
             close(address)
-            throw IOException("$address is no longer allowed (switched off in the app's Phone tab)")
+            throw IOException("$address is no longer allowed (switched off in the app's Bluetooth page)")
         }
     }
 
@@ -83,7 +83,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
 
     override fun problem(): String? = when {
         adapter == null -> "this phone has no Bluetooth"
-        !hasPermission(ctx) -> "Bluetooth is not allowed yet: open the benchlink app, Phone tab, Bluetooth, and allow it"
+        !hasPermission(ctx) -> "Bluetooth is not allowed yet: open the benchlink app, This phone, Bluetooth, and allow it"
         !adapter.isEnabled -> "Bluetooth is switched off on the phone"
         else -> null
     }

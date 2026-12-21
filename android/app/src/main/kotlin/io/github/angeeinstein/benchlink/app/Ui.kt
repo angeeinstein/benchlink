@@ -117,18 +117,21 @@ class Ui(val ctx: Context) {
         addInRow(r, texts, 1f)
         val value = text("", 15f, bold = true)
         addInRow(r, value)
-        val sw = Switch(ctx).apply {
-            isChecked = checked
-            isEnabled = enabled
-            contentDescription = title
-            if (android.os.Build.VERSION.SDK_INT >= 23) { // Android 5 and 6.0 keep the theme's colours
-                thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ACCENT, if (dark) 0xffb9b9b3.toInt() else 0xfff4f4f2.toInt()))
-                trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(if (dark) 0xff2c4a7a.toInt() else 0xff9dbcf0.toInt(), BORDER))
-            }
-            setOnCheckedChangeListener { _, on -> onChange(on) }
-        }
+        val sw = toggle(checked, title, enabled, onChange)
         addInRow(r, sw, gap = 12)
         return Triple(r, sw, value)
+    }
+
+    /** A switch on its own, in the app's colours; [desc] names it for accessibility (and the emulator checks). */
+    fun toggle(checked: Boolean, desc: String, enabled: Boolean = true, onChange: (Boolean) -> Unit) = Switch(ctx).apply {
+        isChecked = checked
+        isEnabled = enabled
+        contentDescription = desc
+        if (android.os.Build.VERSION.SDK_INT >= 23) { // Android 5 and 6.0 keep the theme's colours
+            thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(ACCENT, if (dark) 0xffb9b9b3.toInt() else 0xfff4f4f2.toInt()))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(if (dark) 0xff2c4a7a.toInt() else 0xff9dbcf0.toInt(), BORDER))
+        }
+        setOnCheckedChangeListener { _, on -> onChange(on) }
     }
 
     /** A page of a tab: scrolls, the dashboard's background, 16 dp around. */
