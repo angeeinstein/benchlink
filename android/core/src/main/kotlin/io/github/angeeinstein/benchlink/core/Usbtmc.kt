@@ -72,8 +72,11 @@ class UsbtmcTransport(private val bulk: UsbBulk, private val maxTransfer: Int = 
         val t = nextTag()
         val pad = (4 - data.size % 4) % 4
         bulk.out(headerOf(DEV_DEP_MSG_OUT, t, data.size, 0x01) + data + ByteArray(pad))
-        // a new command: what is left of an earlier answer is not this one's
-        ready.clear(); requested = false; header = null; got.reset()
+        // a new command: what is left of an earlier answer is not this one's. A transfer cut short
+        // keeps its framing (its remaining packets have no header to know them by): the next read
+        // finishes it and drops it
+        ready.clear(); requested = false
+        if (header != null) staleTransfer = true else got.reset()
         // an answer comes for any query in it, also after a setting (":WAV:SOUR CHAN1;:WAV:SOUR?")
         expect = ScpiText.expectsAnswer(String(data, Charsets.UTF_8).trim())
     }
@@ -81,19 +84,28 @@ class UsbtmcTransport(private val bulk: UsbBulk, private val maxTransfer: Int = 
     override suspend fun read(buf: ByteArray, timeoutMs: Int): Int {
         if (ready.isEmpty()) {
             if (!expect) return 0
+            val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(1) * 1_000_000L
+            var first = true
+            // at least one packet is waited for (a 1 ms read that only drains must still drain)
+            fun left(): Int = ((deadline - System.nanoTime()) / 1_000_000).toInt().let { if (first) it.coerceAtLeast(1) else it }.also { first = false }
+            // the rest of an earlier answer's transfer, cut short by a new command, comes first
+            while (header != null && staleTransfer) {
+                val l = left()
+                if (l <= 0) return 0
+                val n = bulk.inPacket(packet, l)
+                if (n < 0) return -1
+                if (n == 0) return 0
+                take(packet, n)
+            }
             if (!requested) {
                 val t = nextTag()
                 bulk.out(headerOf(REQUEST_DEV_DEP_MSG_IN, t, maxTransfer, 0))
                 requested = true; header = null; got.reset(); size = 0; eom = false; reqTag = t
             }
-            val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(1) * 1_000_000L
-            var first = true
             while (requested) {
-                // at least one packet is waited for (a 1 ms read that only drains must still drain)
-                val left = ((deadline - System.nanoTime()) / 1_000_000).toInt().let { if (first) it.coerceAtLeast(1) else it }
-                first = false
-                if (left <= 0) return 0
-                val n = bulk.inPacket(packet, left)
+                val l = left()
+                if (l <= 0) return 0
+                val n = bulk.inPacket(packet, l)
                 if (n < 0) return -1
                 if (n == 0) return 0
                 take(packet, n)
@@ -155,7 +167,10 @@ class SimUsbtmc(
     private val chunk: Int = 1 shl 20,
     /** A slow instrument: the first packet read in finds nothing yet (its answer comes later). */
     private var slowOnce: Boolean = false,
+    /** A stall after the first packet of an answer: a reader with a short timeout gets only part of it. */
+    private var stallAfterFirst: Boolean = false,
 ) : UsbBulk {
+    private var delivered = 0
     override val name = "USBTMC simulated instrument"
     override var isOpen = false
     val commands = mutableListOf<String>()
@@ -192,7 +207,9 @@ class SimUsbtmc(
 
     override suspend fun inPacket(buf: ByteArray, timeoutMs: Int): Int {
         if (slowOnce) { slowOnce = false; return 0 }
+        if (stallAfterFirst && delivered == 1) { stallAfterFirst = false; return 0 }
         val p = packets.poll() ?: return 0
+        delivered++
         System.arraycopy(p, 0, buf, 0, p.size)
         return p.size
     }

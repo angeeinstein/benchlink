@@ -68,4 +68,21 @@ class UsbtmcTest {
         assertTrue(String(buf, 0, n).startsWith("0.125,"), String(buf, 0, n))
         t.close()
     }
+
+    @Test fun anAnswerCutShortIsDrainedBeforeTheNextOne() = runBlocking<Unit> {
+        // a long answer of several packets, of which a short read got only the first
+        val sim = SimUsbtmc(stallAfterFirst = true)
+        val t = UsbtmcTransport(sim)
+        t.open()
+        t.write("MEAS:VOLT?".toByteArray())
+        assertEquals(0, t.read(ByteArray(4096), 1))
+        // the next command: the rest of the old transfer is drained by its framing, then its own answer
+        t.write("*IDN?".toByteArray())
+        val buf = ByteArray(4096)
+        // read as the SCPI client does: again after a read that found nothing yet
+        var n = 0
+        for (i in 0 until 5) { n = t.read(buf, 100); if (n != 0) break }
+        assertEquals("BENCHLINK,SIM-USBTMC,0001,1.0\n", String(buf, 0, n))
+        t.close()
+    }
 }
