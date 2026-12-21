@@ -348,8 +348,8 @@ class DevicePage(a: MainActivity, private val id: String) : TabPage(a) {
         val effective = try { Settings.load(a).devices.firstOrNull { it.id == id } } catch (e: ConfigException) { null }
         val st = section(ui, col, "State")
         state = entry(ui, st, describeDevice(d, effective), "…")
-        if (d.driver == "phone") entry(ui, st, "What it shares and its settings", "in the This phone tab") { a.select("phone") }
-        if (d.driver in Settings.USB_DRIVERS) entry(ui, st, "Its settings", "in the Instruments tab (baud rate, emergency stop commands)") { a.select("instruments") }
+        if (d.driver == "phone") entry(ui, st, "What it shares and its settings", "in the This phone tab") { a.goTo("phone") }
+        if (d.driver in Settings.USB_DRIVERS) entry(ui, st, "Its settings", "in the Instruments tab (baud rate, emergency stop commands)") { a.goTo("instruments") }
         val host = (d.raw["host"] as? kotlinx.serialization.json.JsonPrimitive)?.content
         if (host != null && host != Settings.THIS_INSTRUMENT) entry(ui, st, "Instrument", host)
         // Remove here, near the top (a small screen shows it without scrolling); it asks first

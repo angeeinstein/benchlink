@@ -41,6 +41,15 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
         val file = a.fileDevices()
         val phones = file.filter { it.driver == "phone" }
         for (p in phones) if (detail == null) tiles(col, p) else detailOf(col, p, detail)
+        if (phones.isEmpty() && detail == null && file.none { it.driver in setOf("camera", "sensors", "microphone") }) {
+            // only instruments here so far: this phone itself shares nothing until it is paired
+            val c = ui.card()
+            ui.add(c, ui.title("This phone is not paired yet"), 0)
+            ui.add(c, ui.note("Its camera, sensors and microphone can be in benchlink too: in the dashboard, Add device, " +
+                "Phone, tablet or scope, then scan the code or paste the link here. Its instruments stay as they are."))
+            ui.add(c, ui.button("Paste a pairing link", primary = true) { a.pastePairingLink() })
+            ui.add(col, c, 0)
+        }
         // devices set up before the phone device: their camera settings stay here
         if (detail == null) for (d in file.filter { it.driver in setOf("camera", "sensors", "microphone") }) {
             val c = ui.card()

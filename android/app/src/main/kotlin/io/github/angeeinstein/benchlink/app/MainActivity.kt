@@ -152,7 +152,7 @@ class MainActivity : Activity() {
                     importResult("Connected: ${link.id} to $host", ok = true)
                     // the new device's tab, not a device's page that was open before
                     subs.clear()
-                    current = if (phone || link.driver in Settings.USB_DRIVERS) "phone" else "home"
+                    current = when { phone -> "phone"; link.driver in Settings.USB_DRIVERS -> "instruments"; else -> "home" }
                     rebuild()
                     ensureCameraAccess()
                 } catch (e: ConfigException) {
@@ -475,6 +475,12 @@ class MainActivity : Activity() {
             (page as? DashboardPage)?.web?.back() == true -> {}
             else -> @Suppress("DEPRECATION") super.onBackPressed()
         }
+    }
+
+    /** A tab, with the pages over it closed (a link from Settings or a device's page to a tab). */
+    internal fun goTo(key: String) {
+        subs.clear()
+        select(key)
     }
 
     internal fun select(key: String) {
