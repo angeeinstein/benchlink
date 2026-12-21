@@ -63,8 +63,8 @@ manifest). Pairing only gives it its identity and key.
 - **One switch on the phone, no list of allowed devices.** With Bluetooth on, AI agents and the
   dashboard may look for devices in range and connect to any of them (an ESP32, a sensor, a
   module). Switching it on is the consent.
-- The app shows what is connected right now, by whom, with **Disconnect**; Activity lists every
-  connection; STOP disconnects all of them.
+- The app shows what is connected right now, with **Disconnect**; Activity lists every
+  connection and who made it; STOP disconnects all of them.
 - **Add as instrument** is optional: only for a device used again and again, to give it its own
   device in benchlink (section 2). Everything else stays a connection through the phone and
   never clutters the dashboard.

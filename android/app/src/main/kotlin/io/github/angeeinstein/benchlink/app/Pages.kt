@@ -145,7 +145,7 @@ class LogPage(a: MainActivity) : TabPage(a) {
         ui.addInRow(buttons, ui.button("Share log") { share() }, 1f)
         ui.addInRow(buttons, ui.button("Copy") { copy() }, 1f)
         ui.add(col, buttons)
-        ui.add(col, ui.note("This app's own log: what it did and why. Requests from Claude and the dashboard for all devices are in the dashboard's Activity page."))
+        ui.add(col, ui.note("This app's own log: what it did and why. Who used this phone, and for what, is in the Activity tab; all devices' in the dashboard's Activity page."))
         paint()
         refresh()
         return ui.page(col)

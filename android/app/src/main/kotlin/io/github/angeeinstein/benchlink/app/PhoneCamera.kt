@@ -89,7 +89,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         }
     }
 
-    override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot): ByteArray = lock.withLock {
+    override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot): ByteArray = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) {
             throw IOException(
                 "no permission to use the camera: open the benchlink app on the phone and allow it (Camera section), " +
@@ -129,7 +129,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 }
             }
         }
-    }
+    } }
 
     /**
      * The picture with its pixels upright: many phones (a Galaxy S24) only write the turn into the
@@ -334,7 +334,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
      * light in the area counts as a change.
      */
     @SuppressLint("MissingPermission") // checked first
-    override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched = lock.withLock {
+    override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
         val ch = mgr.getCameraCharacteristics(camera.id)
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no sizes")
@@ -428,7 +428,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 try { mgr.setTorchMode(camera.id, true) } catch (e: Exception) { Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e") }
             }
         }
-    }
+    } }
 
     /**
      * Every frame of [shot]'s area for the measurement engine: small YUV frames at the camera's fastest
@@ -437,7 +437,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
      * light stays on throughout where [light].
      */
     @SuppressLint("MissingPermission") // checked first
-    override suspend fun frames(camera: CameraInfo, rotation: Int, shot: Shot, light: Boolean, shouldStop: () -> Boolean, frame: (CamFrame) -> Unit) = lock.withLock {
+    override suspend fun frames(camera: CameraInfo, rotation: Int, shot: Shot, light: Boolean, shouldStop: () -> Boolean, frame: (CamFrame) -> Unit) = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
         val ch = mgr.getCameraCharacteristics(camera.id)
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no sizes")
@@ -511,7 +511,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 try { mgr.setTorchMode(camera.id, true) } catch (e: Exception) { Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e") }
             }
         }
-    }
+    } }
 
     /** The brightness grid of [area] (sensor frame) and its mean colour (U, V around 0) from a YUV frame. */
     private fun gridOf(img: android.media.Image, area: Crop): Triple<FloatArray, Float, Float> {

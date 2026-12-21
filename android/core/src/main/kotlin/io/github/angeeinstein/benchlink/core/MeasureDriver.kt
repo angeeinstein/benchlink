@@ -247,7 +247,9 @@ class MeasureDriver(
             current?.let { if (it.job.isActive) throw ActionException("a measurement is running (run ${it.id}): measure_stop first, or wait for it") }
             val r = Run(++runs, engine, presetName, spec, light)
             // the job exists before the run is visible (emergency_stop reads it at any moment)
-            r.job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { r.execute() }
+            // who started it stays with it after measure_start returned (the app's "in use now" line)
+            val caller = kotlin.coroutines.coroutineContext[ActivityLog.Caller] ?: kotlin.coroutines.EmptyCoroutineContext
+            r.job = scope.launch(caller, start = kotlinx.coroutines.CoroutineStart.LAZY) { r.execute() }
             current = r
             r.job.start()
             r

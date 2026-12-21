@@ -60,6 +60,8 @@ class MainActivity : Activity() {
     private lateinit var logo: View
     private lateinit var gear: View
     private lateinit var stopButton: View
+    /** "In use now": an AI agent uses the camera or the microphone (docs/DEVICE_MODEL.md section 6). */
+    private lateinit var inUse: TextView
     private val nav = mutableMapOf<String, Pair<ImageView, TextView>>()
     private var navKeys: List<String> = emptyList()
     private var page: TabPage? = null
@@ -298,10 +300,11 @@ class MainActivity : Activity() {
         val usb = fileDevices().any { it.driver in Settings.USB_DRIVERS }
         if (isPhone()) {
             // the dashboard: in the app, or (WebView too old, or switched off) a button to the browser
-            add("phone"); add("instruments"); add("home")
+            add("phone"); add("instruments"); add("activity"); add("home")
         } else {
             add("home")
             if (usb) add("instruments")
+            if (Settings.hasConfig(this@MainActivity)) add("activity")
         }
     }
 
@@ -330,6 +333,7 @@ class MainActivity : Activity() {
         "home" -> if (isPhone() || !Settings.hasConfig(this)) "Dashboard" else "Status"
         "phone" -> "This phone"
         "instruments" -> "Instruments"
+        "activity" -> "Activity"
         "log" -> "Log"
         else -> "Settings"
     }
@@ -338,6 +342,7 @@ class MainActivity : Activity() {
         "home" -> R.drawable.ic_tab_dashboard
         "phone" -> R.drawable.ic_tab_phone
         "instruments" -> R.drawable.ic_tab_instruments
+        "activity" -> R.drawable.ic_tab_activity
         "log" -> R.drawable.ic_tab_log
         else -> R.drawable.ic_tab_settings
     }
@@ -395,6 +400,12 @@ class MainActivity : Activity() {
             }
             ui.addInRow(this, gear, gap = 4)
         }
+        inUse = ui.text("", 13f, bold = true, color = Ui.ACCENT).apply {
+            setBackgroundColor(Ui.INFO_BG)
+            setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8))
+            visibility = View.GONE
+            ui.tappable(this) { goTo("activity") }
+        }
         val tabs = LinearLayout(this).apply {
             orientation = if (wide) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             setBackgroundColor(Ui.CARD)
@@ -438,6 +449,7 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.VERTICAL
                     addView(top)
                     addView(line(), LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(1)))
+                    addView(inUse)
                     addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
                 }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
             }
@@ -446,6 +458,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 addView(top)
                 addView(line(), LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(1)))
+                addView(inUse)
                 addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
                 addView(line(), LinearLayout.LayoutParams(MATCH_PARENT, ui.dp(1)))
                 addView(tabs)
@@ -508,6 +521,7 @@ class MainActivity : Activity() {
             s != null && s.startsWith("feature:") -> PhonePage(this, s.removePrefix("feature:"))
             key == "phone" -> PhonePage(this)
             key == "instruments" -> InstrumentsPage(this)
+            key == "activity" -> ActivityPage(this)
             else -> webDashboardUrl()?.let { url -> try { DashboardPage(this, dashboardFor(url)) } catch (e: Exception) { null } } ?: HomePage(this)
         }
         if (s != null && s.startsWith("device:") && page !is DevicePage) subs.removeAt(subs.size - 1) // that device is gone (removed)
@@ -549,9 +563,18 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         refreshChip()
+        refreshInUse()
         val s = state()
         if (s != shownState) { rebuild(); return }
         page?.refresh()
+    }
+
+    private fun refreshInUse() {
+        val t = ActivityStore.inUseNow()
+        if (inUse.tag == t) return
+        inUse.tag = t
+        inUse.text = t ?: ""
+        inUse.visibility = if (t == null) View.GONE else View.VISIBLE
     }
 
     private fun refreshChip() {

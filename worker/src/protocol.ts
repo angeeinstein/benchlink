@@ -368,6 +368,22 @@ function sanitizeUi(raw: unknown): UiHints | undefined {
 
 export type CallSource = "mcp" | "dashboard";
 
+/** Who sent a request, for the device's own activity list (docs/PROTOCOL.md section 3.4). */
+export interface RequestBy {
+  source: CallSource;
+  user?: string;
+  client?: string;
+}
+
+/** The request's `by` from a call: the source, the person's login, the AI agent's name. */
+export function requestBy(input: { source: CallSource; caller: string; client?: string | null }): RequestBy {
+  const user = input.caller.startsWith("dashboard:") ? input.caller.slice("dashboard:".length) : input.caller;
+  const by: RequestBy = { source: input.source };
+  if (user && user !== "unknown") by.user = user.slice(0, 100);
+  if (input.source === "mcp" && input.client) by.client = input.client.slice(0, 100);
+  return by;
+}
+
 /** Null if the caller may run the action, else the reason it is refused. */
 export function accessError(spec: ActionSpec, source: CallSource, confirmed: boolean): string | null {
   const access = spec.access ?? "normal";

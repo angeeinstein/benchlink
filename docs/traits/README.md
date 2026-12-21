@@ -143,13 +143,14 @@ the levels may be wrong.
 
 ## `bluetooth/1`
 
-A phone's Bluetooth for Claude, as raw bytes (the phone's feature `bluetooth`, switched on in the
-app's Phone tab; never on by default). Claude can look for devices freely; it connects only to the
-devices the owner allowed in the app, and every action is in the category `bluetooth`.
+A phone's Bluetooth for AI agents and the dashboard, as raw bytes (the phone's feature `bluetooth`,
+switched on in the app's This phone tab; never on by default). With it on, they may look for devices
+in range and connect to any of them (docs/DEVICE_MODEL.md section 3: switching it on is the
+consent); every action is in the category `bluetooth`.
 
 | Action | Access | Arguments | Result |
 |---|---|---|---|
-| `scan` | normal | `seconds`? (1..30) | `{"devices": [{"address", "name", "type", "rssi", "paired", "allowed", "services"?, "manufacturer_data"?}]}` |
+| `scan` | normal | `seconds`? (1..30) | `{"devices": [{"address", "name", "type", "rssi", "paired", "services"?, "manufacturer_data"?}]}` |
 | `ble_services` | normal | `address` | `{"services": [{"uuid", "characteristics": [{"uuid", "properties"}]}]}` |
 | `ble_read` | normal | `address`, `service`, `characteristic` | `{"bytes", "hex", "text"?}` |
 | `ble_write` | **explicit** (`access_min` normal), mutating | `address`, `service`, `characteristic`, `hex` or `text`, `with_response`? | `{"written": n}` |

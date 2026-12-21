@@ -42,6 +42,8 @@ class DeviceLink(
     val driver: Driver,
     private val http: OkHttpClient = defaultClient,
     private val agentVersion: String = AGENT_VERSION,
+    /** Where requests are listed for the device's own activity page. */
+    private val activity: ActivityLog = ActivityLog.shared,
 ) {
     private val tag = "benchlink.${dev.id}.link"
     private val stopSignal = CompletableDeferred<Unit>()
@@ -454,18 +456,23 @@ class DeviceLink(
         var ok = true
         var content: List<JsonObject> = emptyList()
         var err: String? = null
+        val by = ActivityLog.By.of(msg["by"] as? JsonObject)
+        val entry = activity.begin(dev.id, action, driver.actionSpecs()[action]?.category, by)
         try {
-            content = withTimeout((timeoutS * 1000).toLong()) { driver.handle(action, msg["args"]) }
+            // who it is for goes along (the "in use now" line, and work that outlives the request)
+            content = withContext(ActivityLog.Caller(by)) { withTimeout((timeoutS * 1000).toLong()) { driver.handle(action, msg["args"]) } }
         } catch (e: ActionException) {
             ok = false; err = e.message
         } catch (e: TimeoutCancellationException) {
             ok = false; err = "action '$action' timed out after ${"%.1f".format(timeoutS)} s"
         } catch (e: CancellationException) {
+            activity.end(entry, false, "cancelled")
             throw e
         } catch (e: Throwable) { // driver bug, even an Error (e.g. NoSuchMethodError on an old Android): report it, keep running
             Log.e(tag, "action $action failed: $e")
             ok = false; err = "internal error: ${e.javaClass.simpleName}: ${e.message}"
         }
+        activity.end(entry, ok, err)
         val dt = (System.nanoTime() - t0) / 1e9
         Log.i(tag, "$rid $action -> ${if (ok) "ok" else "error"} in ${"%.2f".format(dt)} s${if (err != null) " ($err)" else ""}")
         val frames = try {

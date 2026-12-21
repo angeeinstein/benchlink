@@ -311,7 +311,9 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   2. **The headset jack**: a tone generator (sine, square, triangle, noise; sweep) and, with the
      microphone input, a frequency response of an audio circuit.
   3. **Bluetooth for Claude**: Bluetooth LE (scan, connect, services, read, write, subscribe) and
-     classic serial (SPP), connecting only to devices allowed in the app; tested against an ESP32.
+     classic serial (SPP), with any device in range once Bluetooth is switched on in the app (at
+     first only with devices allowed in the app; the list went with docs/DEVICE_MODEL.md); tested
+     against an ESP32.
   4. **USBTMC instruments** at the phone's USB port (SCPI over USB), as USB serial ones are.
   5. A current Android (14) next to Android 6 and 7.1 in the emulator checks: older versions stay
      supported (an old phone is the typical benchlink phone), newer ones are tested too (free on

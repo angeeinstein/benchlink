@@ -39,8 +39,9 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * The phone's Bluetooth for the bluetooth driver (BluetoothDriver): scanning (LE and classic, plus
  * the paired devices), Bluetooth LE through GATT (one operation at a time per device, as Android
- * needs it) and classic serial (SPP) through RFCOMM. Only addresses the owner allowed in the app's
- * Phone tab are connected; the driver checks that before every call.
+ * needs it) and classic serial (SPP) through RFCOMM. Any device in range can be connected: Bluetooth
+ * switched on in the app is the consent (docs/DEVICE_MODEL.md section 3); the app lists the open
+ * connections with Disconnect.
  */
 @SuppressLint("MissingPermission") // the driver checks problem() (adapter, switched on, permission) before every call
 class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
@@ -49,7 +50,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     private val gatts = ConcurrentHashMap<String, Gatt>()
     private val sockets = ConcurrentHashMap<String, BluetoothSocket>()
     private val connectLock = Mutex()
-    /** Connections being set up, with their device: an emergency stop, or the owner disallowing the device, closes them too. */
+    /** Connections being set up, with their device: an emergency stop, or Disconnect in the app, closes them too. */
     private val connecting = ConcurrentHashMap<java.io.Closeable, String>()
     /** Counts emergency stops (disconnect of all): an operation started before one does not go on. */
     private val stops = java.util.concurrent.atomic.AtomicInteger()
@@ -59,20 +60,6 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     /** Ends what an emergency stop came in the middle of. */
     private fun checkStops(gen: Int) {
         if (stops.get() != gen) throw IOException("stopped by an emergency stop")
-    }
-
-    /** The owner may have switched the device off meanwhile (the Phone tab): checked before a connection is kept and before a write. */
-    private fun checkAllowed(address: String) {
-        if (address.uppercase() !in allowed()) {
-            close(address)
-            throw IOException("$address is no longer allowed (switched off in the app's Bluetooth page)")
-        }
-    }
-
-    /** Connections to devices the owner no longer allows (the Phone tab) are closed. */
-    private fun prune() {
-        val ok = allowed()
-        for (a in (gatts.keys + sockets.keys).filter { it !in ok }) close(a)
     }
 
     private fun close(address: String) {
@@ -87,8 +74,6 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         !adapter.isEnabled -> "Bluetooth is switched off on the phone"
         else -> null
     }
-
-    override fun allowed(): Set<String> = Settings.btAllowed(ctx).map { it.uppercase() }.toSet()
 
     // -- scanning ------------------------------------------------------------------------------------
     @SuppressLint("MissingPermission") // problem() checked it
@@ -129,6 +114,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
             try { a.cancelDiscovery() } catch (e: Exception) {}
             try { ctx.unregisterReceiver(classic) } catch (e: Exception) {}
         }
+        for (d in found.values) d.name?.let { names[d.address.uppercase()] = it.take(60) }
         return found.values.toList()
     }
 
@@ -256,7 +242,6 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
 
     @SuppressLint("MissingPermission")
     private suspend fun gatt(address: String, gen: Int): Gatt = connectLock.withLock {
-        prune()
         checkStops(gen)
         gatts[address]?.let { if (!it.dead) return it else gatts.remove(address, it) }
         val dev = adapter?.getRemoteDevice(address) ?: throw IOException("no Bluetooth")
@@ -278,7 +263,6 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
             if (g.dead) throw IOException(if (stops.get() != gen) "stopped by an emergency stop" else "$address disconnected while connecting")
             if (st != BluetoothGatt.GATT_SUCCESS) throw IOException("$address: listing its services failed (error $st)")
             checkStops(gen)
-            checkAllowed(address)
             coroutineContext.ensureActive()
             Log.i("benchlink.bluetooth", "connected to $address (Bluetooth LE, MTU ${g.mtu})")
             gatts[address] = g
@@ -312,7 +296,6 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         val g = gatt(address, gen)
         return g.op.withLock {
             checkStops(gen)
-            checkAllowed(address)
             val c = characteristic(g, service, characteristic)
             g.call("read", "c:${c.uuid}") { g.g.readCharacteristic(c) }.second ?: ByteArray(0)
         }
@@ -324,7 +307,6 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         val g = gatt(address, gen)
         g.op.withLock {
             checkStops(gen)
-            checkAllowed(address)
             coroutineContext.ensureActive()
             val c = characteristic(g, service, characteristic)
             // without response a write is one packet (MTU - 3 bytes); with response Android splits up to 512
@@ -353,7 +335,6 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         val t0 = System.nanoTime()
         g.op.withLock {
             checkStops(gen)
-            checkAllowed(address)
             val c = characteristic(g, service, characteristic)
             val cccd = c.getDescriptor(CCCD) ?: throw IOException("characteristic $characteristic cannot notify (no client configuration)")
             val indicate = c.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0 && c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY == 0
@@ -397,7 +378,6 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     override suspend fun serial(address: String, data: ByteArray?, readS: Double, until: ByteArray?): ByteArray = withContext(Dispatchers.IO) {
         val gen = stops.get()
         val sock = connectLock.withLock {
-            prune()
             checkStops(gen)
             sockets[address] ?: run {
                 val dev = adapter?.getRemoteDevice(address) ?: throw IOException("no Bluetooth")
@@ -409,7 +389,6 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
                     // blocks; a cancelled request cannot interrupt it, so it is checked once it returns
                     s.connect()
                     checkStops(gen)
-                    checkAllowed(address)
                     coroutineContext.ensureActive()
                 } catch (e: Throwable) {
                     try { s.close() } catch (x: IOException) {}
@@ -425,7 +404,6 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         }
         try {
             checkStops(gen)
-            checkAllowed(address)
             coroutineContext.ensureActive()
             if (data != null && data.isNotEmpty()) sock.outputStream.apply { write(data); flush() }
             val out = java.io.ByteArrayOutputStream()
@@ -454,7 +432,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         return -1
     }
 
-    override fun connected(): List<String> { prune(); return (gatts.keys + sockets.keys).distinct().sorted() }
+    override fun connected(): List<String> = (gatts.keys + sockets.keys).distinct().sorted()
 
     /** One device's connections, or (null: an emergency stop) every one, also those still being set up. */
     override suspend fun disconnect(address: String?) {
@@ -466,13 +444,21 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     }
 
     companion object {
-        /** The sources of this app (one per running bluetooth driver): told when the owner disallows a device. */
+        /** The sources of this app (one per running bluetooth driver), for the app's list of connections. */
         private val live: MutableSet<PhoneBluetooth> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+        /** Names seen in scans (address -> name), so the list of connections can show them. */
+        val names = ConcurrentHashMap<String, String>()
 
-        /** The owner switched [address] off in the Phone tab: its connections end at once. */
-        fun forget(address: String) {
-            val a = address.uppercase()
-            synchronized(live) { live.toList() }.forEach { it.close(a) }
+        /** The connections open now, of every running bluetooth driver (addresses). */
+        fun openConnections(): List<String> = synchronized(live) { live.toList() }.flatMap { it.connected() }.distinct().sorted()
+
+        /** Disconnect in the app: [address]'s connections, or all, end at once. */
+        fun disconnectNow(address: String?) {
+            val a = address?.uppercase()
+            synchronized(live) { live.toList() }.forEach { src ->
+                if (a == null) { src.stops.incrementAndGet(); src.connecting.keys.toList().forEach { c -> try { c.close() } catch (e: Exception) {} } }
+                (if (a == null) src.connected() else listOf(a)).forEach { src.close(it) }
+            }
         }
 
         private const val MAX_MTU = 517

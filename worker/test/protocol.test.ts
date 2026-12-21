@@ -6,6 +6,7 @@ import {
   isQuery,
   normalizeContent,
   parseFrame,
+  requestBy,
   splitScpi,
   toMcpContent,
   validateArgs,
@@ -163,5 +164,16 @@ describe("MCP content", () => {
     const [t] = toMcpContent([{ type: "text", text: "x".repeat(300_000) }]);
     expect((t as { text: string }).text.length).toBeLessThan(201_000);
     expect((t as { text: string }).text).toMatch(/truncated/);
+  });
+});
+
+describe("requestBy (who sent a request, for the device's activity list)", () => {
+  it("names the person and the AI agent", () => {
+    expect(requestBy({ source: "mcp", caller: "octo", client: "Claude" })).toEqual({ source: "mcp", user: "octo", client: "Claude" });
+    expect(requestBy({ source: "dashboard", caller: "dashboard:octo" })).toEqual({ source: "dashboard", user: "octo" });
+  });
+  it("leaves out what is unknown", () => {
+    expect(requestBy({ source: "mcp", caller: "unknown", client: null })).toEqual({ source: "mcp" });
+    expect(requestBy({ source: "dashboard", caller: "dashboard:octo", client: "x" })).toEqual({ source: "dashboard", user: "octo" });
   });
 });

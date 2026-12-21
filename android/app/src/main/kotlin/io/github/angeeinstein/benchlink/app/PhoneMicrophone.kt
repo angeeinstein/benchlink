@@ -25,17 +25,22 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
     override val model: String = "${Build.MANUFACTURER} ${Build.MODEL} microphone"
 
     override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray =
-        record(seconds, rate, shouldStop, MediaRecorder.AudioSource.MIC)
+        io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("microphone") { record(seconds, rate, shouldStop, MediaRecorder.AudioSource.MIC) }
 
     /** For measuring: the input without automatic gain and noise suppression (UNPROCESSED where the phone has it, else VOICE_RECOGNITION, which Android requires to be without them). */
     override suspend fun recordRaw(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray {
         val am = ctx.service<AudioManager>(Context.AUDIO_SERVICE)
         val unprocessed = Build.VERSION.SDK_INT >= 24 && am?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-        return record(seconds, rate, shouldStop, if (unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        return io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("microphone") {
+            record(seconds, rate, shouldStop, if (unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        }
     }
 
     /** One recording without end for the measurement engine: pieces of 10 ms as they come, without voice processing. */
-    override suspend fun stream(rate: Int, shouldStop: () -> Boolean, chunk: (ShortArray, Int) -> Unit) = withContext(Dispatchers.IO) {
+    override suspend fun stream(rate: Int, shouldStop: () -> Boolean, chunk: (ShortArray, Int) -> Unit) =
+        io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("microphone") { streamNow(rate, shouldStop, chunk) }
+
+    private suspend fun streamNow(rate: Int, shouldStop: () -> Boolean, chunk: (ShortArray, Int) -> Unit) = withContext(Dispatchers.IO) {
         if (!hasPermission(ctx)) throw ActionException("the app may not use the microphone yet: open benchlink on the phone and tap Allow microphone")
         val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (min <= 0) throw ActionException("the microphone does not record at $rate Hz on this phone")

@@ -106,12 +106,12 @@ export async function listPanelDevices(env: Env): Promise<PanelDevice[]> {
   });
 }
 
-export async function emergencyStop(env: Env, target: string, caller: string, tool: string): Promise<Record<string, DeviceResult>> {
+export async function emergencyStop(env: Env, target: string, caller: string, tool: string, client: string | null = null): Promise<Record<string, DeviceResult>> {
   const ids = target === "all" ? (await db.listDevices(env.DB)).map((d) => d.id) : [target];
   const results = await Promise.all(
     ids.map((id) =>
       hub(env, id)
-        .call({ deviceId: id, action: "emergency_stop", caller, tool, source: tool === "dashboard" ? "dashboard" : "mcp" })
+        .call({ deviceId: id, action: "emergency_stop", caller, client, tool, source: tool === "dashboard" ? "dashboard" : "mcp" })
         .catch((e: unknown): DeviceResult => ({ ok: false, content: [], error: String(e), duration_ms: 0 })),
     ),
   );
