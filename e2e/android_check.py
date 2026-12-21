@@ -687,7 +687,7 @@ try:
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'benchlink://pair?{q}'")
     asked = wait_for(lambda: ui_has(r"Pair with benchlink", unless="Pair with benchlink"), 30)
     check("pair: the app asks first, naming the benchlink, with a name for this phone", st == 200 and asked and HOST_FROM_EMULATOR in app_ui[0]
-          and re.search(r'class="android.widget.EditText"[^>]*text="[^"]+"', app_ui[0]) is not None,
+          and any('class="android.widget.EditText"' in n and re.search(r' text="[^"]+"', n) for n in re.findall(r"<node [^>]*>", app_ui[0])),
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     wait_for(lambda: ui_has(r'text="Pair"', tap=True, unless="Pair with benchlink"), 30)
 
