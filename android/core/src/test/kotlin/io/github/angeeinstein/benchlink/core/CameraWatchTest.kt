@@ -47,7 +47,7 @@ class CameraWatchTest {
     }
 
     /** A phone camera that can crop and watch: the grids it hands out change after [changeAfter] frames. */
-    private class WatchingPhone(val changeAfter: Int = 8) : CameraSource {
+    private class WatchingPhone(val changeAfter: Int = 8, val frameMs: Long = 0) : CameraSource {
         override val backend = "android"
         override val features = setOf("crop", "focus", "exposure", "series", "watch")
         val calls = mutableListOf<String>()
@@ -56,9 +56,10 @@ class CameraWatchTest {
             CameraDriverTest.jpeg(minOf(maxW, 640), minOf(maxH, 480)).also { calls += "take ${maxW}x$maxH" }
         override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot) =
             CameraDriverTest.jpeg(320, 160).also { calls += "shot ${maxW}x$maxH $shot" }
-        override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched {
+        override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched {
             calls += "watch $timeoutMs $shot"
             for (n in 0 until 40) {
+                if (frameMs > 0) kotlinx.coroutines.delay(frameMs)
                 val g = FloatArray(32 * 24) { 0.5f }
                 if (n >= changeAfter) for (i in 0 until 50) g[i] = 0.9f
                 if (frame(g)) return Watched(true, CameraDriverTest.jpeg(111, 77)) // the frame of the change
@@ -113,6 +114,15 @@ class CameraWatchTest {
         val r = series.await()
         assertTrue(r.isFailure && "emergency stop" in (r.exceptionOrNull()?.message ?: ""), r.toString())
         assertTrue(phone.calls.count { it.startsWith("take") } < 5)
+    }
+
+    @Test fun anEmergencyStopEndsWatching() = runBlocking<Unit> {
+        val d = CameraDriver("cam", cfg(), WatchingPhone(changeAfter = 1000, frameMs = 20))
+        val w = async { runCatching { d.handle("wait_for_change", args("""{"timeout_s": 30}""")) } }
+        kotlinx.coroutines.delay(100)
+        d.handle("emergency_stop", null)
+        val r = w.await()
+        assertTrue(r.isFailure && "emergency stop" in (r.exceptionOrNull()?.message ?: ""), r.toString())
     }
 
     @Test fun aCameraWithoutTheseHasNeither() {

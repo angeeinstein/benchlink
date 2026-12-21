@@ -155,6 +155,13 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return jpeg
             var pic = if (deg == 0f) bmp else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(deg) }, true)
             if (pic !== bmp) bmp.recycle()
+            if (crop == null && maxOf(pic.width, pic.height) > maxSide) {
+                // the whole frame, no larger than asked for (the frame of a change)
+                val scale = maxSide.toDouble() / maxOf(pic.width, pic.height)
+                val small = Bitmap.createScaledBitmap(pic, maxOf(1, (pic.width * scale).toInt()), maxOf(1, (pic.height * scale).toInt()), true)
+                if (small !== pic) pic.recycle()
+                pic = small
+            }
             if (crop != null) {
                 // the part asked for, as shown (upright), then no larger than asked for
                 val x = (crop.x * pic.width).toInt().coerceIn(0, pic.width - 1)
@@ -326,7 +333,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
      * light in the area counts as a change.
      */
     @SuppressLint("MissingPermission") // checked first
-    override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched = lock.withLock {
+    override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched = lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
         val ch = mgr.getCameraCharacteristics(camera.id)
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no sizes")
@@ -392,6 +399,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         addTarget(reader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                         applyShot(this, ch, shot)
+                        // a light switched on with set_light stays on while watching (the camera switches the torch off when opened)
+                        if (torch[camera.id] == true) torchOn(this)
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
                     }.build()
                     session.setRepeatingRequest(request(false), null, handler)
@@ -399,7 +408,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     session.setRepeatingRequest(request(true), null, handler)
                     locked.set(true)
                     val hit = withTimeoutOrNull(timeoutMs) { changed.await() } ?: false
-                    Watched(hit, moment.get()?.let { process(it, 90, shot.crop, 1280, turn.toFloat()) })
+                    Watched(hit, moment.get()?.let { process(it, 90, shot.crop, maxOf(maxW, maxH), turn.toFloat()) })
                 } finally {
                     try { session.stopRepeating() } catch (e: Exception) {}
                     session.close()
@@ -413,6 +422,10 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             if (state.started) withContext(NonCancellable) { withTimeoutOrNull(3000) { state.closed.await() } }
             reader.close()
             thread.quitSafely()
+            // the light switched on with set_light: on again once the camera is closed (as after a picture)
+            if (torch[camera.id] == true && Build.VERSION.SDK_INT >= 23) {
+                try { mgr.setTorchMode(camera.id, true) } catch (e: Exception) { Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e") }
+            }
         }
     }
 

@@ -70,7 +70,7 @@ interface CameraSource {
      * [frame] a small brightness grid of every frame until it answers true. The answer says whether
      * it did, with that very frame as a picture (upright, cropped) where the source can make one.
      */
-    suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched =
+    suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched =
         throw UnsupportedOperationException("this camera cannot watch")
 }
 
@@ -375,15 +375,34 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val detector = ChangeDetector(level = (a.num("level") ?: 0.12).coerceIn(0.02, 0.8), percent = (a.num("sensitivity_percent") ?: 2.0).coerceIn(0.2, 50.0))
         var share = 0.0
         val t0 = System.currentTimeMillis()
+        // one job emergency_stop can end (as a picture with light: a light switched on stays on while watching)
+        val gen = estops.get()
         val seen = try {
-            lock.withLock {
-                source.watch(cam, source.chosenRotation ?: rotation, shot, (timeoutS * 1000).toLong()) { grid -> detector.feed(grid)?.let { share = it; true } ?: false }
+            kotlinx.coroutines.coroutineScope {
+                val job = async {
+                    lock.withLock {
+                        source.watch(cam, source.chosenRotation ?: rotation, shot, w, h, (timeoutS * 1000).toLong()) { grid -> detector.feed(grid)?.let { share = it; true } ?: false }
+                    }
+                }
+                val r = Running(job, name in lightsOn())
+                running += r
+                try {
+                    job.await()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    if (job.isCancelled && isActive) throw ActionException("the watching was stopped by an emergency stop")
+                    throw e
+                } finally {
+                    running -= r
+                }
             }
+        } catch (e: ActionException) {
+            throw e
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             throw ActionException("camera '$name': ${e.message ?: e.javaClass.simpleName}")
         }
+        if (estops.get() != gen) throw ActionException("the watching was stopped by an emergency stop")
         val after = (System.currentTimeMillis() - t0) / 1000.0
         val changed = seen.changed
         // the very frame of the change (a blinking LED is caught), else a picture of the end as capture takes it
