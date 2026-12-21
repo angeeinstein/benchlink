@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">benchlink</string>
     <string name="channel_name">Connection to the hub</string>
+    <string name="update_channel_name">App updates</string>
 </resources>

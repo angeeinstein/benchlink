@@ -299,7 +299,10 @@ install does not run downloaded `.ps1` files directly.) The Windows script finds
 Android SDK, winget or scoop); otherwise pass `-AdbPath C:\path\to\platform-tools`.
 
 The script downloads the app, installs it, hands over the configuration and shows the connection
-state. The device card in the dashboard turns online. The app starts again by itself after a
+state. On Android 12 and later it also switches battery optimization off for benchlink (as Android's
+settings do under Apps, benchlink, Battery, Unrestricted): only then may Android start the app in the
+background for the hand-over and by its watchdog (after the phone starts, it may anyway). Set up
+without the script, switch it off there yourself, or open the app after handing over a configuration. The device card in the dashboard turns online. The app starts again by itself after a
 reboot of the instrument.
 
 Other commands (same `-s` / `-Serial`):
@@ -334,7 +337,9 @@ From the dashboard, without ADB: the device page of an instrument running the ap
 **Install** has the instrument download it through your benchlink hub and open Android's installer
 on its screen. Tap **Install** there, or in the **Remote screen** if it shows the installer (on the
 MHO934 the update from 0.1.163 to 0.1.166 was confirmed by a tap on the scope itself; whether the
-remote screen shows the installer is not checked, and not needed). The connection, and with it the remote
+remote screen shows the installer is not checked, and not needed). On Android 10 and later an app in
+the background may not open the installer itself: the phone shows the notification *benchlink update
+ready* instead; tap it, then **Install**. The connection, and with it the remote
 screen, drops while Android replaces the app; the app starts again by itself a few seconds later and
 the device page shows the new version.
 

@@ -288,7 +288,8 @@ jobs:
           path: android/apks/
 
   android-emulator:
-    # Android 7.1 as on the MHO900, Android 6 as on old phones used as cameras
+    # Android 7.1 as on the MHO900, Android 6 as on old phones used as cameras, Android 14 as on
+    # current phones (free on GitHub's runners for this public repository)
     name: Android app on an emulator (${{ matrix.name }}; local Worker, simulated scope)
     needs: android
     runs-on: ubuntu-latest
@@ -305,6 +306,9 @@ jobs:
           - api: 23
             name: Android 6, as old phones
             arch: x86
+          - api: 34
+            name: Android 14, as current phones
+            arch: x86_64
     env:
       WRANGLER_SEND_METRICS: "false"
       CI: "1"

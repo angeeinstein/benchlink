@@ -377,6 +377,9 @@ class MainActivity : Activity() {
             links.any { it.status.startsWith("offline") } -> Triple("Offline", Ui.WARN_BG, Ui.WARN)
             else -> Triple("Connecting…", Ui.INFO_BG, Ui.ACCENT)
         }
+        // only when it changed (a screen redrawn every second never looks idle to Android)
+        if (chip.tag == t) return
+        chip.tag = t
         chip.text = "● $t"
         chip.setTextColor(fg)
         chip.background = ui.rounded(bg, 999)

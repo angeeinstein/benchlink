@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
 import io.github.angeeinstein.benchlink.BuildConfig
+import io.github.angeeinstein.benchlink.R
 import io.github.angeeinstein.benchlink.core.ActionException
 import io.github.angeeinstein.benchlink.core.ActionSpec
 import io.github.angeeinstein.benchlink.core.Config
@@ -136,6 +137,15 @@ object AppUpdate {
                     "Android 8+: allow Install unknown apps for benchlink), or update with the setup script",
             )
         }
+        // Android 10+: the confirmation opens from a notification unless the app is on the screen; without
+        // notifications nothing would ask (say so before downloading)
+        if (Build.VERSION.SDK_INT >= 29 && !AgentState.screenVisible && !notificationsUsable(ctx)) {
+            throw ActionException(
+                "Android 10+ lets the app ask for the update's confirmation only through a notification, and notifications for " +
+                    "benchlink (or its channel App updates) are off: allow them in Android's settings (Apps, benchlink, Notifications), " +
+                    "or open the app on the phone and try again",
+            )
+        }
         // one update at a time for the whole app: its devices share the download and the installer
         if (!busy.tryLock()) throw ActionException("an update of the app is already in progress (from another of its devices or page)")
         val status = try {
@@ -145,7 +155,9 @@ object AppUpdate {
         }
         Protocol.jsonContent(JsonObject(info + buildJsonObject {
             put("status", status)
-            put("note", "Android's installer is open on the instrument's screen: tap Install there or in the remote screen. " +
+            put("note", (if (Build.VERSION.SDK_INT >= 29)
+                "Android shows the notification \"benchlink update ready\" on the phone: tap it, then Install (an app in the background may not open the installer itself since Android 10). "
+            else "Android's installer is open on the instrument's screen: tap Install there or in the remote screen. ") +
                 "The connection (and the remote screen) drops while Android replaces the app; benchlink comes back by itself a few seconds later with ${rel.name}.")
         }))
     }
@@ -221,17 +233,66 @@ object AppUpdate {
         }
         val (status, message) = withTimeoutOrNull(20_000) { done.await() } ?: return "handed to Android's installer"
         return when (status) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> "waiting for Install to be tapped on the instrument"
+            PackageInstaller.STATUS_PENDING_USER_ACTION ->
+                if (Build.VERSION.SDK_INT >= 29) "waiting: tap the notification \"benchlink update ready\" on the phone, then Install"
+                else "waiting for Install to be tapped on the instrument"
             else -> throw ActionException("Android's installer: ${message ?: "status $status"}")
         }
+    }
+
+    /** Whether the "update ready" notification would be shown: notifications allowed, its channel not switched off. */
+    @android.annotation.TargetApi(29) // called on Android 10+ only
+    private fun notificationsUsable(ctx: Context): Boolean {
+        val nm = ctx.service<android.app.NotificationManager>(Context.NOTIFICATION_SERVICE) ?: return false
+        if (!nm.areNotificationsEnabled()) return false
+        val ch = nm.getNotificationChannel(BenchlinkApp.UPDATE_CHANNEL)
+        return ch == null || ch.importance != android.app.NotificationManager.IMPORTANCE_NONE
+    }
+
+    /** The version that posted the "update ready" notification: a newer one running means it is done. */
+    private const val NOTIFIED_FROM = "update_notified_from"
+
+    /** At the app's start: the notification goes once another version runs (not on a restart of the same one). */
+    fun clearNotificationIfUpdated(ctx: Context) {
+        val prefs = ctx.getSharedPreferences("benchlink", Context.MODE_PRIVATE)
+        val from = prefs.getInt(NOTIFIED_FROM, -1)
+        if (from != -1 && from != BuildConfig.VERSION_CODE) {
+            ctx.service<android.app.NotificationManager>(Context.NOTIFICATION_SERVICE)?.cancel(BenchlinkApp.UPDATE_NOTIFICATION)
+            prefs.edit().remove(NOTIFIED_FROM).apply()
+        }
+    }
+
+    /** "benchlink update ready": a tap opens Android's installer with the confirmation. */
+    private fun notifyReady(ctx: Context, confirm: Intent) {
+        ctx.getSharedPreferences("benchlink", Context.MODE_PRIVATE).edit().putInt(NOTIFIED_FROM, BuildConfig.VERSION_CODE).apply()
+        val tap = PendingIntent.getActivity(ctx, 1, confirm, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        @Suppress("NewApi") // only from Android 10 (API 29), above the channel's API 26
+        val n = android.app.Notification.Builder(ctx, BenchlinkApp.UPDATE_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("benchlink update ready")
+            .setContentText("Tap to install the new version")
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setCategory(android.app.Notification.CATEGORY_RECOMMENDATION)
+            .build()
+        ctx.service<android.app.NotificationManager>(Context.NOTIFICATION_SERVICE)?.notify(BenchlinkApp.UPDATE_NOTIFICATION, n)
     }
 
     /** Called by [UpdateStatusReceiver]. */
     internal fun onStatus(ctx: Context, status: Int, message: String?, confirm: Intent?) {
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && confirm != null) {
-            // Android 7 lets an app with a foreground service open the installer's confirmation
-            ctx.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            Log.i("benchlink.update", "installer is asking for confirmation on the screen")
+            confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (Build.VERSION.SDK_INT >= 29) {
+                // Android 10+ does not let an app in the background open a screen: the confirmation
+                // opens from a tap on a notification (and at once where the app is on the screen)
+                notifyReady(ctx, confirm)
+                try { ctx.startActivity(confirm) } catch (e: Exception) { /* the notification remains */ }
+                Log.i("benchlink.update", "installer waiting: the notification \"benchlink update ready\" opens it")
+            } else {
+                // Android 7 lets an app with a foreground service open the installer's confirmation
+                ctx.startActivity(confirm)
+                Log.i("benchlink.update", "installer is asking for confirmation on the screen")
+            }
         } else {
             val text = if (status == PackageInstaller.STATUS_SUCCESS) "installed" else "not installed: ${message ?: "status $status"}"
             Settings.setLastUpdateResult(ctx, text)

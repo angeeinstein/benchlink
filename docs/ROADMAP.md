@@ -306,7 +306,8 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
      classic serial (SPP), connecting only to devices allowed in the app; tested against an ESP32.
   4. **USBTMC instruments** at the phone's USB port (SCPI over USB), as USB serial ones are.
   5. A current Android (14) next to Android 6 and 7.1 in the emulator checks: older versions stay
-     supported (an old phone is the typical benchlink phone), newer ones are tested too.
+     supported (an old phone is the typical benchlink phone), newer ones are tested too (free on
+     GitHub's runners for a public repository).
 - Started, agreed with the owner (December 2026): **measurements on the phone**, inspired by
   phyphox ([docs/MEASURE.md](MEASURE.md)). Claude describes a pipeline of steps and formulas, or
   picks a preset; the phone measures at its sensors' full rate and returns numbers, with

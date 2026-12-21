@@ -360,15 +360,21 @@ class BenchlinkApp : Application() {
         check(previous !== Log.sink)
         CrashReport.install(this)
         if (Build.VERSION.SDK_INT >= 26) {
-            service<NotificationManager>(NOTIFICATION_SERVICE)?.createNotificationChannel(
-                NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW),
-            )
+            val nm = service<NotificationManager>(NOTIFICATION_SERVICE)
+            nm?.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW))
+            // Android 10+: the installer opens from a tap on this notification (an app in the background may not open it itself)
+            nm?.createNotificationChannel(NotificationChannel(UPDATE_CHANNEL, getString(R.string.update_channel_name), NotificationManager.IMPORTANCE_HIGH))
         }
+        // a new version runs: its "update ready" notification is done (a restart of the same version keeps
+        // it: the owner may not have tapped it yet)
+        AppUpdate.clearNotificationIfUpdated(this)
         scheduleWatchdog(this)
     }
 
     companion object {
         const val CHANNEL = "link"
+        const val UPDATE_CHANNEL = "update"
+        const val UPDATE_NOTIFICATION = 2
         private const val WATCHDOG_JOB = 1
 
         fun scheduleWatchdog(ctx: Context) {

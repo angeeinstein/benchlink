@@ -46,6 +46,21 @@ def adb(*args: str, timeout: float = 120) -> str:
     return subprocess.run(["adb", *args], capture_output=True, text=True, timeout=timeout).stdout
 
 
+def ui_dump() -> str:
+    """The screen's UI hierarchy, freshly dumped: never an earlier dump's file (on Android 14 a dump can
+    fail while the screen keeps changing, e.g. the Phone tab's live values); tried a few times."""
+    last = ""
+    for _ in range(4):
+        adb("shell", "rm", "-f", "/sdcard/ui.xml")
+        last = adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+        ui = adb("shell", "cat", "/sdcard/ui.xml")
+        if "<hierarchy" in ui:
+            return ui
+        time.sleep(1)
+    print(f"note: uiautomator dump failed: {last.strip()[:200]}")
+    return ""
+
+
 def script(*args: str, timeout: float = 300) -> subprocess.CompletedProcess:
     """The setup script; one that hangs is a failed check (and exit code 124 for its caller), with where it
     stopped and what Android logged, instead of ending the whole run."""
@@ -169,8 +184,7 @@ def screenshots() -> None:
     time.sleep(3)
     level = adb("shell", "getprop", "ro.build.version.sdk").strip()
     for tab in ("Phone", "Dashboard", "Log", "Settings"):
-        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-        node = next((n for n in re.findall(r"<node [^>]*>", adb("shell", "cat", "/sdcard/ui.xml")) if f'text="{tab}"' in n), None)
+        node = next((n for n in re.findall(r"<node [^>]*>", ui_dump()) if f'text="{tab}"' in n), None)
         if node is None:
             continue
         x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
@@ -235,6 +249,21 @@ try:
     res = call("capture", device=CAM, confirmed=True)
     check("camera: without the permission it says how to allow it", res.get("ok") is False and "pm grant" in json.dumps(res), json.dumps(res)[:300])
     adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", "android.permission.CAMERA")
+    if int(adb("shell", "getprop", "ro.build.version.sdk").strip() or "0") >= 33:
+        # Android 13+: the app asks once for notifications when it opens; allowed here as the owner would,
+        # so the dialog does not cover the app's own screens in the checks below
+        adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", "android.permission.POST_NOTIFICATIONS")
+    if int(adb("shell", "getprop", "ro.build.version.sdk").strip() or "0") >= 30:
+        # Android 11+: a service started in the background (the setup script) may use the camera only
+        # once the app was on the screen; the app then starts it again as a camera service, as on a
+        # phone where the owner opens the app after allowing the camera
+        adb("shell", "input", "keyevent", "224")
+        adb("shell", "input", "keyevent", "82")
+        adb("shell", "am", "start", "-n", "io.github.angeeinstein.benchlink/.app.MainActivity")
+        time.sleep(5)
+        check("Android 11+: the app opened once, the service runs again with the camera",
+              wait_for(online, 60) and wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
+        adb("shell", "input", "keyevent", "3")  # home: the checks run with the app in the background
 
     def emulator_camera_crashed(label: str) -> bool:
         """True (once the camera service is back) if the emulator's own camera driver crashed: the Android 6
@@ -249,8 +278,14 @@ try:
 
     def jpeg_ok(res: dict, max_w: int, max_h: int) -> bool:
         meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
-        return res.get("ok") is True and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", [])) \
-            and 0 < (meta.get("width") or 0) <= max_w and 0 < (meta.get("height") or 0) <= max_h
+        w, h = meta.get("width") or 0, meta.get("height") or 0
+        # upright: a camera mounted at 90° (as on the Android 14 emulator) gives the size turned
+        fits = (0 < w <= max_w and 0 < h <= max_h) or (0 < w <= max_h and 0 < h <= max_w)
+        return res.get("ok") is True and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", [])) and fits
+
+    def size_of(res: dict) -> str:
+        meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
+        return f"{meta.get('width')}x{meta.get('height')} "
 
     res = call("capture", device=CAM, confirmed=True, timeout_ms=60_000)
     if not jpeg_ok(res, 640, 480) and emulator_camera_crashed("capture"):
@@ -264,7 +299,7 @@ try:
         return "\n    " + "\n    ".join(crash + lines[-30:])
 
     shot_ok = jpeg_ok(res, 640, 480)
-    check("camera: capture gives a JPEG within the asked size", shot_ok, json.dumps(res)[:300] + ("" if shot_ok else cam_log()))
+    check("camera: capture gives a JPEG within the asked size", shot_ok, size_of(res) + json.dumps(res)[:300] + ("" if shot_ok else cam_log()))
     for other in [n for n in names if n != "back"][:1]:
         res = call("capture", {"camera": other, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
         def other_ok_of(res: dict) -> bool:
@@ -303,8 +338,7 @@ try:
     def ui_has(pattern: str, tap: bool = False, unless: str | None = None) -> bool:
         """True once a node matching pattern is on the screen (tapped if asked); else scrolls the app down a
         bit, unless a node matching `unless` is on the screen (waiting for it to change)."""
-        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-        app_ui[0] = adb("shell", "cat", "/sdcard/ui.xml")
+        app_ui[0] = ui_dump()
         for node in re.findall(r"<node [^>]*>", app_ui[0]):
             if re.search(pattern, node, re.IGNORECASE):
                 if tap:
@@ -319,12 +353,21 @@ try:
     tabs = wait_for(lambda: all(re.search(f'text="{t}"', app_ui[0]) for t in ("Dashboard", "Phone", "Log", "Settings")) or not ui_has(r'text="Settings"'), 30)
     check("app: the tabs Dashboard, Phone, Log and Settings are there", tabs, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     wait_for(lambda: ui_has(r'text="Phone"', tap=True), 30)
+
+    def on_phone_tab(pattern: str) -> bool:
+        """True once [pattern] shows; else the Phone tab is tapped again (on Android 14 the app showed the
+        dashboard after the first tap: it may still have been loading, or the app opened on it again)."""
+        if ui_has(pattern):
+            return True
+        ui_has(r'text="Phone"', tap=True)
+        time.sleep(1)
+        return False
+
     check("app: the Phone tab has a switch per sensor (the emulator's accelerometer: Tilt and motion)",
-          wait_for(lambda: ui_has(r'text="Tilt and motion"'), 30), " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+          wait_for(lambda: on_phone_tab(r'text="Tilt and motion"'), 45), " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     # a switch tapped: the Phone tab is built again where it was scrolled to (not back at the top)
     def dump() -> None:
-        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-        app_ui[0] = adb("shell", "cat", "/sdcard/ui.xml")
+        app_ui[0] = ui_dump()
 
     def tilt_row() -> tuple[int, int, int] | None:
         """The y of the "Tilt and motion" title and the centre of its row's switch, if on the screen."""
@@ -555,11 +598,19 @@ try:
         v = data(res)
         check("app_update: a newer release is offered", res.get("ok") is True and v.get("newer") is True
               and v.get("latest", {}).get("version_code") == UPDATE_CODE, json.dumps(res)[:300])
-        adb("shell", "settings", "put", "secure", "install_non_market_apps", "0")
+        api = int(adb("shell", "getprop", "ro.build.version.sdk").strip() or "0")
+
+        def allow_installs(on: bool) -> None:
+            """Unknown sources: the global switch up to Android 7, the app's own permission from Android 8."""
+            adb("shell", "settings", "put", "secure", "install_non_market_apps", "1" if on else "0")
+            if api >= 26:
+                adb("shell", "appops", "set", "io.github.angeeinstein.benchlink", "REQUEST_INSTALL_PACKAGES", "allow" if on else "deny")
+
+        allow_installs(False)
         res = call("app_update", timeout_ms=180_000)
         check("app_update: with unknown sources blocked it says so (nothing downloaded, nothing on the screen)",
               res.get("ok") is False and "unknown sources" in json.dumps(res), json.dumps(res)[:300])
-        adb("shell", "settings", "put", "secure", "install_non_market_apps", "1")  # as on the MHO934
+        allow_installs(True)  # as on the MHO934
         release("0" * 64)
         res = call("app_update", timeout_ms=180_000)
         check("app_update: a damaged download (SHA-256) is refused", res.get("ok") is False and "SHA-256" in json.dumps(res), json.dumps(res)[:300])
@@ -576,19 +627,34 @@ try:
             """Taps Install (or Next) in Android's installer, as the owner would; True once it is gone."""
             adb("shell", "input", "keyevent", "224")  # the screen may have gone dark and locked again
             adb("shell", "input", "keyevent", "82")
-            adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-            ui = adb("shell", "cat", "/sdcard/ui.xml")
+            ui = ui_dump()
             last_ui[0] = ui
             for node in re.findall(r"<node [^>]*>", ui):
-                if 'resource-id="com.android.packageinstaller:id/ok_button"' in node and 'enabled="true"' in node:
+                # Android 6 and 7: the installer's own button; newer ones: a dialog's (Install, Update)
+                ok = ('packageinstaller:id/ok_button"' in node
+                      or (re.search(r'resource-id="[\w.]*:id/button1"', node) is not None and "packageinstaller" in ui))
+                if ok and 'enabled="true"' in node:
                     x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
                     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
                     time.sleep(2)
                     return False
-            return "<hierarchy" in ui and "com.android.packageinstaller" not in ui
+            return "<hierarchy" in ui and "packageinstaller" not in ui
 
         t0 = time.time()
-        shown = wait_for(lambda: "com.android.packageinstaller" in adb("shell", "dumpsys", "activity", "activities"), 30)
+        if api >= 29:
+            # Android 10+: an app in the background may not open the installer; its notification does
+            def tap_notification() -> bool:
+                adb("shell", "cmd", "statusbar", "expand-notifications")
+                time.sleep(1)
+                ui = ui_dump()
+                node = next((n for n in re.findall(r"<node [^>]*>", ui) if 'text="benchlink update ready"' in n), None)
+                if node is None:
+                    return False
+                x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
+                adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+                return True
+            check("Android 10+: the notification \"benchlink update ready\" is there and opens the installer", wait_for(tap_notification, 30))
+        shown = wait_for(lambda: "packageinstaller" in adb("shell", "dumpsys", "activity", "activities"), 30)
         check("the installer asks on the instrument's screen", shown, adb("shell", "dumpsys", "activity", "activities")[-600:])
         wait_for(tap_install, 60)
 
