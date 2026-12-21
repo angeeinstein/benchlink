@@ -213,14 +213,21 @@ class PhonePage(a: MainActivity) : TabPage(a) {
                 l.lastSentAt == 0L -> "$id · online" + if (l.isLive) " · live: a page is watching" else ""
                 else -> "$id · values sent ${ago(now - l.lastSentAt)}" + if (l.isLive) " · live: a page is watching" else ""
             }
-            head.text = android.text.SpannableString("\u25cf  $text").apply {
-                setSpan(android.text.style.ForegroundColorSpan(colour), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            // only when it changed: a screen changed every second never looks idle to Android (its
+            // accessibility services, and the UI dumps of the emulator checks on Android 14)
+            val shown = "$colour $text"
+            if (head.tag != shown) {
+                head.tag = shown
+                head.text = android.text.SpannableString("\u25cf  $text").apply {
+                    setSpan(android.text.style.ForegroundColorSpan(colour), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
             }
             val v = l?.lastValues
             val map = values[id] ?: continue
             fun num(k: String) = (v?.get(k) as? JsonPrimitive)?.doubleOrNull
             fun show(key: String, x: Double?, unit: String, digits: Int = 1) {
-                map[key]?.text = if (x == null) "" else "%.${digits}f %s".format(java.util.Locale.ROOT, x, unit).trim()
+                val t = if (x == null) "" else "%.${digits}f %s".format(java.util.Locale.ROOT, x, unit).trim()
+                map[key]?.let { tv -> if (tv.text.toString() != t) tv.text = t }
             }
             show("sensors.motion", num("tilt.angle"), "°")
             show("sensors.compass", num("heading"), "°", 0)
@@ -230,7 +237,12 @@ class PhonePage(a: MainActivity) : TabPage(a) {
         }
     }
 
-    private fun ago(ms: Long) = if (ms < 60_000) "${ms / 1000} s ago" else "${ms / 60_000} min ago"
+    /** How long ago, in steps that do not change every second while values come in steadily. */
+    private fun ago(ms: Long) = when {
+        ms < 5_000 -> "just now"
+        ms < 60_000 -> "${ms / 1000 / 5 * 5} s ago"
+        else -> "${ms / 60_000} min ago"
+    }
 
     // -- camera settings and the test picture (phone devices and older camera devices) -------------
     private fun cameraControls(parent: LinearLayout, dev: DeviceConfig) {
