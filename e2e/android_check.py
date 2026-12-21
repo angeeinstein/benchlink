@@ -235,6 +235,10 @@ try:
     res = call("capture", device=CAM, confirmed=True)
     check("camera: without the permission it says how to allow it", res.get("ok") is False and "pm grant" in json.dumps(res), json.dumps(res)[:300])
     adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", "android.permission.CAMERA")
+    if int(adb("shell", "getprop", "ro.build.version.sdk").strip() or "0") >= 33:
+        # Android 13+: the app asks once for notifications when it opens; allowed here as the owner would,
+        # so the dialog does not cover the app's own screens in the checks below
+        adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", "android.permission.POST_NOTIFICATIONS")
     if int(adb("shell", "getprop", "ro.build.version.sdk").strip() or "0") >= 30:
         # Android 11+: a service started in the background (the setup script) may use the camera only
         # once the app was on the screen; the app then starts it again as a camera service, as on a
