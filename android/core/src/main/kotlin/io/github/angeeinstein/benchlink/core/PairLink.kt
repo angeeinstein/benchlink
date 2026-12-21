@@ -56,7 +56,11 @@ object PairLink {
         return Target(hubUrl, base + PATH, token)
     }
 
-    private fun decode(s: String) = java.net.URLDecoder.decode(s, "UTF-8")
+    private fun decode(s: String) = try {
+        java.net.URLDecoder.decode(s, "UTF-8")
+    } catch (e: IllegalArgumentException) { // a broken %-escape: an invalid link, not a crash
+        throw ConfigException("the pairing link is broken: copy it again from the dashboard")
+    }
 
     private val client: OkHttpClient by lazy {
         DeviceLink.defaultClient.newBuilder().readTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
@@ -91,16 +95,21 @@ object PairLink {
     fun plan(current: String?, hubUrl: String, paired: Paired): Plan {
         val data = current?.let { try { Config.tomlToJson(it) } catch (e: ConfigException) { null } }
         val oldHub = (data?.get("hub") as? JsonObject)?.strOrNull("url")?.let { try { Config.hubUrl(it) } catch (e: ConfigException) { null } }
-        val phone = JsonObject(mapOf("id" to JsonPrimitive(paired.deviceId), "driver" to JsonPrimitive("phone"), "key" to JsonPrimitive(paired.key)) +
-            (if (paired.label.isNotEmpty()) mapOf("description" to JsonPrimitive(paired.label)) else emptyMap()))
+        fun phone(old: JsonObject?) = JsonObject(
+            // pairing again: what the earlier phone device had in its configuration (what it shares,
+            // camera options, ...) stays; only its identity is new
+            (old?.filterKeys { it !in setOf("id", "driver", "key", "key_env", "key_file") } ?: emptyMap()) +
+                mapOf("id" to JsonPrimitive(paired.deviceId), "driver" to JsonPrimitive("phone"), "key" to JsonPrimitive(paired.key)) +
+                (if (paired.label.isNotEmpty()) mapOf("description" to JsonPrimitive(paired.label)) else emptyMap()))
         if (data == null || oldHub == null || oldHub != hubUrl) {
-            val fresh = JsonObject(mapOf("hub" to JsonObject(mapOf("url" to JsonPrimitive(hubUrl))), "device" to JsonArray(listOf(phone))))
+            val fresh = JsonObject(mapOf("hub" to JsonObject(mapOf("url" to JsonPrimitive(hubUrl))), "device" to JsonArray(listOf(phone(null)))))
             return Plan(TomlWriter.write(fresh), if (data != null && oldHub != null) oldHub else null, emptyList())
         }
         val devices = (data["device"] as? JsonArray ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
         val phones = devices.filter { it.strOrNull("driver") == "phone" || it.strOrNull("id") == paired.deviceId }
         val rest: List<JsonElement> = devices.filter { it !in phones }
-        return Plan(TomlWriter.write(JsonObject(data + ("device" to JsonArray(rest + phone)))), null, phones.mapNotNull { it.strOrNull("id") })
+        val old = phones.firstOrNull { it.strOrNull("driver") == "phone" }
+        return Plan(TomlWriter.write(JsonObject(data + ("device" to JsonArray(rest + phone(old))))), null, phones.mapNotNull { it.strOrNull("id") })
     }
 
     /** The name this device suggests: lower-case words of its name (benchlink makes the id of it). */

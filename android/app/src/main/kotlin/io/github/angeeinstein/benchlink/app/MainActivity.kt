@@ -208,31 +208,44 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /**
+     * Pairs, then saves the configuration: in the app's own scope, so that it completes even when this
+     * screen is closed meanwhile (the link works once: its key must not be lost). Only the messages
+     * and the page need the screen.
+     */
     private fun pair(target: PairLink.Target, name: String) {
         toast(this, "Pairing with ${target.host}…")
-        scope.launch {
-            try {
-                val paired = kotlinx.coroutines.withContext(Dispatchers.IO) { PairLink.pair(target, name) }
-                val text = if (Settings.hasConfig(this@MainActivity)) try { Settings.configFile(this@MainActivity).readText() } catch (e: java.io.IOException) { null } else null
+        val app = applicationContext
+        AppScope.io.launch {
+            val outcome: Result<PairLink.Paired> = try {
+                val paired = PairLink.pair(target, name)
+                val text = if (Settings.hasConfig(app)) try { Settings.configFile(app).readText() } catch (e: java.io.IOException) { null } else null
                 val plan = PairLink.plan(text, target.hubUrl, paired)
-                Settings.install(this@MainActivity, plan.text) {
+                Settings.install(app, plan.text) {
                     // another benchlink: nothing of what was shared before carries over; the same one:
                     // what this phone shared goes to its new device
-                    if (plan.replacesHub != null) Settings.forgetChoices(this@MainActivity)
+                    if (plan.replacesHub != null) Settings.forgetChoices(app)
                     else {
-                        plan.replacesPhones.firstOrNull { it != paired.deviceId }?.let { Settings.moveChoices(this@MainActivity, it, paired.deviceId) }
-                        Settings.forgetChoices(this@MainActivity, plan.replacesPhones.filter { it != paired.deviceId })
+                        plan.replacesPhones.firstOrNull { it != paired.deviceId }?.let { Settings.moveChoices(app, it, paired.deviceId) }
+                        Settings.forgetChoices(app, plan.replacesPhones.filter { it != paired.deviceId })
                     }
                 }
-                importResult("Paired: this phone is ${paired.deviceId} in ${target.host}", ok = true)
-                subs.clear()
-                current = "phone"
-                rebuild()
-                ensureCameraAccess()
+                Result.success(paired)
             } catch (e: ConfigException) {
-                importResult("Not paired: ${e.message}", ok = false)
+                Result.failure(e)
             } catch (e: java.io.IOException) {
-                importResult("Not paired: ${e.message}", ok = false)
+                Result.failure(e)
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                val text = outcome.fold({ "Paired: this phone is ${it.deviceId} in ${target.host}" }, { "Not paired: ${it.message}" })
+                if (isDestroyed) { toast(app, text); return@withContext }
+                importResult(text, ok = outcome.isSuccess)
+                if (outcome.isSuccess) {
+                    subs.clear()
+                    current = "phone"
+                    rebuild()
+                    ensureCameraAccess()
+                }
             }
         }
     }

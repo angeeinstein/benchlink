@@ -409,3 +409,8 @@ class BenchlinkApp : Application() {
         }
     }
 }
+
+/** Work that must finish even when the screen that started it closes (pairing: a link works once). */
+object AppScope {
+    val io = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+}

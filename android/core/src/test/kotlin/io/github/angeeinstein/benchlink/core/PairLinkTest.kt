@@ -27,6 +27,22 @@ class PairLinkTest {
         assertTrue(token !in a.toString())
     }
 
+    @Test fun aBrokenEscapeIsAnInvalidLinkNotACrash() {
+        assertFailsWith<ConfigException> { PairLink.parse("benchlink://pair?hub=%&t=$token") }
+        assertFailsWith<ConfigException> { PairLink.parse("benchlink://pair?hub=wss%3A%2F%2Fx&t=%zz") }
+    }
+
+    @Test fun pairingAgainKeepsWhatTheEarlierPhoneHadInItsFile() {
+        val current = "[hub]\nurl = \"wss://bench.example\"\n[[device]]\nid = \"old-phone\"\ndriver = \"phone\"\nkey = \"bl_dev_abcdefghijklmnopqrstuvwxyz012345\"\n" +
+            "[device.options]\nfeatures = [\"camera\", \"sensors\"]\n[device.options.camera]\nwidth = 640\n"
+        val cfg = Config.parse(PairLink.plan(current, "wss://bench.example/device/connect", PairLink.Paired("galaxy", key, "")).text)
+        val d = cfg.devices.single()
+        assertEquals("galaxy" to key, d.id to d.key)
+        val opts = d.raw["options"] as kotlinx.serialization.json.JsonObject
+        assertEquals("[\"camera\",\"sensors\"]", opts["features"].toString())
+        assertEquals("640", ((opts["camera"] as kotlinx.serialization.json.JsonObject)["width"] as kotlinx.serialization.json.JsonPrimitive).content)
+    }
+
     @Test fun otherTextIsNoPairingLinkAndBrokenLinksAreRefused() {
         assertNull(PairLink.parse("hello"))
         assertNull(PairLink.parse("https://bench.example/app/devices"))
