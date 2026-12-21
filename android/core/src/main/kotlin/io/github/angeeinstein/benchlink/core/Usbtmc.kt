@@ -38,6 +38,9 @@ class UsbtmcTransport(private val bulk: UsbBulk, private val maxTransfer: Int = 
     private var header: ByteArray? = null
     private var size = 0
     private var eom = false
+    /** The tag of the request waiting for its answer; a transfer with another tag answers an older one. */
+    private var reqTag = -1
+    private var staleTransfer = false
     private val got = java.io.ByteArrayOutputStream()
     /** Answer bytes not handed to the reader yet. */
     private val ready = java.util.ArrayDeque<Byte>()
@@ -49,7 +52,7 @@ class UsbtmcTransport(private val bulk: UsbBulk, private val maxTransfer: Int = 
     }
 
     private fun reset() {
-        expect = false; requested = false; header = null; size = 0; eom = false
+        expect = false; requested = false; header = null; size = 0; eom = false; reqTag = -1; staleTransfer = false
         got.reset(); ready.clear()
     }
 
@@ -81,11 +84,14 @@ class UsbtmcTransport(private val bulk: UsbBulk, private val maxTransfer: Int = 
             if (!requested) {
                 val t = nextTag()
                 bulk.out(headerOf(REQUEST_DEV_DEP_MSG_IN, t, maxTransfer, 0))
-                requested = true; header = null; got.reset(); size = 0; eom = false
+                requested = true; header = null; got.reset(); size = 0; eom = false; reqTag = t
             }
             val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(1) * 1_000_000L
+            var first = true
             while (requested) {
-                val left = ((deadline - System.nanoTime()) / 1_000_000).toInt()
+                // at least one packet is waited for (a 1 ms read that only drains must still drain)
+                val left = ((deadline - System.nanoTime()) / 1_000_000).toInt().let { if (first) it.coerceAtLeast(1) else it }
+                first = false
                 if (left <= 0) return 0
                 val n = bulk.inPacket(packet, left)
                 if (n < 0) return -1
@@ -105,6 +111,7 @@ class UsbtmcTransport(private val bulk: UsbBulk, private val maxTransfer: Int = 
             if (n < HEADER) throw IOException("USBTMC: a packet shorter than its header ($n bytes)")
             if (p[0].toInt() != DEV_DEP_MSG_IN) throw IOException("USBTMC: unexpected message ${p[0].toInt() and 0xff} from the instrument")
             header = p.copyOf(HEADER)
+            staleTransfer = (p[1].toInt() and 0xff) != reqTag
             size = (p[4].toInt() and 0xff) or ((p[5].toInt() and 0xff) shl 8) or ((p[6].toInt() and 0xff) shl 16) or ((p[7].toInt() and 0xff) shl 24)
             eom = p[8].toInt() and 0x01 != 0
             off = HEADER
@@ -113,6 +120,11 @@ class UsbtmcTransport(private val bulk: UsbBulk, private val maxTransfer: Int = 
         if (want > 0) got.write(p, off, minOf(want, n - off))
         // the whole transfer: its bytes are the answer (so far); a short packet also ends it
         if (got.size() >= size || n < bulk.maxPacket) {
+            if (staleTransfer) {
+                // the answer to an earlier request (a query whose answer nobody read): dropped, ours comes next
+                header = null; got.reset(); staleTransfer = false
+                return
+            }
             for (b in got.toByteArray()) ready.add(b)
             requested = false; header = null; got.reset()
             // without end of message the instrument has more: ask again at the next read
@@ -138,7 +150,12 @@ class UsbtmcTransport(private val bulk: UsbBulk, private val maxTransfer: Int = 
  * MEAS? (several packets), and anything else ending in '?' with "1"; at most [chunk] bytes per
  * transfer, so a long answer comes in several transfers (end of message only on the last).
  */
-class SimUsbtmc(override val maxPacket: Int = 64, private val chunk: Int = 1 shl 20) : UsbBulk {
+class SimUsbtmc(
+    override val maxPacket: Int = 64,
+    private val chunk: Int = 1 shl 20,
+    /** A slow instrument: the first packet read in finds nothing yet (its answer comes later). */
+    private var slowOnce: Boolean = false,
+) : UsbBulk {
     override val name = "USBTMC simulated instrument"
     override var isOpen = false
     val commands = mutableListOf<String>()
@@ -174,6 +191,7 @@ class SimUsbtmc(override val maxPacket: Int = 64, private val chunk: Int = 1 shl
     }
 
     override suspend fun inPacket(buf: ByteArray, timeoutMs: Int): Int {
+        if (slowOnce) { slowOnce = false; return 0 }
         val p = packets.poll() ?: return 0
         System.arraycopy(p, 0, buf, 0, p.size)
         return p.size

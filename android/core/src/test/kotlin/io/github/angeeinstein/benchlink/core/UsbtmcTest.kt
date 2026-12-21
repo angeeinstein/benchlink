@@ -47,4 +47,25 @@ class UsbtmcTest {
         assertTrue(Json.encodeToString(kotlinx.serialization.json.JsonArray.serializer(), kotlinx.serialization.json.JsonArray(idn)).contains("SIM-USBTMC"), idn.toString())
         d.close()
     }
+
+    @Test fun anAnswerNobodyReadIsNotTakenForTheNextOne() = runBlocking<Unit> {
+        // a query sent without reading its answer, then another query
+        val sim = SimUsbtmc()
+        val c = ScpiClient(UsbtmcTransport(sim), timeoutS = 1.0)
+        c.write("*IDN?")
+        assertEquals(40, c.queryText("MEAS:VOLT?").split(",").size)
+        c.close()
+        // the same with an instrument too slow for the drain before the next command: its old answer
+        // arrives with the next one's and is dropped by its tag
+        val slow = SimUsbtmc(slowOnce = true)
+        val t = UsbtmcTransport(slow)
+        t.open()
+        t.write("*IDN?".toByteArray())
+        assertEquals(0, t.read(ByteArray(64), 1)) // asked for, nothing yet
+        t.write("MEAS:VOLT?".toByteArray())
+        val buf = ByteArray(4096)
+        val n = t.read(buf, 500)
+        assertTrue(String(buf, 0, n).startsWith("0.125,"), String(buf, 0, n))
+        t.close()
+    }
 }
