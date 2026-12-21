@@ -30,7 +30,7 @@ abstract class TabPage(val a: MainActivity) {
 fun describeDevice(d: DeviceConfig, effective: DeviceConfig?): String = when (d.driver) {
     "phone" -> {
         val f = effective?.let { PhoneDriver.featuresOf(it).keys } ?: emptySet()
-        "Phone · " + if (f.isEmpty()) "nothing shared yet" else f.joinToString(", ")
+        "Phone · " + if (f.isEmpty()) "nothing shared yet" else f.joinToString(", ") { PhoneDriver.LABELS[it] ?: it }
     }
     "serial" -> if (effective == null) "USB instrument · switched off in this app" else "USB instrument"
     "rigol_mho" -> "Oscilloscope"
@@ -38,6 +38,7 @@ fun describeDevice(d: DeviceConfig, effective: DeviceConfig?): String = when (d.
     "camera" -> "Camera"
     "sensors" -> "Sensors"
     "microphone" -> "Microphone"
+    "generator" -> "Signal output"
     else -> d.driver
 }
 

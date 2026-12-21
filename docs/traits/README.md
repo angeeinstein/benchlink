@@ -118,3 +118,26 @@ beeper's pattern, a relay clicking, a motor's hum, a tone it should decode.
 - Optional telemetry (`level = true` in the device's options): `sound.level` and `sound.peak`
   (dBFS) and `sound.freq` (Hz), from 0.1 s of sound per sample.
 - `emergency_stop` ends a recording that is running (it returns what it has, with `stopped: true`).
+
+## `audio_out/1`
+
+A signal output: a phone's headset jack (or speaker) with the benchlink app, the phone's feature
+`generator` (switched on in the app's Phone tab; never on by default). For audio circuits, filters,
+speakers and a scope's input: AC only, about 1 V at most, the level a share of full scale times the
+phone's media volume (the owner sets it).
+
+| Action | Access | Arguments | Result |
+|---|---|---|---|
+| `play` | normal, mutating, category `generator` | `waveform`? (sine, square, triangle, noise), `frequency_hz`?, `level`? (0..1), `channel`? (both, left, right), `seconds`? (up to 600) | `{"playing": true, ...}` at once; it plays on in the background |
+| `sweep` | as `play` | `from_hz`?, `to_hz`?, `log`? (default true), `level`?, `channel`?, `seconds`? | as `play` |
+| `stop` | normal, mutating | none | `{"stopped": bool}` |
+| `frequency_response` (only with the microphone shared too) | **explicit** (`access_min` normal), mutating (it plays), kept in the history, category `microphone`: it records | `from_hz`?, `to_hz`?, `points`? (3..60), `level`?, `channel`? | `{"points": [{"f_hz", "level_dbfs", "relative_db", "noise_dbfs"}], "latency_ms", "warning"?, ...}` |
+| `get_info` | normal | none | what plays, `route` (headset, usb, bluetooth, speaker), `media_volume_percent` |
+
+`emergency_stop` stops the output. `frequency_response` plays a short marker tone (in the middle of
+the range) and then a tone at each frequency while the microphone input records, without the
+phone's voice processing where it can (a headset cable from the jack through the circuit back to
+the jack's microphone contact); without cables it measures speaker and microphone in the room. The
+marker gives the latency; where it does not come back, `latency_ms` is null and a `warning` says
+the levels may be wrong.
+

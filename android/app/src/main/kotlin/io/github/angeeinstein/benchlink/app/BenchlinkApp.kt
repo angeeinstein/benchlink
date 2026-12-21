@@ -324,6 +324,7 @@ class BenchlinkApp : Application() {
         Drivers.sensorSource = { dev -> PhoneSensors(this, dev) }
         // microphone devices use the phone's microphone
         Drivers.audioSource = { _ -> PhoneMicrophone(this) }
+        Drivers.audioSink = { _ -> PhoneAudioOut(this) }
         // serial devices use a USB serial adapter on the phone's USB port
         Drivers.serialPort = { _, settings -> UsbSerialTransport(this, settings) }
         val previous = Log.sink
