@@ -261,9 +261,9 @@ object Settings {
     /** Phone devices that share Bluetooth (not the simulated one). */
     fun bluetoothDevices(ctx: Context): List<String> = devicesWith(ctx) { d -> features(d)["bluetooth"]?.let { it.flag("backend") != "sim" } == true }
 
-    /** The configuration's serial devices on a USB adapter (not the simulated one). */
+    /** The configuration's serial devices on a USB adapter (not the simulated one, not a Bluetooth one). */
     fun serialDevices(ctx: Context): List<String> = devicesWith(ctx) { d ->
-        d.driver in USB_DRIVERS && ((d.raw["options"] as? JsonObject)?.get("backend") as? kotlinx.serialization.json.JsonPrimitive)?.content != "sim"
+        d.driver in USB_DRIVERS && !isBtInstrument(d) && ((d.raw["options"] as? JsonObject)?.get("backend") as? kotlinx.serialization.json.JsonPrimitive)?.content != "sim"
     }
 
     /** Devices that make this a phone (a phone feature or a USB serial adapter): the app shows phone settings for them. */
@@ -271,6 +271,12 @@ object Settings {
 
     /** Instruments at the phone's USB port: a USB serial adapter, or a USBTMC instrument. */
     val USB_DRIVERS = setOf("serial", "usbtmc")
+
+    /** An instrument behind this phone (USB or Bluetooth), its own device in benchlink (docs/DEVICE_MODEL.md section 2). */
+    fun isInstrument(d: io.github.angeeinstein.benchlink.core.DeviceConfig) = io.github.angeeinstein.benchlink.core.InstrumentLink.selectorOf(d) != null
+
+    /** An instrument reached over the phone's Bluetooth (serial or LE). */
+    fun isBtInstrument(d: io.github.angeeinstein.benchlink.core.DeviceConfig) = io.github.angeeinstein.benchlink.core.InstrumentLink.selectorOf(d)?.startsWith("bt:") == true
 
     private fun devicesWith(ctx: Context, f: (io.github.angeeinstein.benchlink.core.DeviceConfig) -> Boolean): List<String> = try {
         if (hasConfig(ctx)) load(ctx).devices.filter(f).map { it.id } else emptyList()
@@ -356,6 +362,8 @@ class BenchlinkApp : Application() {
         Drivers.audioSource = { _ -> PhoneMicrophone(this) }
         Drivers.audioSink = { _ -> PhoneAudioOut(this) }
         Drivers.bluetooth = { _ -> PhoneBluetooth(this) }
+        // a Bluetooth serial device added as an instrument of its own (Bluetooth page, Add as instrument)
+        Drivers.btSerial = { _, address -> BtSppTransport(this, address) }
         // serial devices use a USB serial adapter on the phone's USB port
         Drivers.serialPort = { _, settings -> UsbSerialTransport(this, settings) }
         Drivers.usbtmc = { dev -> UsbTmcBulk(this, ((dev.raw["options"] as? JsonObject)?.get("usb") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()) }

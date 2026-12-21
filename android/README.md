@@ -189,6 +189,13 @@ Bluetooth LE (services, read, write, notifications) and classic serial (SPP) as 
 is the consent (docs/DEVICE_MODEL.md section 3).
 - The Bluetooth page lists the connections open now, each with *Disconnect*; the Activity tab shows
   who connected. Pause and STOP disconnect everything.
+- **Add as instrument…** (for a connected device, or one paired with the phone): a device used again
+  and again becomes its own device in benchlink, behind this phone, as a USB instrument does. A
+  classic device (an HC-05 module, a meter) becomes a serial instrument over Bluetooth
+  (`driver = "serial"`, `bluetooth = "<address>"`: `send_line`, `query_line`, `read_lines`, and with
+  SCPI on `scpi` and `identify`); a Bluetooth LE device a device of its own for that one address
+  (`driver = "bluetooth"`, `address = "<address>"`: services, read, write, subscribe). The Instruments
+  tab lists them with *Stop sharing*. Everything else stays a connection through the phone.
 - Android 12+ asks for *Nearby devices*; Android 6 to 11 need the position permission for scanning.
 - Writing (`ble_write`, `serial`) is explicit by default: an AI agent asks first.
 - Classic devices (an HC-05 module, an older meter) are paired in Android's Bluetooth settings first.

@@ -452,6 +452,28 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         /** The connections open now, of every running bluetooth driver (addresses). */
         fun openConnections(): List<String> = synchronized(live) { live.toList() }.flatMap { it.connected() }.distinct().sorted()
 
+        /** How [address] is connected now: "le", "classic", or null. */
+        fun kindOf(address: String): String? {
+            val srcs = synchronized(live) { live.toList() }
+            return when {
+                srcs.any { address in it.gatts.keys } -> "le"
+                srcs.any { address in it.sockets.keys } -> "classic"
+                else -> null
+            }
+        }
+
+        /** The devices paired with this phone in Android's Bluetooth settings (address, name, type); empty without the permission. */
+        @SuppressLint("MissingPermission") // checked first
+        fun paired(ctx: Context): List<BtDevice> {
+            if (!hasPermission(ctx)) return emptyList()
+            val a = ctx.service<BluetoothManager>(Context.BLUETOOTH_SERVICE)?.adapter ?: return emptyList()
+            return try {
+                a.bondedDevices.orEmpty().map { d ->
+                    BtDevice(d.address.uppercase(), d.name, when (d.type) { BluetoothDevice.DEVICE_TYPE_LE -> "le"; BluetoothDevice.DEVICE_TYPE_DUAL -> "dual"; else -> "classic" }, paired = true)
+                }.sortedBy { it.name ?: it.address }
+            } catch (e: SecurityException) { emptyList() }
+        }
+
         /** Disconnect in the app: [address]'s connections, or all, end at once. */
         fun disconnectNow(address: String?) {
             val a = address?.uppercase()
@@ -503,5 +525,69 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         }
 
         fun hasPermission(ctx: Context) = permissions().all { ctx.hasPermission(it) }
+    }
+}
+
+/**
+ * A classic Bluetooth serial (SPP) device as a serial instrument behind the phone (an HC-05 module,
+ * a meter; docs/DEVICE_MODEL.md section 2): the serial driver's port, over RFCOMM to [address].
+ * Paired in Android's Bluetooth settings first.
+ */
+@SuppressLint("MissingPermission") // open() checks the permission first, with a message saying where to allow it
+class BtSppTransport(private val ctx: Context, private val address: String) : io.github.angeeinstein.benchlink.core.ByteTransport {
+    @Volatile private var socket: BluetoothSocket? = null
+    override val name get() = "Bluetooth $address"
+    override val isOpen get() = socket?.isConnected == true
+
+    override suspend fun open(): Unit = withContext(Dispatchers.IO) {
+        if (!PhoneBluetooth.hasPermission(ctx)) throw io.github.angeeinstein.benchlink.core.ScpiException("Bluetooth is not allowed yet: open the benchlink app, This phone, Bluetooth, and allow it")
+        val adapter = ctx.service<BluetoothManager>(Context.BLUETOOTH_SERVICE)?.adapter
+            ?: throw io.github.angeeinstein.benchlink.core.ScpiException("this phone has no Bluetooth")
+        if (!adapter.isEnabled) throw io.github.angeeinstein.benchlink.core.ScpiException("Bluetooth is switched off on the phone")
+        adapter.cancelDiscovery() // discovery slows a connection down a lot
+        val s = adapter.getRemoteDevice(address).createRfcommSocketToServiceRecord(SPP_UUID)
+        try {
+            s.connect() // blocks; close() from another thread ends it
+        } catch (e: IOException) {
+            try { s.close() } catch (x: IOException) {}
+            throw io.github.angeeinstein.benchlink.core.ScpiException("$address: serial connection failed (paired in Android's Bluetooth settings? switched on, in range?): ${e.message}")
+        }
+        socket = s
+    }
+
+    override suspend fun read(buf: ByteArray, timeoutMs: Int): Int = withContext(Dispatchers.IO) {
+        val s = socket ?: return@withContext -1
+        val end = System.currentTimeMillis() + timeoutMs
+        try {
+            var got = 0
+            while (got == 0) {
+                val n = s.inputStream.available()
+                if (n > 0) got = s.inputStream.read(buf, 0, minOf(n, buf.size))
+                else if (System.currentTimeMillis() >= end) break
+                else delay(5)
+            }
+            got
+        } catch (e: IOException) {
+            close(); -1
+        }
+    }
+
+    override suspend fun write(data: ByteArray): Unit = withContext(Dispatchers.IO) {
+        val s = socket ?: throw io.github.angeeinstein.benchlink.core.ScpiException("$address: not connected")
+        try {
+            s.outputStream.apply { write(data); flush() }
+        } catch (e: IOException) {
+            close()
+            throw io.github.angeeinstein.benchlink.core.ScpiException("$address: the serial connection broke: ${e.message}")
+        }
+    }
+
+    override fun close() {
+        socket?.let { try { it.close() } catch (e: IOException) {} }
+        socket = null
+    }
+
+    companion object {
+        private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb")
     }
 }

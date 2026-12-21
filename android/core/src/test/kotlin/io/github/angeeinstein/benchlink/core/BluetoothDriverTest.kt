@@ -81,4 +81,15 @@ class BluetoothDriverTest {
         assertEquals("tab\there\r\n", BluetoothDriver.unescape("tab\\there\\r\\n"))
         assertEquals("ends with \\", BluetoothDriver.unescape("ends with \\"))
     }
+
+    @Test fun aBluetoothLeInstrumentIsItsOneAddressOnly() = runBlocking<Unit> {
+        // added as an instrument of its own (DEVICE_MODEL.md section 2): options.address
+        val c = DeviceConfig("thermo", "k", "bluetooth", buildJsonObject { put("options", buildJsonObject { put("backend", "sim"); put("address", thermo.lowercase()) }) })
+        val d = BluetoothDriver("thermo", c, SimBluetooth())
+        assertTrue(thermo in d.description, d.description)
+        assertEquals("34 08", data(d.handle("ble_read", args("""{"service": "181a", "characteristic": "2a6e"}""")))["hex"]!!.jsonPrimitive.content)
+        assertEquals("34 08", data(d.handle("ble_read", args("""{"address": "$thermo", "service": "181a", "characteristic": "2a6e"}""")))["hex"]!!.jsonPrimitive.content)
+        val e = assertFailsWith<ActionException> { d.handle("serial", args("""{"address": "$serial", "text": "hi"}""")) }
+        assertTrue("$thermo only" in e.message!!, e.message)
+    }
 }

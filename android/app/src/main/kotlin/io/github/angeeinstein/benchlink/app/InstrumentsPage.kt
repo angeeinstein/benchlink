@@ -32,14 +32,33 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
         val col = ui.column(16)
         ui.add(col, ui.note("Instruments plugged into this phone. Each one is its own device in benchlink, with its own STOP, " +
             "history and access; this phone is its gateway.").apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) }, 0)
-        if (!usb(col, a.fileDevices().filter { it.driver in Settings.USB_DRIVERS })) {
+        val bt = bluetooth(col, a.fileDevices().filter { Settings.isBtInstrument(it) })
+        if (!usb(col, a.fileDevices().filter { it.driver in Settings.USB_DRIVERS && !Settings.isBtInstrument(it) }) && !bt) {
             val c = ui.card()
             ui.add(c, ui.title("No instrument yet"), 0)
             ui.add(c, ui.note("Plug one in with a USB OTG cable (a USB serial adapter, or an instrument with USBTMC such as Rigol, Siglent, Keysight), " +
-                "allow it, and tap Share with benchlink."))
+                "allow it, and tap Share with benchlink. A Bluetooth device: This phone, Bluetooth, Add as instrument."))
             ui.add(col, c)
         }
         return ui.page(col)
+    }
+
+    // -- Bluetooth instruments (added on the Bluetooth page) -------------------------------------------
+    /** The Bluetooth instruments' card; false when there are none. */
+    private fun bluetooth(col: LinearLayout, devs: List<DeviceConfig>): Boolean {
+        if (devs.isEmpty()) return false
+        val c = ui.card()
+        ui.add(c, ui.title("Bluetooth instruments"), 0)
+        for (d in devs) {
+            val addr = InstrumentLink.selectorOf(d)!!.removePrefix("bt:")
+            val kind = if (d.driver == "serial") "serial (SPP)" else "Bluetooth LE"
+            val name = PhoneBluetooth.names[addr]?.let { "$it, " }.orEmpty()
+            ui.add(c, ui.text(d.id, 15f, bold = true), 14)
+            ui.add(c, ui.note(listOfNotNull(d.str("description")?.takeIf { it.isNotBlank() }, "$name$addr · $kind").joinToString("\n")), 2)
+            ui.add(c, ui.button("Stop sharing ${d.id}", danger = true) { askStop(d.id) }, 6)
+        }
+        ui.add(col, c)
+        return true
     }
 
     // -- USB instruments ------------------------------------------------------------------------------
@@ -150,28 +169,51 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
     }
 
     private fun share(name: String, note: String, vp: String, tmc: Boolean, baud: Int?, scpi: Boolean?) {
+        InstrumentShare.start(a, name.ifEmpty { vp }, note, "usb:$vp") { id, key ->
+            JsonObject(buildMap {
+                put("id", JsonPrimitive(id)); put("driver", JsonPrimitive(if (tmc) "usbtmc" else "serial"))
+                put("key", JsonPrimitive(key))
+                if (note.isNotEmpty()) put("description", JsonPrimitive(note))
+                put("options", JsonObject(buildMap {
+                    put("usb", JsonPrimitive(vp))
+                    baud?.let { put("baud", JsonPrimitive(it)) }
+                    scpi?.let { put("scpi", JsonPrimitive(it)) }
+                }))
+            })
+        }
+    }
+
+    /** Stop sharing: the instrument is deleted in benchlink and leaves this app. */
+    private fun askStop(id: String) = InstrumentShare.askStop(a, id)
+
+    private fun JsonObject?.orEmpty(): JsonObject = this ?: JsonObject(emptyMap())
+}
+
+/**
+ * Share with benchlink and Stop sharing (docs/DEVICE_MODEL.md section 2), for the Instruments tab (USB)
+ * and the Bluetooth page: the instrument is added in benchlink with the phone's own key and to this
+ * app's configuration, or deleted in both. One at a time with pairing (AppScope.configOps); the
+ * configuration file itself only for a moment (synchronized(Settings)).
+ */
+object InstrumentShare {
+    /** Instruments (their selector, InstrumentLink.selectorOf) whose share runs now. */
+    private val SHARING: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+
+    /** Shares the instrument attached by [selector] ("usb:<vid:pid>", "bt:<address>"); [device] is its configuration, given its id and key. */
+    fun start(a: MainActivity, name: String, note: String, selector: String, device: (String, String) -> JsonObject) {
         val app = a.applicationContext
-        // one share per adapter at a time (a second tap while the first runs)
-        if (!SHARING.add(vp)) { toast(a, "$vp is being shared already"); return }
-        toast(a, "Sharing $vp…")
+        // one share per instrument at a time (a second tap while the first runs)
+        if (!SHARING.add(selector)) { toast(a, "${selector.substringAfter(':')} is being shared already"); return }
+        toast(a, "Sharing ${selector.substringAfter(':')}…")
         AppScope.io.launch {
           try {
             val result: Result<String> = AppScope.configOps.withLock { try {
                 val cfg = Settings.loadFile(app)
                 val phone = cfg.devices.firstOrNull { it.driver == "phone" }
                     ?: throw ConfigException("pair this phone with benchlink first (Settings, Pair with benchlink)")
-                val added = InstrumentLink.add(cfg.hubUrl, phone.key, name.ifEmpty { vp }, note)
+                val added = InstrumentLink.add(cfg.hubUrl, phone.key, name, note)
                 try {
-                    val dev = JsonObject(buildMap {
-                        put("id", JsonPrimitive(added.deviceId)); put("driver", JsonPrimitive(if (tmc) "usbtmc" else "serial"))
-                        put("key", JsonPrimitive(added.key))
-                        if (note.isNotEmpty()) put("description", JsonPrimitive(note))
-                        put("options", JsonObject(buildMap {
-                            put("usb", JsonPrimitive(vp))
-                            baud?.let { put("baud", JsonPrimitive(it)) }
-                            scpi?.let { put("scpi", JsonPrimitive(it)) }
-                        }))
-                    })
+                    val dev = device(added.deviceId, added.key)
                     // read, change and save in one step: two shares at once do not overwrite each other
                     synchronized(Settings) {
                         // paired again meanwhile (another benchlink, or a new phone identity): this
@@ -180,10 +222,9 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                         if (now.hubUrl != cfg.hubUrl || now.devices.none { it.driver == "phone" && it.key == phone.key }) {
                             throw ConfigException("this phone was paired again meanwhile: share it again")
                         }
-                        // the same adapter shared meanwhile: one device per instrument (this one is removed again)
-                        now.devices.firstOrNull { it.driver in Settings.USB_DRIVERS &&
-                            (((it.raw["options"] as? JsonObject)?.get("usb")) as? JsonPrimitive)?.content?.lowercase() == vp }
-                            ?.let { throw ConfigException("$vp is shared already, as ${it.id}") }
+                        // the same instrument shared meanwhile: one device per instrument (this one is removed again)
+                        now.devices.firstOrNull { InstrumentLink.selectorOf(it) == selector }
+                            ?.let { throw ConfigException("${selector.substringAfter(':')} is shared already, as ${it.id}") }
                         val text = InstrumentLink.withDevice(Settings.configFile(app).readText(), dev)
                         // paused: it stays paused (the instrument connects on Resume), as removing one does
                         if (Settings.enabled(app)) Settings.install(app, text) else Settings.save(app, text)
@@ -202,17 +243,17 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                 Result.failure(Exception(e.message ?: e.javaClass.simpleName))
             } }
             withContext(Dispatchers.Main) {
-                toast(app, result.fold({ "Shared: $it is in benchlink, plugged into this phone" + if (Settings.enabled(app)) "" else " (connects when you resume)" }, { "Not shared: ${it.message}" }))
+                toast(app, result.fold({ "Shared: $it is in benchlink, behind this phone" + if (Settings.enabled(app)) "" else " (connects when you resume)" }, { "Not shared: ${it.message}" }))
                 if (!a.isDestroyed) a.handler.postDelayed({ a.rebuild() }, 300)
             }
           } finally {
-            SHARING.remove(vp)
+            SHARING.remove(selector)
           }
         }
     }
 
-    /** Stop sharing: the instrument is deleted in benchlink and leaves this app. */
-    private fun askStop(id: String) {
+    /** Stop sharing [id], after asking: deleted in benchlink and in this app. */
+    fun askStop(a: MainActivity, id: String) {
         android.app.AlertDialog.Builder(a)
             .setTitle("Stop sharing $id?")
             .setMessage("$id is deleted in benchlink (with its history) and leaves this app. You can share it again later.")
@@ -243,12 +284,5 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
             }
             .setNegativeButton("Cancel", null)
             .show()
-    }
-
-    private fun JsonObject?.orEmpty(): JsonObject = this ?: JsonObject(emptyMap())
-
-    companion object {
-        /** Adapters (VID:PID) whose Share with benchlink runs now. */
-        private val SHARING: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
     }
 }

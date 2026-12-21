@@ -240,7 +240,7 @@ class MainActivity : Activity() {
                 // deleting the old phone in the dashboard does not take them along (docs/PROTOCOL.md 2.2)
                 if (plan.replacesHub == null) {
                     val kept = try { io.github.angeeinstein.benchlink.core.Config.parse(plan.text, env = { null }).devices } catch (e: ConfigException) { emptyList() }
-                    for (d in kept.filter { it.driver in Settings.USB_DRIVERS && it.key.isNotEmpty() }) {
+                    for (d in kept.filter { Settings.isInstrument(it) && it.key.isNotEmpty() }) {
                         try {
                             io.github.angeeinstein.benchlink.core.InstrumentLink.adopt(target.hubUrl, paired.key, d.key)
                         } catch (e: ConfigException) {
@@ -313,7 +313,7 @@ class MainActivity : Activity() {
      * is behind the gear in the top bar.
      */
     private fun tabKeys(): List<String> = buildList {
-        val usb = fileDevices().any { it.driver in Settings.USB_DRIVERS }
+        val usb = fileDevices().any { Settings.isInstrument(it) }
         if (isPhone()) {
             // the dashboard: in the app, or (WebView too old, or switched off) a button to the browser
             add("phone"); add("instruments"); add("activity"); add("home")
