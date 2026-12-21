@@ -365,8 +365,9 @@ class BenchlinkApp : Application() {
             // Android 10+: the installer opens from a tap on this notification (an app in the background may not open it itself)
             nm?.createNotificationChannel(NotificationChannel(UPDATE_CHANNEL, getString(R.string.update_channel_name), NotificationManager.IMPORTANCE_HIGH))
         }
-        // a new version runs: its "update ready" notification is done
-        service<NotificationManager>(NOTIFICATION_SERVICE)?.cancel(UPDATE_NOTIFICATION)
+        // a new version runs: its "update ready" notification is done (a restart of the same version keeps
+        // it: the owner may not have tapped it yet)
+        AppUpdate.clearNotificationIfUpdated(this)
         scheduleWatchdog(this)
     }
 
