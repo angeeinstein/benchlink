@@ -555,11 +555,19 @@ try:
         v = data(res)
         check("app_update: a newer release is offered", res.get("ok") is True and v.get("newer") is True
               and v.get("latest", {}).get("version_code") == UPDATE_CODE, json.dumps(res)[:300])
-        adb("shell", "settings", "put", "secure", "install_non_market_apps", "0")
+        api = int(adb("shell", "getprop", "ro.build.version.sdk").strip() or "0")
+
+        def allow_installs(on: bool) -> None:
+            """Unknown sources: the global switch up to Android 7, the app's own permission from Android 8."""
+            adb("shell", "settings", "put", "secure", "install_non_market_apps", "1" if on else "0")
+            if api >= 26:
+                adb("shell", "appops", "set", "io.github.angeeinstein.benchlink", "REQUEST_INSTALL_PACKAGES", "allow" if on else "deny")
+
+        allow_installs(False)
         res = call("app_update", timeout_ms=180_000)
         check("app_update: with unknown sources blocked it says so (nothing downloaded, nothing on the screen)",
               res.get("ok") is False and "unknown sources" in json.dumps(res), json.dumps(res)[:300])
-        adb("shell", "settings", "put", "secure", "install_non_market_apps", "1")  # as on the MHO934
+        allow_installs(True)  # as on the MHO934
         release("0" * 64)
         res = call("app_update", timeout_ms=180_000)
         check("app_update: a damaged download (SHA-256) is refused", res.get("ok") is False and "SHA-256" in json.dumps(res), json.dumps(res)[:300])
@@ -580,15 +588,18 @@ try:
             ui = adb("shell", "cat", "/sdcard/ui.xml")
             last_ui[0] = ui
             for node in re.findall(r"<node [^>]*>", ui):
-                if 'resource-id="com.android.packageinstaller:id/ok_button"' in node and 'enabled="true"' in node:
+                # Android 6 and 7: the installer's own button; newer ones: a dialog's (Install, Update)
+                ok = ('packageinstaller:id/ok_button"' in node
+                      or ('resource-id="android:id/button1"' in node and "packageinstaller" in ui))
+                if ok and 'enabled="true"' in node:
                     x1, y1, x2, y2 = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
                     adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
                     time.sleep(2)
                     return False
-            return "<hierarchy" in ui and "com.android.packageinstaller" not in ui
+            return "<hierarchy" in ui and "packageinstaller" not in ui
 
         t0 = time.time()
-        shown = wait_for(lambda: "com.android.packageinstaller" in adb("shell", "dumpsys", "activity", "activities"), 30)
+        shown = wait_for(lambda: "packageinstaller" in adb("shell", "dumpsys", "activity", "activities"), 30)
         check("the installer asks on the instrument's screen", shown, adb("shell", "dumpsys", "activity", "activities")[-600:])
         wait_for(tap_install, 60)
 
