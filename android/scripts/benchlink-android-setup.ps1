@@ -68,6 +68,11 @@ function Find-Adb {
     Write-Host "unzip it (e.g. to C:\platform-tools) and run this again, or pass -AdbPath <folder or adb.exe>."
     exit 2
 }
+# a pairing link is checked before anything is installed
+if ($Config -match '/device/connect/pair' -and $Config -notmatch '^https?://[^#]+/device/connect/pair#[A-Za-z0-9_-]{22}$') {
+    Write-Host "The pairing link is incomplete: copy it again from the dashboard (in quotes)." -ForegroundColor Red
+    exit 2
+}
 $AdbExe = Find-Adb
 "Using adb: $AdbExe"
 if ($Serial -like "*:*") { "Connecting to $Serial ..."; & $AdbExe connect $Serial }
@@ -153,9 +158,6 @@ if ($Config -match '^https?://[^#]+/device/connect/pair#([A-Za-z0-9_-]{22})$') {
     $PairedConfig = Join-Path $env:TEMP ("benchlink-config-" + [Guid]::NewGuid().ToString("N") + ".toml")
     [IO.File]::WriteAllText($PairedConfig, ($lines -join "`n") + "`n")
     $Config = $PairedConfig
-} elseif ($Config -match '/device/connect/pair') {
-    Write-Host "The pairing link is incomplete: copy it again from the dashboard (in quotes)." -ForegroundColor Red
-    exit 2
 }
 
 if ($Config) {

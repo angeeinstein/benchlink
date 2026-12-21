@@ -38,6 +38,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# a pairing link is checked before anything is installed
+if [ -n "$LINK" ]; then
+  TOKEN=${LINK#*#}
+  PAIR_URL=${LINK%%#*}
+  case "$TOKEN" in *[!A-Za-z0-9_-]*|"") TOKEN="" ;; esac
+  [ ${#TOKEN} -eq 22 ] || { echo "The pairing link is incomplete: copy it again from the dashboard." >&2; exit 2; }
+fi
+
 command -v adb >/dev/null 2>&1 || { echo "adb not found: install Android platform-tools first" >&2; exit 2; }
 case "$SERIAL" in *:*) echo "Connecting to $SERIAL ..."; adb connect "$SERIAL" || true ;; esac
 ADB="adb"; [ -n "$SERIAL" ] && ADB="adb -s $SERIAL"
@@ -103,10 +111,6 @@ fi
 # A pairing link: this computer pairs the scope (benchlink creates it and its key) and writes its
 # configuration: the app on the scope itself (rigol_mho at 127.0.0.1), with the switches given here.
 if [ -n "$LINK" ]; then
-  TOKEN=${LINK#*#}
-  PAIR_URL=${LINK%%#*}
-  case "$TOKEN" in *[!A-Za-z0-9_-]*|"") TOKEN="" ;; esac
-  [ ${#TOKEN} -eq 22 ] || { echo "The pairing link is incomplete: copy it again from the dashboard." >&2; exit 2; }
   [ -n "$NAME" ] || NAME=$($ADB shell getprop ro.product.model | tr -d '\r')
   NAME=$(printf '%s' "${NAME:-scope}" | tr -cd 'A-Za-z0-9 ._-' | cut -c1-60)
   echo "Pairing with ${PAIR_URL%/device/connect/pair} as \"$NAME\""

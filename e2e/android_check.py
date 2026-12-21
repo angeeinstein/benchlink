@@ -711,7 +711,8 @@ try:
     # emulator reaches only through adb reverse (a real scope reaches benchlink's public address)
     hub_port = urllib.parse.urlparse(e2e.HUB).port or 80
     adb("reverse", f"tcp:{hub_port}", f"tcp:{hub_port}")
-    r = script("-n", "E2E Scope", "--arb-upload", pr2.get("link", ""))
+    # the APK installed now (the self-update's newer one, when that ran): the release on GitHub is signed differently
+    r = script("-a", UPDATE_APK or APK, "-n", "E2E Scope", "--arb-upload", pr2.get("link", ""))
     check("setup script: pairs the scope with a link from the dashboard", r.returncode == 0 and "Paired: the scope is e2e-scope" in r.stdout,
           (r.stdout + r.stderr)[-500:])
     key_leak = any(len(w) >= 40 and re.fullmatch(r"[A-Za-z0-9_-]+", w) for w in re.findall(r"\S+", r.stdout + r.stderr))
