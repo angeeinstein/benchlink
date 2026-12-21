@@ -131,6 +131,8 @@ class MainActivity : Activity() {
                         else if (!plan.replacesDevice) Settings.forgetChoices(this, listOf(link.id))
                     }
                     importResult("Connected: ${link.id} to $host", ok = true)
+                    // the new device's tab, not a device's page that was open before
+                    sub = null
                     current = if (phone || link.driver == "serial") "phone" else "home"
                     rebuild()
                     ensureCameraAccess()
