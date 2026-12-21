@@ -170,6 +170,12 @@ class InstrumentsPage(a: MainActivity) : TabPage(a) {
                     })
                     // read, change and save in one step: two shares at once do not overwrite each other
                     synchronized(Settings) {
+                        // paired again meanwhile (another benchlink, or a new phone identity): this
+                        // instrument belongs to the old one; it is removed there again (below)
+                        val now = Settings.loadFile(app)
+                        if (now.hubUrl != cfg.hubUrl || now.devices.none { it.driver == "phone" && it.key == phone.key }) {
+                            throw ConfigException("this phone was paired again meanwhile: share it again")
+                        }
                         val text = InstrumentLink.withDevice(Settings.configFile(app).readText(), dev)
                         // paused: it stays paused (the instrument connects on Resume), as removing one does
                         if (Settings.enabled(app)) Settings.install(app, text) else Settings.save(app, text)
