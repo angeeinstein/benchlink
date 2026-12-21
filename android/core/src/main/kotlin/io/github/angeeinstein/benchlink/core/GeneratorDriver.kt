@@ -359,7 +359,7 @@ class GeneratorDriver(
         }
         // out and in at once: the recording starts first and runs a little longer
         val rec = try {
-            micLock.use {
+            micLock.use("a frequency response") {
                 if (flag.get()) throw ActionException("the frequency response was stopped (an emergency stop or stop)")
                 coroutineScope {
                     val r = async(Dispatchers.Default) { mic.recordRaw(total, recRate) { flag.get() } }

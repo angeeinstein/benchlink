@@ -21,6 +21,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
 import android.view.Surface
+import io.github.angeeinstein.benchlink.core.CamFrame
 import io.github.angeeinstein.benchlink.core.CameraInfo
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Crop
@@ -62,7 +63,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         take(camera, maxW, maxH, quality, warmupS, rotation, false)
 
     /** For watching a display: part of the picture, fixed focus and exposure, several pictures, noticing a change. */
-    override val features = setOf("crop", "focus", "exposure", "series", "watch")
+    override val features = setOf("crop", "focus", "exposure", "series", "watch", "frames")
 
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean): ByteArray =
         take(camera, maxW, maxH, quality, warmupS, rotation, light, Shot())
@@ -427,6 +428,121 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 try { mgr.setTorchMode(camera.id, true) } catch (e: Exception) { Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e") }
             }
         }
+    }
+
+    /**
+     * Every frame of [shot]'s area for the measurement engine: small YUV frames at the camera's fastest
+     * steady rate (30 a second on most phones), each as a brightness grid and the mean colour, with the
+     * frame's own exposure time. Exposure and white balance are held after the first second; the
+     * light stays on throughout where [light].
+     */
+    @SuppressLint("MissingPermission") // checked first
+    override suspend fun frames(camera: CameraInfo, rotation: Int, shot: Shot, light: Boolean, shouldStop: () -> Boolean, frame: (CamFrame) -> Unit) = lock.withLock {
+        if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
+        val ch = mgr.getCameraCharacteristics(camera.id)
+        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no sizes")
+        // small frames: enough for an area's brightness, and the fastest to read
+        val size = pickSize(map.getOutputSizes(ImageFormat.YUV_420_888).toList(), 640, 480) ?: throw IOException("camera ${camera.id} has no preview size")
+        val turn = ((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360
+        val area = (shot.crop ?: Crop(0.0, 0.0, 1.0, 1.0)).toSensor(turn)
+        // the fastest steady frame rate (a fixed range such as 30..30 keeps the frames evenly spaced)
+        val fps = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.let { ranges ->
+            ranges.filter { it.upper <= 60 }.maxWithOrNull(compareBy<android.util.Range<Int>> { it.upper }.thenBy { it.lower })
+        }
+        val thread = HandlerThread("benchlink-frames").apply { start() }
+        val handler = Handler(thread.looper)
+        val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 3)
+        val failed = CompletableDeferred<Throwable>()
+        reader.setOnImageAvailableListener({ r ->
+            try {
+                val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                try {
+                    if (!shouldStop()) {
+                        val (grid, u, v) = gridOf(img, area)
+                        frame(CamFrame(img.timestamp, grid, u, v))
+                    }
+                } finally {
+                    img.close()
+                }
+            } catch (e: IllegalStateException) {
+                // a frame that arrives while the reader closes: not needed
+            } catch (e: Exception) {
+                failed.complete(e)
+            }
+        }, handler)
+        Log.i("benchlink.$deviceId", "camera ${camera.name}: frames for a measurement (${size.width}x${size.height}, ${fps ?: "auto"} fps${if (light) ", light on" else ""})")
+        val state = DeviceState()
+        try {
+            val device = open(camera.id, handler, state)
+            try {
+                val session = withTimeoutOrNull(10_000) { session(device, listOf(reader.surface), handler) }
+                    ?: throw IOException(state.error ?: "the camera did not get ready within 10 s")
+                try {
+                    fun request(lock: Boolean) = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        addTarget(reader.surface)
+                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        if (fps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
+                        applyShot(this, ch, shot)
+                        if (light || torch[camera.id] == true) torchOn(this)
+                        if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
+                    }.build()
+                    session.setRepeatingRequest(request(false), null, handler)
+                    delay(1000)
+                    session.setRepeatingRequest(request(true), null, handler)
+                    while (!shouldStop()) {
+                        if (failed.isCompleted) throw IOException("reading the frames failed: ${failed.getCompleted().message}")
+                        state.error?.let { throw IOException(it) }
+                        delay(50)
+                    }
+                } finally {
+                    try { session.stopRepeating() } catch (e: Exception) {}
+                    session.close()
+                }
+            } finally {
+                device.close()
+            }
+        } catch (e: CameraAccessException) {
+            throw IOException(state.error ?: accessText(e), e)
+        } finally {
+            if (state.started) withContext(NonCancellable) { withTimeoutOrNull(3000) { state.closed.await() } }
+            reader.close()
+            thread.quitSafely()
+            if (torch[camera.id] == true && Build.VERSION.SDK_INT >= 23) {
+                try { mgr.setTorchMode(camera.id, true) } catch (e: Exception) { Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e") }
+            }
+        }
+    }
+
+    /** The brightness grid of [area] (sensor frame) and its mean colour (U, V around 0) from a YUV frame. */
+    private fun gridOf(img: android.media.Image, area: Crop): Triple<FloatArray, Float, Float> {
+        val y = img.planes[0]; val up = img.planes[1]; val vp = img.planes[2]
+        val buf = y.buffer
+        val grid = FloatArray(GRID_W * GRID_H)
+        val x0 = area.x * img.width; val y0 = area.y * img.height
+        val cw = area.w * img.width / GRID_W; val chh = area.h * img.height / GRID_H
+        var us = 0L; var vs = 0L; var cn = 0
+        for (gy in 0 until GRID_H) for (gx in 0 until GRID_W) {
+            var sum = 0
+            var n = 0
+            for ((dx, dy) in SAMPLES) {
+                val px = (x0 + (gx + 0.5 + dx) * cw).toInt().coerceIn(0, img.width - 1)
+                val py = (y0 + (gy + 0.5 + dy) * chh).toInt().coerceIn(0, img.height - 1)
+                val i = py * y.rowStride + px * y.pixelStride
+                if (i < buf.limit()) { sum += buf.get(i).toInt() and 0xff; n++ }
+            }
+            grid[gy * GRID_W + gx] = if (n == 0) 0f else sum / (255f * n)
+            // the colour planes have half the resolution
+            val cx = ((x0 + (gx + 0.5) * cw).toInt() / 2).coerceIn(0, img.width / 2 - 1)
+            val cy = ((y0 + (gy + 0.5) * chh).toInt() / 2).coerceIn(0, img.height / 2 - 1)
+            val ui = cy * up.rowStride + cx * up.pixelStride
+            val vi = cy * vp.rowStride + cx * vp.pixelStride
+            if (ui < up.buffer.limit() && vi < vp.buffer.limit()) {
+                us += (up.buffer.get(ui).toInt() and 0xff) - 128
+                vs += (vp.buffer.get(vi).toInt() and 0xff) - 128
+                cn++
+            }
+        }
+        return Triple(grid, if (cn == 0) 0f else us / (255f * cn), if (cn == 0) 0f else vs / (255f * cn))
     }
 
     /** A camera frame (YUV) as a JPEG, as the sensor sees it (not turned yet). */

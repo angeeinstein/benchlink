@@ -188,6 +188,16 @@ notifications) and classic serial (SPP) as raw bytes (docs/traits/README.md, `bl
 - The level is a share of full scale; the phone's media volume scales it. AC only, about 1 V at
   most: for audio circuits and a scope's input, not instead of a real generator.
 
+**Measurements** (the phone measures on its own, Android 5 or later; docs/MEASURE.md): offered
+whenever the phone shares its sensors, microphone or camera, in their own category `measure`.
+- `measure` (waits, up to 280 s) or `measure_start` with `measure_status` (what it found so far),
+  `measure_result` and `measure_stop`; `measure_presets` lists ready ones (stopwatches by sound,
+  shock or camera, drop height, pitch, vibration spectrum, pendulum, spring, elevator, rotation by
+  sound or by camera and flashlight, stroboscope, LED blinking).
+- A measurement is a pipeline of steps and formulas over the inputs, run at their full rate; it
+  returns numbers and curves, never the sound or a picture. The flashlight may be on or blink in
+  a measurement when the camera's light is shared; it is off afterwards.
+
 **Microphone** (recordings Claude can listen to or read, Android 5 or later): the phone's feature
 `microphone`; options in `[device.options.microphone]`: `sample_rate` (default 16000) and
 `level = true` for the sound level as live values.

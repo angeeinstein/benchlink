@@ -56,7 +56,7 @@ class PhoneDriverTest {
         val d = Drivers.create(phone())
         d.start()
         val info = d.handle("get_info", null)[0]["data"]!!.jsonObject
-        assertEquals(listOf("camera", "sensors", "microphone"), info["features"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("camera", "sensors", "microphone", "measure"), info["features"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertTrue("cameras" in info["camera"]!!.jsonObject && "sample_rates" in info["microphone"]!!.jsonObject, "$info")
         val pic = d.handle("capture", args("{}"))
         assertTrue(pic.any { it["type"]!!.jsonPrimitive.content == "image" })
@@ -72,7 +72,7 @@ class PhoneDriverTest {
         val d = Drivers.create(phone(listOf("camera")))
         val n = names(d)
         assertTrue("capture" in n && "record_audio" !in n && "get_orientation" !in n, "actions: $n")
-        assertEquals(listOf("camera/1"), d.manifest()["traits"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("camera/1", "measure/1"), d.manifest()["traits"]!!.jsonArray.map { it.jsonPrimitive.content })
         d.close()
     }
 
@@ -128,7 +128,7 @@ class PhoneDriverTest {
         // camera without its light, two sensor groups, the position
         val d = Drivers.create(PhoneDriver.withShare(file, setOf("camera", "sensors.light", "sensors.battery", "location")))
         val m = d.manifest()
-        assertEquals(listOf("camera/1", "telemetry/1"), m["traits"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("camera/1", "telemetry/1", "measure/1"), m["traits"]!!.jsonArray.map { it.jsonPrimitive.content })
         assertEquals(listOf("light", "battery.level", "battery.temp"), m["telemetry"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content })
         d.close()
         // a file from before the switches: its features list is their first state
@@ -176,7 +176,7 @@ class PhoneDriverTest {
         assertEquals(mapOf("camera" to "back", "sensors" to "true"),
             PhoneDriver.featuresOf(dev).mapValues { (f, o) -> (o[if (f == "camera") "device" else "location"] as JsonPrimitive).content })
         val d = Drivers.create(dev)
-        assertEquals(listOf("camera/1", "telemetry/1"), d.manifest()["traits"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("camera/1", "telemetry/1", "measure/1"), d.manifest()["traits"]!!.jsonArray.map { it.jsonPrimitive.content })
         d.close()
     }
 

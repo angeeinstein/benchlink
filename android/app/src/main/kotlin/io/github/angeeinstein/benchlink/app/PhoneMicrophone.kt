@@ -34,6 +34,36 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
         return record(seconds, rate, shouldStop, if (unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION)
     }
 
+    /** One recording without end for the measurement engine: pieces of 10 ms as they come, without voice processing. */
+    override suspend fun stream(rate: Int, shouldStop: () -> Boolean, chunk: (ShortArray, Int) -> Unit) = withContext(Dispatchers.IO) {
+        if (!hasPermission(ctx)) throw ActionException("the app may not use the microphone yet: open benchlink on the phone and tap Allow microphone")
+        val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        if (min <= 0) throw ActionException("the microphone does not record at $rate Hz on this phone")
+        val am = ctx.service<AudioManager>(Context.AUDIO_SERVICE)
+        val unprocessed = Build.VERSION.SDK_INT >= 24 && am?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+        val rec = try {
+            @Suppress("MissingPermission") // checked above
+            AudioRecord(if (unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate / 2 * 2))
+        } catch (e: IllegalArgumentException) {
+            throw ActionException("the microphone does not record at $rate Hz on this phone: ${e.message}")
+        }
+        try {
+            if (rec.state != AudioRecord.STATE_INITIALIZED) throw ActionException("the microphone is not available (another app may be using it)")
+            rec.startRecording()
+            if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw ActionException("the microphone did not start (another app may be using it)")
+            val buf = ShortArray(maxOf(16, rate / 100))
+            while (!shouldStop()) {
+                coroutineContext.ensureActive()
+                val r = rec.read(buf, 0, buf.size)
+                if (r < 0) throw ActionException("the microphone stopped (error $r)")
+                if (r > 0) chunk(buf, r)
+            }
+        } finally {
+            try { rec.stop() } catch (_: IllegalStateException) {}
+            rec.release()
+        }
+    }
+
     override fun supportsRate(rate: Int): Boolean =
         AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) > 0
 

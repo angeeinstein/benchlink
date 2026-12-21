@@ -183,6 +183,7 @@ object Drivers {
         var model: String? = null
         // the microphone driver and the generator's frequency_response record one at a time
         val micLock = MicrophoneLock()
+        var micSource: AudioSource? = null
         for (feature in listed ?: PhoneDriver.DEFAULT_FEATURES) {
             val sub = PhoneDriver.partConfig(dev, feature)
             val part: Driver? = try {
@@ -195,7 +196,7 @@ object Drivers {
                     // frequency_response also records: only with the microphone shared too
                     "bluetooth" -> BluetoothDriver(id, sub, bluetoothFor(sub))
                     "generator" -> GeneratorDriver(id, sub, audioSinkFor(sub), if ("microphone" in (listed ?: PhoneDriver.DEFAULT_FEATURES)) audioSourceFor(PhoneDriver.partConfig(dev, "microphone")) else null, micLock)
-                    else -> audioSourceFor(sub).let { src -> model = model ?: src.model; MicrophoneDriver(id, sub, src, micLock) }
+                    else -> audioSourceFor(sub).let { src -> model = model ?: src.model; micSource = src; MicrophoneDriver(id, sub, src, micLock) }
                 }
             } catch (e: ConfigException) {
                 if (listed != null) throw e
@@ -203,6 +204,12 @@ object Drivers {
                 null
             }
             if (part != null) parts[feature] = part
+        }
+        // measurements on whatever the phone shares of its sensors, microphone and camera
+        val sensors = parts["sensors"] as? SensorsDriver
+        val camera = parts["camera"] as? CameraDriver
+        if (sensors?.sharedKinds?.isNotEmpty() == true || micSource != null || camera?.canStream == true) {
+            parts["measure"] = MeasureDriver(id, PhoneDriver.partConfig(dev, "measure"), sensors, micSource, micLock, camera)
         }
         if (parts.isEmpty() && listed == null) {
             throw ConfigException("device '$id': this program has none of a phone's features (camera, sensors, microphone); backend = \"sim\" gives simulated ones")
@@ -285,7 +292,8 @@ object Drivers {
     private fun cameraSourceFor(dev: DeviceConfig): CameraSource {
         val opts = dev.raw["options"] as? kotlinx.serialization.json.JsonObject
         return when (val backend = opts?.strOrNull("backend") ?: "auto") {
-            "sim" -> SimCameraSource()
+            // light = true: the simulated camera has a light too (the measurement engine's tests)
+            "sim" -> SimCameraSource(light = opts?.get("light")?.let { it is kotlinx.serialization.json.JsonPrimitive && it.content == "true" } == true)
             "auto", "android" -> cameraSource?.invoke(dev)
                 ?: throw ConfigException("device '${dev.id}': this program has no camera access (the benchlink app on a phone has); backend = \"sim\" gives a test picture")
             else -> throw ConfigException("device '${dev.id}': camera backend must be auto, android or sim (not '$backend')")

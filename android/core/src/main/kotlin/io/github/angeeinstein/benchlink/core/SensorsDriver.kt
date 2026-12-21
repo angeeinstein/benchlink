@@ -105,6 +105,38 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     // the source runs at a recording's rate (until record_stop, or the recording is full)
     private var fastRate = false
 
+    /** Readers of the raw readings (the measurement engine), each with the rate it wants. */
+    private class Tap(val rateHz: Double, val fn: (SensorKind, Long, FloatArray) -> Unit)
+    private val taps = java.util.concurrent.CopyOnWriteArrayList<Tap>()
+
+    /** The sensors shared (the app's switches) that this phone has. */
+    val sharedKinds: Set<SensorKind> = buildSet {
+        if (motionOn) add(SensorKind.ACCEL)
+        if (gyroOn) add(SensorKind.GYRO)
+        if (SensorKind.MAGNETIC in avail && want("compass")) add(SensorKind.MAGNETIC)
+        if (lightOn) add(SensorKind.LIGHT)
+        if (pressureOn) add(SensorKind.PRESSURE)
+    }
+
+    /**
+     * Every reading of the shared sensors, also to [fn] (on the source's thread), with the source at
+     * [rateHz] or faster until the returned handle is closed.
+     */
+    fun tap(rateHz: Double, fn: (SensorKind, Long, FloatArray) -> Unit): AutoCloseable {
+        val t = Tap(rateHz.coerceIn(1.0, MAX_RATE_HZ), fn)
+        taps += t
+        applyRate()
+        return AutoCloseable { if (taps.remove(t)) applyRate() }
+    }
+
+    /** The rate the source runs at: the idle one, or faster for a recording or a tap. */
+    private fun applyRate() {
+        // closed: a tap that closes later (a measurement ending) must not start the sensors again
+        if (closed) return
+        val recRate = synchronized(lock) { if (fastRate) rec?.rateHz else null } ?: 0.0
+        source.start(maxOf(IDLE_RATE_HZ, recRate, taps.maxOfOrNull { it.rateHz } ?: 0.0), ::onReading)
+    }
+
     // watches: channel -> (min, max, currently out?)
     private class Watch(val min: Double?, val max: Double?) { var out = false }
     private val watches = java.util.concurrent.ConcurrentHashMap<String, Watch>()
@@ -285,15 +317,19 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     private fun group() = buildJsonObject { put("group", "Sensors") }
 
     override suspend fun start() {
-        source.start(IDLE_RATE_HZ, ::onReading)
+        applyRate()
     }
 
+    @Volatile private var closed = false
+
     override suspend fun close() {
+        closed = true
         source.stop()
     }
 
     /** One reading from the source's thread. */
     fun onReading(kind: SensorKind, t: Long, v: FloatArray) {
+        if (taps.isNotEmpty() && kind in sharedKinds) for (tp in taps) tp.fn(kind, t, v)
         var watch = false
         synchronized(lock) {
             when (kind) {
@@ -344,20 +380,20 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
             if (rec != null && !rec!!.full) throw ActionException("a recording is running already: record_stop first")
             Rec(rate, maxS.coerceIn(0.1, MAX_LONG_RECORD_S)).also { rec = it; fastRate = true }
         }
-        source.start(maxOf(rate, IDLE_RATE_HZ), ::onReading)
+        applyRate()
         return r
     }
 
     /** A recording nobody will collect (its request was cancelled): dropped, the idle rate again. */
     private fun discardRecording(r: Rec) {
         synchronized(lock) { if (rec === r) rec = null; fastRate = false }
-        source.start(IDLE_RATE_HZ, ::onReading)
+        applyRate()
     }
 
     /** fixedLength: record's own end (its seconds), not a record_start that ran into its max_s. */
     private fun stopRecording(maxPoints: Int, fixedLength: Boolean = false): JsonObject {
         val r = synchronized(lock) { rec.also { rec = null; fastRate = false } } ?: throw ActionException("no recording is running (record_start first)")
-        source.start(IDLE_RATE_HZ, ::onReading)
+        applyRate()
         return recording(r.rows, r.rateHz, maxPoints.coerceIn(10, MAX_POINTS), r.full && !fixedLength)
     }
 
@@ -397,7 +433,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
 
     override suspend fun readTelemetry(): JsonObject? {
         // a recording that is full (max_s reached) waits for record_stop at the idle rate
-        if (synchronized(lock) { fastRate && rec?.full == true }.also { if (it) fastRate = false }) source.start(IDLE_RATE_HZ, ::onReading)
+        if (synchronized(lock) { (fastRate && rec?.full == true).also { if (it) fastRate = false } }) applyRate()
         // watches on channels no sensor callback drives (the battery) are checked here too
         if (watches.isNotEmpty()) checkWatches()
         val vals = synchronized(lock) { values() } ?: return null
