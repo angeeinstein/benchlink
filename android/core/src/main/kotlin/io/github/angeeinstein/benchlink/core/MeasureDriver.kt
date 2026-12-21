@@ -231,7 +231,7 @@ class MeasureDriver(
             JsonObject(base + ("camera" to JsonObject(((base["camera"] as? JsonObject) ?: JsonObject(emptyMap())) + cam)))
         } ?: base
         val engine = try {
-            MeasureEngine(spec, inputs)
+            MeasureEngine(spec, inputs, privateClocks = PRIVATE_CLOCKS)
         } catch (e: MeasureException) {
             throw ActionException("measurement: ${e.message}")
         }
@@ -557,6 +557,8 @@ class MeasureDriver(
         /** The camera's exposure is held after a second (PhoneCamera.frames); frames before are not measured. */
         const val CAMERA_SETTLE_NS = 1_100_000_000L
         val SENSOR_CLOCKS = setOf("acc", "gyro", "mag", "light", "pressure")
+        /** The microphone's samples never leave the phone as such (MeasureEngine's privateClocks). */
+        val PRIVATE_CLOCKS = setOf("audio")
         val CLOCK_INFO = mapOf(
             "acc" to "accelerometer, m/s², in the phone's axes (x right, y up the screen, z out of it): acc.* with gravity, lin.* without (gravity filtered out over 0.2 s); at least rate_hz (default 100, at most 200; phones often deliver more)",
             "gyro" to "rotation rate about the phone's axes, rad/s",

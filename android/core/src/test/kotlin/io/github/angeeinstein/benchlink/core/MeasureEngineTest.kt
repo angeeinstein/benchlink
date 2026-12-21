@@ -270,6 +270,47 @@ class MeasureEngineTest {
         assertEquals(10.0, e.step("n")!!.output("count")!!())
     }
 
+    @Test fun theSoundItselfNeverLeavesThePhone() {
+        val mic = mapOf("mic" to listOf("mic.level", "mic.peak", "mic.freq"), "audio" to listOf("audio"))
+        val priv = setOf("audio")
+        fun refused(s: String) = assertFailsWith<MeasureException> { MeasureEngine(spec(s), mic, priv) }.message!!
+        assertTrue("recording" in refused("""{"record": ["audio"], "duration_s": 1}"""))
+        assertTrue("recording" in refused("""{"steps": [{"id": "x", "formula": "audio * 2"}], "record": ["x"], "duration_s": 1}"""))
+        // copied onto another clock (sample and hold): still the sound
+        assertTrue("recording" in refused("""{"steps": [{"id": "x", "formula": "audio", "on": "mic.level"}], "record": ["x"], "duration_s": 1}"""))
+        // what is computed from it is fine: a frequency, a level
+        MeasureEngine(spec("""{"steps": [{"id": "f", "type": "frequency", "input": "audio"},
+            {"id": "hz", "formula": "f.hz", "on": "mic.level"}], "record": ["hz", "mic.level"], "duration_s": 1}"""), mic, priv)
+        // events on the sound: counts and intervals, no times
+        val e = MeasureEngine(spec("""{"steps": [{"id": "z", "type": "events", "input": "audio", "above": 0.5, "below": -0.5}], "duration_s": 1}"""), mic, priv)
+        val block = FloatArray(1600) { if ((it / 8) % 2 == 0) 1f else -1f }
+        e.feedBlock("audio", 0.0, 1.0 / 16000, block, block.size)
+        val z = e.report(false)["steps"]!!.jsonObject["z"]!!.jsonObject
+        assertTrue(z["count"]!!.jsonPrimitive.double > 50)
+        assertTrue("times" !in z)
+    }
+
+    @Test fun aTimerKeepsItsPairsPastTheKeptHistory() {
+        val e = MeasureEngine(spec("""{
+            "steps": [{"id": "z", "type": "events", "input": "acc.z", "above": 0.5, "below": -0.5},
+                      {"id": "lap", "type": "timer", "start": "z", "stop": "z"}],
+            "duration_s": 100000
+        }"""), inputs)
+        // events every 0.02 s alternately 0.005 s and 0.015 s apart: laps of 0.005 s, gaps of 0.015 s
+        var t = 0.0
+        var n = 0
+        while (n < 240_000) {
+            e.feed("acc", t, doubleArrayOf(0.0, 0.0, -1.0)); e.feed("acc", t + 0.001, doubleArrayOf(0.0, 0.0, 1.0)) // an event at t + 0.001
+            t += if (n % 2 == 0) 0.005 else 0.015
+            n++
+        }
+        val lap = e.report(false)["steps"]!!.jsonObject["lap"]!!.jsonObject
+        assertEquals(120_000.0, lap["count"]!!.jsonPrimitive.double)
+        assertEquals(0.005, lap["mean"]!!.jsonPrimitive.double, 1e-6)
+        assertEquals(0.005, lap["last"]!!.jsonPrimitive.double, 1e-6)
+        assertEquals(0.005, lap["max"]!!.jsonPrimitive.double, 1e-6)
+    }
+
     @Suppress("unused")
     private fun JsonObject.d(k: String) = this[k]!!.jsonPrimitive.double
 }

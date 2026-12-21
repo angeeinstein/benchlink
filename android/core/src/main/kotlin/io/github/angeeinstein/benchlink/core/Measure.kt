@@ -37,6 +37,11 @@ class MeasureEngine(
     val spec: JsonObject,
     /** clock -> its channels, as the inputs of this phone offer them. */
     available: Map<String, List<String>>,
+    /**
+     * Clocks whose values may not leave the phone at their own rate (the microphone's samples: that
+     * would be the recording itself): no curves of them, no event times; numbers computed from them only.
+     */
+    private val privateClocks: Set<String> = emptySet(),
 ) {
     enum class State { WAITING, RUNNING, DONE }
 
@@ -77,6 +82,8 @@ class MeasureEngine(
     /** The newest time of each clock: a sample never goes back before it (a source's clock may jitter). */
     private val lastT = HashMap<String, Double>()
     private val usedClocks = LinkedHashSet<String>()
+    /** Set while compiling when a formula reads a private value per sample (a sound sample, or a step made of them). */
+    private var tainted = false
 
     init {
         var n = 0
@@ -106,11 +113,14 @@ class MeasureEngine(
             }
             val type = o.strOrNull("type") ?: if ("formula" in o) "formula" else throw MeasureException("step $id needs a type (${StepTypes.names().joinToString(", ")}) or a formula")
             val make = StepTypes.get(type) ?: throw MeasureException("step $id: unknown type '$type' (there are ${StepTypes.names().joinToString(", ")})")
+            tainted = false
             val step = try {
                 make(StepContext(this, id, o))
             } catch (e: FormulaException) {
                 throw MeasureException("step $id: ${e.message}")
             }
+            // on the sound's clock, or reading it per sample from another: its values stay on the phone
+            if ((step.clock != null && step.clock in privateClocks) || tainted) step.private = true
             steps += step
             stepsById[id] = step
             step.clock?.let { c -> onClock.getOrPut(c) { mutableListOf() } += step; usedClocks += c }
@@ -132,6 +142,9 @@ class MeasureEngine(
             val step = stepsById[name]
             val clock = step?.clock ?: channelClock[name]
                 ?: throw MeasureException("record: '$name' is no step with a value per sample and no input (${availableText()})")
+            if (clock in privateClocks || step?.private == true) {
+                throw MeasureException("record: '$name' runs at the rate of the microphone's sound, which would be a recording (record_audio is for that, with its own access): record mic.level, mic.freq or a step on them instead")
+            }
             val get: () -> Double = if (step != null) ({ step.value() }) else channelSlot.getValue(name).let { s -> { values[s] } }
             curves[name] = Curve(clock, get)
             usedClocks += clock
@@ -168,6 +181,7 @@ class MeasureEngine(
         }
         params[name]?.let { v -> return { v } }
         channelSlot[name]?.let { s ->
+            if (channelClock.getValue(name) in privateClocks) tainted = true
             clocksUsed?.add(channelClock.getValue(name))
             usedClocks += channelClock.getValue(name)
             return { values[s] }
@@ -176,6 +190,7 @@ class MeasureEngine(
         val id = if (dot < 0) name else name.substring(0, dot)
         val step = stepsById[id] ?: return null
         if (dot < 0) {
+            if (step.private) tainted = true
             step.clock?.let { clocksUsed?.add(it) }
             return { step.value() }
         }
@@ -378,6 +393,8 @@ class StepContext(val engine: MeasureEngine, val id: String, val json: JsonObjec
  */
 abstract class Step(val id: String, val clock: String?) {
     open val gated = true
+    /** On a private clock (the microphone's samples): the report keeps no values at that rate. */
+    var private = false
     open fun begin(t: Double) {}
     abstract fun tick(t: Double)
     abstract fun value(): Double
@@ -637,9 +654,13 @@ class EventsStep(
     private fun cross(level: Double, x: Double, t: Double): Double =
         if (px.isNaN() || x == px || t <= pt) t else (pt + (level - px) / (x - px) * (t - pt)).coerceIn(pt, t)
 
+    /** Told of every event as it happens (a timer pairs them so, whatever the kept history). */
+    val listeners = mutableListOf<(Double) -> Unit>()
+
     private fun hit(at: Double) {
         if (!last.isNaN() && at - last < minGap) return
         count++
+        for (l in listeners) l(at)
         if (!last.isNaN()) {
             val d = at - last
             lastInterval = d
@@ -684,9 +705,14 @@ class EventsStep(
     override fun outputNames() = outs.keys.toList()
     override fun report(): JsonElement = buildJsonObject {
         for ((k, g) in outs) put(k, MeasureEngine.num(g()))
-        val all = times
-        putJsonArray("times") { all.takeLast(REPORT_TIMES).forEach { add(MeasureEngine.r4(it)) } }
-        if (count > REPORT_TIMES) put("times_note", "the last $REPORT_TIMES of $count")
+        if (private) {
+            // crossings at the sound's own rate would sketch the sound itself: counts and intervals only
+            put("times_note", "no times: the input is the microphone's sound")
+        } else {
+            val all = times
+            putJsonArray("times") { all.takeLast(REPORT_TIMES).forEach { add(MeasureEngine.r4(it)) } }
+            if (count > REPORT_TIMES) put("times_note", "the last $REPORT_TIMES of $count")
+        }
         if (count > MAX_TIMES) put("median_note", "interval_median of the last $MAX_TIMES events")
     }
 
@@ -701,54 +727,60 @@ class EventsStep(
  * A stopwatch between two events steps: each start event (when not running) starts it, the next
  * stop event after it stops it. With the same step for both, events pair up: 1-2, 3-4, ...
  */
-class TimerStep(id: String, private val start: EventsStep, private val stop: EventsStep) : Step(id, null) {
+class TimerStep(id: String, start: EventsStep, stop: EventsStep) : Step(id, null) {
     override fun tick(t: Double) {}
-    private var cacheKey = -1.0 to -1.0
-    private var cache: List<Double> = emptyList()
+    // paired as the events happen: the events' kept history may roll over in long runs
+    private var pending = Double.NaN
+    private var n = 0L
+    private var sum = 0.0
+    private var lo = Double.NaN
+    private var hi = Double.NaN
+    private var first = Double.NaN
+    private var last = Double.NaN
+    private val recent = ArrayDeque<Double>()
 
-    /** The durations, worked out again only after new events (formulas may ask per sample). */
-    fun durations(): List<Double> {
-        val key = start.value() to stop.value()
-        if (key != cacheKey) { cacheKey = key; cache = compute() }
-        return cache
-    }
-
-    private fun compute(): List<Double> {
-        val out = mutableListOf<Double>()
+    init {
         if (start === stop) {
-            val ts = start.times
-            var i = 0
-            while (i + 1 < ts.size) { out += ts[i + 1] - ts[i]; i += 2 }
-            return out
+            start.listeners += { t -> if (pending.isNaN()) pending = t else { done(t - pending); pending = Double.NaN } }
+        } else {
+            start.listeners += { t -> if (pending.isNaN()) pending = t }
+            stop.listeners += { t -> if (!pending.isNaN() && t > pending) { done(t - pending); pending = Double.NaN } }
         }
-        var si = 0; var pi = 0
-        val a = start.times; val b = stop.times
-        while (si < a.size) {
-            val t0 = a[si]
-            while (pi < b.size && b[pi] <= t0) pi++
-            if (pi >= b.size) break
-            val t1 = b[pi]
-            out += t1 - t0
-            while (si < a.size && a[si] <= t1) si++
-        }
-        return out
     }
+
+    override fun begin(t: Double) {
+        pending = Double.NaN; n = 0; sum = 0.0; lo = Double.NaN; hi = Double.NaN; first = Double.NaN; last = Double.NaN; recent.clear()
+    }
+
+    private fun done(d: Double) {
+        n++; sum += d
+        if (lo.isNaN() || d < lo) lo = d
+        if (hi.isNaN() || d > hi) hi = d
+        if (first.isNaN()) first = d
+        last = d
+        recent.addLast(d)
+        while (recent.size > EventsStep.REPORT_TIMES) recent.removeFirst()
+    }
+
+    /** The newest durations (at most [EventsStep.REPORT_TIMES]). */
+    fun durations(): List<Double> = recent.toList()
 
     private val outs: Map<String, () -> Double> = mapOf(
-        "count" to { durations().size.toDouble() },
-        "last" to { durations().lastOrNull() ?: Double.NaN },
-        "first" to { durations().firstOrNull() ?: Double.NaN },
-        "mean" to { durations().let { if (it.isEmpty()) Double.NaN else it.average() } },
-        "min" to { durations().minOrNull() ?: Double.NaN },
-        "max" to { durations().maxOrNull() ?: Double.NaN },
+        "count" to { n.toDouble() },
+        "last" to { last },
+        "first" to { first },
+        "mean" to { if (n == 0L) Double.NaN else sum / n },
+        "min" to { lo },
+        "max" to { hi },
     )
 
-    override fun value() = outs.getValue("last")()
+    override fun value() = last
     override fun output(name: String) = outs[name]
     override fun outputNames() = outs.keys.toList()
     override fun report(): JsonElement = buildJsonObject {
         for ((k, g) in outs) put(k, MeasureEngine.num(g()))
-        putJsonArray("durations") { durations().takeLast(EventsStep.REPORT_TIMES).forEach { add(MeasureEngine.r4(it)) } }
+        putJsonArray("durations") { recent.forEach { add(MeasureEngine.r4(it)) } }
+        if (n > recent.size) put("durations_note", "the last ${recent.size} of $n")
     }
 }
 

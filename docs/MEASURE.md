@@ -75,7 +75,7 @@ shares now.
 | `light` | `light` | Light sensor, lx. Most phones deliver only on change. |
 | `pressure` | `pressure` | Air pressure, hPa. |
 | `mic` | `mic.level`, `mic.peak`, `mic.freq` | Per window: level in dBFS (RMS), peak 0..1, the loudest frequency in Hz (over the last 43 to 64 ms). |
-| `audio` | `audio` | The microphone's samples, -1..1, at `mic.sample_rate`. |
+| `audio` | `audio` | The microphone's samples, -1..1, at `mic.sample_rate`. They never leave the phone as such: no curve records them or a step that copies them (also onto another clock), and events on them report counts and intervals, not times. Only what is computed from them (frequencies, spectra, levels, statistics) comes back; `record_audio` is for recordings, with its own access. |
 | `cam` | `cam.bright`, `cam.motion`, `cam.r`, `cam.g`, `cam.b` | Per camera frame (~30 a second), from about 1 s after the camera opens, when its exposure is held: the area's brightness 0..1, the change from the frame before, and its colour. |
 | `flash` | `flash` | The flashlight's switching (1 on, 0 off) when `light` blinks. |
 
