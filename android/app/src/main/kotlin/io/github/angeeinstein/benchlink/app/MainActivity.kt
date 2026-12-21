@@ -111,7 +111,7 @@ class MainActivity : Activity() {
         val host = link.hubUrl.substringAfter("://").substringBefore('/')
         val phone = link.driver == "phone"
         val msg = buildString {
-            append("benchlink: $host\nAs device: ${link.id} (${if (phone) "this phone" else "a USB instrument at this phone"})\n\n")
+            append("benchlink: $host\nAs device: ${link.id} (${if (phone) "this phone" else if (link.driver == "usbtmc") "a USBTMC instrument at this phone" else "a USB instrument at this phone"})\n\n")
             plan.replacesHub?.let { append("This app is connected to ${it.substringAfter("://").substringBefore('/')} now: that connection is replaced, and its devices stop here.\n\n") }
             if (plan.replacesDevice) append("${link.id} is set up here already: it gets the new key.\n\n")
             append("Only connect if you just created this device yourself in your benchlink dashboard.")
@@ -135,7 +135,7 @@ class MainActivity : Activity() {
                     importResult("Connected: ${link.id} to $host", ok = true)
                     // the new device's tab, not a device's page that was open before
                     sub = null
-                    current = if (phone || link.driver == "serial") "phone" else "home"
+                    current = if (phone || link.driver in Settings.USB_DRIVERS) "phone" else "home"
                     rebuild()
                     ensureCameraAccess()
                 } catch (e: ConfigException) {
@@ -158,7 +158,7 @@ class MainActivity : Activity() {
     /** The tabs this app shows: the Phone tab only with a phone or a USB instrument in the configuration. */
     private fun tabKeys(): List<String> = buildList {
         add("home")
-        if (Settings.phoneDevices(this@MainActivity).isNotEmpty() || fileDevices().any { it.driver == "serial" }) add("phone")
+        if (Settings.phoneDevices(this@MainActivity).isNotEmpty() || fileDevices().any { it.driver in Settings.USB_DRIVERS }) add("phone")
         add("log"); add("settings")
     }
 

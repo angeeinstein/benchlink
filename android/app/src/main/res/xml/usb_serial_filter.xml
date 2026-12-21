@@ -8,4 +8,5 @@
     <usb-device class="2" />         <!-- CDC (Arduino, ESP32 native USB, instruments) -->
     <usb-device vendor-id="9025" />  <!-- 0x2341 Arduino -->
     <usb-device vendor-id="12346" /> <!-- 0x303a Espressif -->
+    <usb-device class="254" subclass="3" /> <!-- USBTMC instruments (test and measurement class) -->
 </resources>

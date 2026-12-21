@@ -33,6 +33,7 @@ fun describeDevice(d: DeviceConfig, effective: DeviceConfig?): String = when (d.
         "Phone · " + if (f.isEmpty()) "nothing shared yet" else f.joinToString(", ") { PhoneDriver.LABELS[it] ?: it }
     }
     "serial" -> if (effective == null) "USB instrument · switched off in this app" else "USB instrument"
+    "usbtmc" -> if (effective == null) "USB instrument (USBTMC) · switched off in this app" else "USB instrument (USBTMC)"
     "rigol_mho" -> "Oscilloscope"
     "scpi_raw" -> "SCPI instrument"
     "camera" -> "Camera"
@@ -370,7 +371,7 @@ class DevicePage(a: MainActivity, private val id: String) : TabPage(a) {
         val effective = try { Settings.load(a).devices.firstOrNull { it.id == id } } catch (e: ConfigException) { null }
         val st = section(ui, col, "State")
         state = entry(ui, st, describeDevice(d, effective), "…")
-        if (d.driver == "phone" || d.driver == "serial") entry(ui, st, "What it shares and its settings", "in the Phone tab") { a.select("phone") }
+        if (d.driver == "phone" || d.driver in Settings.USB_DRIVERS) entry(ui, st, "What it shares and its settings", "in the Phone tab") { a.select("phone") }
         val host = (d.raw["host"] as? kotlinx.serialization.json.JsonPrimitive)?.content
         if (host != null && host != Settings.THIS_INSTRUMENT) entry(ui, st, "Instrument", host)
         // Remove here, near the top (a small screen shows it without scrolling); it asks first

@@ -50,14 +50,14 @@ dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px}dt{color:#6
   var p = new URLSearchParams(location.hash.slice(1));
   var hub = p.get("hub") || "", id = p.get("id") || "", key = p.get("key") || "", type = p.get("type") || "phone";
   var host = (hub.match(/^wss?:\\/\\/([^\\/]+)/) || [])[1];
-  if (!host || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id) || !/^[A-Za-z0-9_.-]{16,200}$/.test(key) || !/^(phone|serial)$/.test(type)) {
+  if (!host || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id) || !/^[A-Za-z0-9_.-]{16,200}$/.test(key) || !/^(phone|serial|usbtmc)$/.test(type)) {
     document.getElementById("bad").hidden = false;
     return;
   }
   var q = new URLSearchParams({ hub: hub, id: id, key: key, type: type }).toString();
   var android = /Android/i.test(navigator.userAgent);
   document.getElementById("host").textContent = host;
-  document.getElementById("dev").textContent = id + (type === "serial" ? " (a USB instrument at the phone)" : " (this phone)");
+  document.getElementById("dev").textContent = id + (type === "serial" ? " (a USB instrument at the phone)" : type === "usbtmc" ? " (a USBTMC instrument at the phone)" : " (this phone)");
   document.getElementById("open").href = android
     ? "intent://connect?" + q + "#Intent;scheme=benchlink;package=io.github.angeeinstein.benchlink;S.browser_fallback_url=" + encodeURIComponent(${JSON.stringify(apkUrl)}) + ";end"
     : "benchlink://connect?" + q;

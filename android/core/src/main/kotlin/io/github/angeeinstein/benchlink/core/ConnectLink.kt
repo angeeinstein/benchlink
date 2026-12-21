@@ -22,7 +22,7 @@ object ConnectLink {
     data class Plan(val text: String, val replacesHub: String?, val replacesDevice: Boolean)
 
     private val KEY_RE = Regex("^[A-Za-z0-9_.-]{16,200}$")
-    private val TYPES = mapOf("phone" to "phone", "serial" to "serial")
+    private val TYPES = mapOf("phone" to "phone", "serial" to "serial", "usbtmc" to "usbtmc")
 
     /** The link's parameters, checked; a ConfigException says what is wrong. */
     fun parse(params: Map<String, String?>): Link {

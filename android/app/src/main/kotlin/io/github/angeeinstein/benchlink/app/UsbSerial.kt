@@ -267,7 +267,7 @@ class UsbSerialTransport(private val ctx: Context, private val settings: SerialS
         /** Serial adapters connected now that the app may not use yet. */
         fun withoutPermission(ctx: Context): List<UsbDevice> {
             val mgr = ctx.service<UsbManager>(Context.USB_SERVICE) ?: return emptyList()
-            return mgr.deviceList.values.filter { isSerial(it) && !mgr.hasPermission(it) }
+            return mgr.deviceList.values.filter { (isSerial(it) || UsbTmcBulk.isTmc(it)) && !mgr.hasPermission(it) }
         }
 
         /** Android's question "Allow benchlink to access the USB device?"; asked from the visible app. */
@@ -277,6 +277,79 @@ class UsbSerialTransport(private val ctx: Context, private val settings: SerialS
             val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
             val pi = PendingIntent.getBroadcast(ctx, 0, Intent("io.github.angeeinstein.benchlink.USB_PERMISSION").setPackage(ctx.packageName), flags)
             mgr.requestPermission(d, pi)
+        }
+    }
+}
+
+/**
+ * A USBTMC instrument's bulk endpoints at the phone's USB port (interface class 0xFE, subclass 3:
+ * Rigol, Siglent, Keysight, ... over a plain USB cable) for UsbtmcTransport.
+ */
+class UsbTmcBulk(private val ctx: Context, private val want: String) : io.github.angeeinstein.benchlink.core.UsbBulk {
+    private val usb = ctx.service<UsbManager>(Context.USB_SERVICE)
+    private var device: UsbDevice? = null
+    private var conn: UsbDeviceConnection? = null
+    private var iface: UsbInterface? = null
+    private var inEp: UsbEndpoint? = null
+    private var outEp: UsbEndpoint? = null
+
+    override val name: String get() = device?.let { "USBTMC ${it.productName ?: "instrument"} ${UsbSerialTransport.hex(it.vendorId)}:${UsbSerialTransport.hex(it.productId)}" } ?: "USBTMC"
+    override val isOpen: Boolean get() = conn != null && device?.let { d -> usb?.deviceList?.values?.any { it.deviceName == d.deviceName } } == true
+    override val maxPacket: Int get() = inEp?.maxPacketSize ?: 64
+
+    override suspend fun open() = withContext(Dispatchers.IO) {
+        close()
+        val mgr = usb ?: throw ScpiException("this phone has no USB host support (USB OTG)")
+        val d = find(mgr, want) ?: throw ScpiException(if (want.isEmpty()) "no USBTMC instrument found: connect it with a USB cable through an OTG adapter" else "USBTMC instrument $want not found: is it connected (OTG)?")
+        if (!mgr.hasPermission(d)) throw ScpiException("benchlink may not use the instrument ${UsbSerialTransport.hex(d.vendorId)}:${UsbSerialTransport.hex(d.productId)} yet: open the app and tap Allow USB device (or reconnect it and choose benchlink)")
+        val i = tmcInterface(d) ?: throw ScpiException("the device has no USBTMC interface")
+        val c = mgr.openDevice(d) ?: throw ScpiException("cannot open the instrument (in use by another app?)")
+        if (!c.claimInterface(i, true)) { c.close(); throw ScpiException("cannot claim the instrument's USBTMC interface") }
+        for (k in 0 until i.endpointCount) {
+            val e = i.getEndpoint(k)
+            if (e.type != UsbConstants.USB_ENDPOINT_XFER_BULK) continue
+            if (e.direction == UsbConstants.USB_DIR_IN) inEp = e else outEp = e
+        }
+        if (inEp == null || outEp == null) { c.releaseInterface(i); c.close(); throw ScpiException("the USBTMC interface has no bulk endpoints") }
+        device = d; conn = c; iface = i
+    }
+
+    override suspend fun out(data: ByteArray) = withContext(Dispatchers.IO) {
+        val c = conn ?: throw IOException("not connected")
+        var off = 0
+        while (off < data.size) {
+            val n = c.bulkTransfer(outEp!!, data, off, minOf(data.size - off, 16 * 1024), 3000)
+            if (n <= 0) throw IOException("the instrument took no data (unplugged? busy?)")
+            off += n
+        }
+    }
+
+    override suspend fun inPacket(buf: ByteArray, timeoutMs: Int): Int = withContext(Dispatchers.IO) {
+        val c = conn ?: throw IOException("not connected")
+        val n = c.bulkTransfer(inEp!!, buf, minOf(buf.size, inEp!!.maxPacketSize), timeoutMs.coerceAtLeast(1))
+        if (n < 0) { if (!isOpen) -1 else 0 } else n
+    }
+
+    override fun close() {
+        val c = conn ?: return
+        conn = null
+        iface?.let { try { c.releaseInterface(it) } catch (_: Exception) {} }
+        try { c.close() } catch (_: Exception) {}
+        iface = null; inEp = null; outEp = null; device = null
+    }
+
+    companion object {
+        fun tmcInterface(d: UsbDevice): UsbInterface? = (0 until d.interfaceCount).map { d.getInterface(it) }
+            .firstOrNull { it.interfaceClass == 0xFE && it.interfaceSubclass == 3 }
+
+        fun isTmc(d: UsbDevice) = tmcInterface(d) != null
+
+        /** The instrument [want] ("vid:pid", hex) or, when empty, the first USBTMC instrument. */
+        fun find(mgr: UsbManager, want: String): UsbDevice? {
+            val all = mgr.deviceList.values.filter { isTmc(it) }.sortedBy { it.deviceName }
+            if (want.isEmpty()) return all.firstOrNull()
+            val (v, p) = want.lowercase().split(":").let { it[0] to it.getOrElse(1) { "" } }
+            return all.firstOrNull { UsbSerialTransport.hex(it.vendorId) == v && UsbSerialTransport.hex(it.productId) == p }
         }
     }
 }

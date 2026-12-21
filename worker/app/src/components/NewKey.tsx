@@ -67,7 +67,7 @@ export function NewKey({ info, onClose }: { info: NewKeyInfo; onClose: () => voi
         {links && (
           <li class="connect" data-connect>
             <div class="connect-text">
-              <p>On the phone: open this link, or scan the code with the phone's camera. The benchlink app opens and asks to connect{type === "serial_app" ? " the instrument" : ""}.</p>
+              <p>On the phone: open this link, or scan the code with the phone's camera. The benchlink app opens and asks to connect{type === "serial_app" || type === "usbtmc_app" ? " the instrument" : ""}.</p>
               <a class="btn primary" href={android ? links.intent : links.page} data-connect-link>Open in the benchlink app</a>
               <button type="button" onClick={copyLink}>{linkCopied ? "Copied" : "Copy link"}</button>
               <span class="mut small hint">No app yet? The link offers the download first. The key is in the link and the file: keep both private.</span>
@@ -80,7 +80,7 @@ export function NewKey({ info, onClose }: { info: NewKeyInfo; onClose: () => voi
           <span class="mut small hint">It holds the device's key and is offered only now: keep it private, delete it once imported.</span>
         </li>
         <li>{onPhone(type)
-          ? <>Without the link: install the <a href={RELEASES + "/tag/android-latest"} target="_blank" rel="noopener">benchlink app</a>, download this file there and open it with <b>Import configuration…</b>. Then{type === "serial_app" ? <> connect the adapter with an OTG cable and tap <b>Allow USB device</b> (Phone tab)</> : <> switch on in its <b>Phone</b> tab what it shares</>}.</>
+          ? <>Without the link: install the <a href={RELEASES + "/tag/android-latest"} target="_blank" rel="noopener">benchlink app</a>, download this file there and open it with <b>Import configuration…</b>. Then{type === "serial_app" || type === "usbtmc_app" ? <> connect the {type === "usbtmc_app" ? "instrument" : "adapter"} with an OTG cable and tap <b>Allow USB device</b> (Phone tab)</> : <> switch on in its <b>Phone</b> tab what it shares</>}.</>
           : type === "rigol_mho_app"
             ? <>Hand the file to the app on the scope with the setup script from a PC, or open it there with <b>Import configuration…</b> (<a href="https://github.com/angeeinstein/benchlink/blob/main/android/README.md" target="_blank" rel="noopener">how</a>).</>
             : <>On the PC: start the <a href={RELEASES + "/tag/agent-latest"} target="_blank" rel="noopener">benchlink agent</a>, click <b>Import device file…</b>{type === "rigol_mho" || type === "scpi_raw" ? ", enter the instrument's IP address" : ""} and <b>Start agent</b>.</>}

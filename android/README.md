@@ -205,6 +205,13 @@ notifications) and classic serial (SPP) as raw bytes (docs/traits/README.md, `bl
 - With `level = true`, the app listens for 0.1 s per sample (`sound.level`, `sound.peak` in dBFS,
   `sound.freq` in Hz); without it, the microphone is used only for `record_audio`.
 
+**USBTMC instruments** (Rigol, Siglent, Keysight and others that offer SCPI over a plain USB cable;
+on the phone's USB port through an OTG adapter): a device of its own, `driver = "usbtmc"`
+(dashboard: *USBTMC instrument on a phone's USB port*; open its link on the phone). It offers the
+same as a SCPI serial instrument: `scpi`, `identify` and `emergency_stop_commands`. Android asks
+once whether benchlink may use the instrument (Phone tab, *Allow USB device*); the Phone tab has a
+switch and the stop commands for it. `usb = "VID:PID"` picks one of several.
+
 **USB serial** (an instrument, a microcontroller board or a logger on the phone's USB port, with a
 USB serial adapter and an OTG cable, Android 5 or later): a device with `driver = "serial"`
 (dashboard: *Serial instrument on a phone's USB port*); options `baud` (9600), `data_bits`,

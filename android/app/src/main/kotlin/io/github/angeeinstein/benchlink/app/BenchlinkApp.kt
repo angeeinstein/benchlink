@@ -90,7 +90,7 @@ object Settings {
         return cfg.copy(devices = cfg.devices.mapNotNull { d ->
             when (d.driver) {
                 "phone" -> withShare(d, share(ctx, d))
-                "serial" -> usbOverrides(ctx, d)
+                "serial", "usbtmc" -> usbOverrides(ctx, d)
                 else -> d
             }
         })
@@ -251,11 +251,14 @@ object Settings {
 
     /** The configuration's serial devices on a USB adapter (not the simulated one). */
     fun serialDevices(ctx: Context): List<String> = devicesWith(ctx) { d ->
-        d.driver == "serial" && ((d.raw["options"] as? JsonObject)?.get("backend") as? kotlinx.serialization.json.JsonPrimitive)?.content != "sim"
+        d.driver in USB_DRIVERS && ((d.raw["options"] as? JsonObject)?.get("backend") as? kotlinx.serialization.json.JsonPrimitive)?.content != "sim"
     }
 
     /** Devices that make this a phone (a phone feature or a USB serial adapter): the app shows phone settings for them. */
-    fun phoneDevices(ctx: Context): List<String> = devicesWith(ctx) { it.driver == "phone" || features(it).isNotEmpty() || it.driver == "serial" }
+    fun phoneDevices(ctx: Context): List<String> = devicesWith(ctx) { it.driver == "phone" || features(it).isNotEmpty() || it.driver in USB_DRIVERS }
+
+    /** Instruments at the phone's USB port: a USB serial adapter, or a USBTMC instrument. */
+    val USB_DRIVERS = setOf("serial", "usbtmc")
 
     private fun devicesWith(ctx: Context, f: (io.github.angeeinstein.benchlink.core.DeviceConfig) -> Boolean): List<String> = try {
         if (hasConfig(ctx)) load(ctx).devices.filter(f).map { it.id } else emptyList()
@@ -342,6 +345,7 @@ class BenchlinkApp : Application() {
         Drivers.bluetooth = { _ -> PhoneBluetooth(this) }
         // serial devices use a USB serial adapter on the phone's USB port
         Drivers.serialPort = { _, settings -> UsbSerialTransport(this, settings) }
+        Drivers.usbtmc = { dev -> UsbTmcBulk(this, ((dev.raw["options"] as? JsonObject)?.get("usb") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()) }
         val previous = Log.sink
         Log.sink = { level, tag, msg ->
             val prio = when (level) {
