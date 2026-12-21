@@ -47,6 +47,10 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
             ui.add(c, ui.title("${d.id} (${d.driver})"), 0)
             ui.add(c, ui.note("Set up as a single ${d.driver} device. To choose here what the phone shares, pair this phone in the dashboard (Add device, Phone, tablet or scope): it becomes one device."))
             if (d.driver == "camera") cameraControls(c, d)
+            // Android's permissions for it: here, since such a device has no tiles
+            if (d.id in Settings.cameraDevices(a) && !a.hasPermission(Manifest.permission.CAMERA)) ui.add(c, ui.button("Allow camera") { a.askForCamera() })
+            if (d.id in Settings.microphoneDevices(a) && !PhoneMicrophone.hasPermission(a)) ui.add(c, ui.button("Allow microphone") { a.askForMicrophone() })
+            if (d.id in Settings.locationDevices(a) && !PhoneSensors.hasLocationPermission(a)) ui.add(c, ui.button("Allow location") { a.askForLocation() })
             ui.add(col, c, 12)
         }
         refresh()
