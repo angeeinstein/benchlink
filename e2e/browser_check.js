@@ -457,7 +457,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const [pdl] = await Promise.all([ap.waitForEvent("download"), mk.locator("a", { hasText: "Download configuration file" }).tap()]);
     const pcfg = fs.readFileSync(await pdl.path(), "utf8");
     check("browser: an Android phone's configuration is one phone device; it shares what the app switches on",
-      pcfg.includes('driver = "phone"') && !pcfg.includes("features") && /Phone tab/.test(await mk.textContent()), pcfg.slice(0, 400));
+      pcfg.includes('driver = "phone"') && !pcfg.includes("features") && /This phone/.test(await mk.textContent()), pcfg.slice(0, 400));
     // connecting with a link: the card shows it (and its QR code); its page hands the key to the app only
     const clink = mk.locator("[data-connect-link]");
     const href = (await clink.getAttribute("href")) || "";
