@@ -361,8 +361,10 @@ Ideas, roughly in order:
    - done, single elements for benches: a power supply's switch, each setpoint as a slider or as
      a knob (separate library entries), and any telemetry channel as one big value. All elements of
      one supply share one state on the page (one `get_status`, one poll);
-   - next: single controls from UI hints for any device (a switch, slider or knob for one argument
-     of one action), telemetry chart, the device page's screen as a panel.
+   - done: single controls for any device, built from what it declares (a switch, slider or knob for
+     one argument of one action, one per relay where the action asks which; the hint `channel` names
+     its current value), and a telemetry channel as a chart. `sim_relay` in the PC agent shows it;
+   - later: the device page's screen as a panel.
 7. **Bench view** (done, first version): a page you arrange yourself, like sitting at a lab bench:
    e.g. the camera picture in the middle, the power supply's panel next to it, the scope's controls
    on the other side. Code: `worker/src/benches.ts`, table `benches` (`migrations/0002_benches.sql`).

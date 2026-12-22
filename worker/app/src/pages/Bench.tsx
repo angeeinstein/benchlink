@@ -13,7 +13,7 @@ import { errText, every } from "../util";
 const ROW = 24, GAP = 12;
 const newId = () => Math.random().toString(36).slice(2, 10);
 const headTitle = (p: Panel) => p.title.replace(/ \((slider|knob)\)$/, "");
-const GROUPS: [string, string[]][] = [["Panels", ["power_output", "picture", "readouts"]], ["Controls", ["power_switch", "power_setpoint"]], ["Values", ["value"]], ["Actions", ["action"]]];
+const GROUPS: [string, string[]][] = [["Panels", ["power_output", "picture", "readouts"]], ["Controls", ["power_switch", "power_setpoint", "control"]], ["Values", ["value", "chart"]], ["Actions", ["action"]]];
 
 function useNarrow() {
   const q = "(max-width:900px)";

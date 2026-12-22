@@ -697,7 +697,8 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const card = page.locator('[data-panel="microphone"]');
     await card.waitFor({ timeout: 15000 }).catch(() => {});
     let asked = "";
-    page.once("dialog", (d) => { asked = d.message(); d.accept(); });
+    const onAsked = (d) => { asked = d.message(); d.accept(); };
+    page.on("dialog", onAsked);
     await card.locator("select").selectOption("2");
     await card.locator("button", { hasText: "Record" }).click();
     const player = card.locator("audio[data-audio]");
@@ -705,6 +706,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const msg = (await card.locator(".pmsg").textContent().catch(() => "")) || "";
     check("browser: the microphone card records without asking (a person in the dashboard has everything) and plays it back",
       asked === "" && (await player.count()) === 1 && /^data:audio\/wav;base64,/.test((await player.getAttribute("src")) || ""), asked);
+    page.off("dialog", onAsked);
     // the player can load the recording (the page's content security policy allows data: audio)
     const duration = await player.evaluate((a) => new Promise((res) => {
       if (a.readyState >= 1) return res(a.duration);
@@ -730,7 +732,6 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     // camera without a light, sensors and a microphone switch nothing: no STOP (DEVICE_MODEL.md section 5)
     check("browser: a phone that switches nothing has no STOP on its page", (await page.locator(".headbtns button.stop").count()) === 0);
     // a recording keeps a spectrogram image in the history: it is not the camera's picture
-    page.once("dialog", (dl) => dl.accept());
     await micCard.locator("button", { hasText: "Record" }).click();
     await micCard.locator("audio[data-audio]").waitFor({ timeout: 15000 }).catch(() => {});
     await page.reload();
@@ -768,6 +769,78 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: with the microphone set to ask first, a person still records without a question", asked === "" && (await micCard.locator("audio[data-audio]").count()) === 1, asked);
     page.off("dialog", onDialog);
     await perms.locator('[data-category="microphone"] select').selectOption("normal");
+  }
+  // a relay box (sim_relay): switches, a slider, a knob and a chart on a bench, built from what the device declares
+  const relay = process.env.BENCHLINK_RELAY_DEVICE;
+  if (relay) {
+    const wait = async (fn, ms = 15000) => { for (let t = 0; t < ms; t += 200) { if (await fn()) return true; await page.waitForTimeout(200); } return false; };
+    const call = (action, args = {}) => page.evaluate(async ([device_id, action, args]) => {
+      const { csrf } = await (await fetch("/dashboard/api/me")).json();
+      return (await fetch("/dashboard/api/call", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ device_id, action, args }) })).json();
+    }, [relay, action, args]);
+    const state = async () => (await call("get_state")).content[0].data;
+    await page.goto(`${HUB}/app/benches`);
+    await wait(async () => (await call("get_state")).ok, 20000);
+    await page.reload();
+    await page.fill('input[aria-label="Name of the new bench"]', "relay bench");
+    await page.locator("button", { hasText: "Create" }).click();
+    await page.waitForURL(/\/app\/benches\/[A-Za-z0-9_-]+\?edit=1$/);
+    const bench = page.url().split("?")[0];
+    const lib = (k) => page.locator(`.library [data-add='${relay}|${k}']`);
+    await lib("control|set_fan|percent|slider").waitFor();
+    check("browser: the library offers a device's switches, sliders, knobs and charts, one relay each",
+      (await lib('control|set_relay|on|"1"').count()) === 1 && (await lib('control|set_relay|on|"3"').count()) === 1 && (await lib("control|set_fan|percent|knob").count()) === 1
+      && (await lib("control|set_buzzer|on").count()) === 1 && (await lib("chart|fan.rpm").count()) === 1);
+    for (const k of ['control|set_relay|on|"2"', "control|set_fan|percent|slider", "control|set_fan|percent|knob", "control|set_buzzer|on", "control|set_dimmer|level|slider", "chart|fan.rpm"]) await lib(k).click();
+    await wait(async () => (await page.locator(".benchhead [role=status]").textContent()) === "saved" && (await page.locator(".btile").count()) === 6);
+    await page.goto(bench);
+    const ctl = (k) => page.locator(`[data-control='${k}']`);
+    const sw = ctl('set_relay|on|"2"').locator("[role=switch]");
+    check("browser: a bench switch shows the device's state", await wait(async () => (await sw.getAttribute("aria-checked").catch(() => null)) === "false" && await sw.isEnabled()));
+    await sw.click();
+    check("browser: ...switches that relay and no other", await wait(async () => (await sw.getAttribute("aria-checked")) === "true") && JSON.stringify((await state()).relays) === '{"1":false,"2":true,"3":false}', JSON.stringify(await state()));
+    await call("set_relay", { relay: "2", on: false }); // someone else, e.g. an AI agent
+    check("browser: ...and follows a change made elsewhere", await wait(async () => (await sw.getAttribute("aria-checked")) === "false"));
+    const slider = ctl("set_fan|percent").first(), knob = ctl("set_fan|percent").last();
+    const num = slider.locator(".sp-num");
+    await wait(async () => (await num.inputValue()) === "0");
+    await num.fill("40"); await num.press("Enter");
+    check("browser: a bench slider sets the value, and the knob of the same argument follows",
+      await wait(async () => (await state()).fan_percent === 40 && (await knob.locator(".sp-num").inputValue()) === "40"), await knob.locator(".sp-num").inputValue());
+    await num.fill("95"); await num.press("Enter");
+    check("browser: a refused value shows the device's reason and goes back", await wait(async () => (await slider.textContent()).includes("limited to 90 %") && (await num.inputValue()) === "40"), await slider.textContent());
+    await num.fill("5"); await num.press("Enter");
+    check("browser: a value the device changed is shown as the device has it", await wait(async () => (await num.inputValue()) === "0" && !(await slider.textContent()).includes("limited")), await num.inputValue());
+    const buzz = ctl("set_buzzer|on");
+    check("browser: a state the device does not report gets an On and an Off button", (await buzz.locator("button").allTextContents()).join() === "On,Off" && (await buzz.locator("[aria-pressed=true]").count()) === 0);
+    await buzz.locator("button", { hasText: "On" }).click();
+    check("browser: ...and marks what was sent", await wait(async () => (await buzz.locator("[aria-pressed=true]").textContent().catch(() => "")) === "On") && (await state()).buzzer === true);
+    // a value nobody knows: nothing to step from until one is set; steps count from the minimum
+    const dim = ctl("set_dimmer|level"), dnum = dim.locator(".sp-num"), plus = dim.locator(".sp-step").last();
+    check("browser: a slider without a known value shows none and cannot be stepped, and there is no knob for it",
+      (await dnum.inputValue()) === "" && await plus.isDisabled() && (await dim.locator(".sp.unknown").count()) === 1 && (await state()).dimmer === 5);
+    await dnum.fill("5"); await dnum.press("Enter");
+    await wait(async () => await plus.isEnabled());
+    await plus.click();
+    check("browser: ...once set, it steps from there, on the device's grid (1, 3, 5, ...)", await wait(async () => (await state()).dimmer === 7 && (await dnum.inputValue()) === "7"), `${await dnum.inputValue()} ${(await dim.locator(".pmsg").textContent())}`);
+    const chart = page.locator('[data-panel="chart"]');
+    check("browser: a chart on the bench draws the channel", await wait(async () => (await chart.locator("polyline").count()) > 0) && (await chart.textContent()).includes("Fan speed [rpm]"));
+    await chart.locator("select").selectOption("15");
+    await page.reload();
+    check("browser: the chart's time window is remembered", await wait(async () => (await chart.locator("select").inputValue().catch(() => "")) === "15"));
+    if (process.env.BENCHLINK_SCREENSHOTS) await page.screenshot({ path: process.env.BENCHLINK_SCREENSHOTS + "/bench-controls.png", fullPage: true });
+    const readOnly = (on) => page.evaluate(async ([id, on]) => {
+      const { csrf } = await (await fetch("/dashboard/api/me")).json();
+      return (await fetch(`/dashboard/api/device/${id}/readonly`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ read_only: on }) })).ok;
+    }, [relay, on]);
+    await readOnly(true);
+    check("browser: read-only locks the controls of a bench", await wait(async () => await sw.isDisabled() && await num.isDisabled() && await buzz.locator("button").first().isDisabled()));
+    await readOnly(false);
+    check("browser: ...and unlocks them again", await wait(async () => await sw.isEnabled() && await num.isEnabled()));
+    page.once("dialog", (d) => d.accept());
+    await page.locator("summary", { hasText: "Manage bench" }).click();
+    await page.locator("button", { hasText: "Delete bench" }).click();
+    await page.waitForURL(`${HUB}/app/benches`);
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 

@@ -24,6 +24,7 @@ declare module "virtual:panels" {
     stream(dev: { id: string; csrf: string }, cb: (t: { t: string; values: Record<string, number | null> }) => void): () => void;
     isPower(dev: PanelDev): boolean;
     powerModel(dev: PanelDev): { onIds(fn: () => void): void };
+    controlsOf(dev: PanelDev): Panel[];
     snap(x: number, lo: number, hi: number, step: number): number;
   }
   const blp: BLP;

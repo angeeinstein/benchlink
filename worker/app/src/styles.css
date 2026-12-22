@@ -108,6 +108,7 @@ img.zoom:fullscreen{object-fit:contain;background:#000;border-radius:0}
 audio.rec{width:100%;max-width:520px;display:block;margin:6px 0}
 .panels{display:flex;flex-direction:column;gap:12px}
 .charts{display:grid;grid-template-columns:1fr;gap:10px;margin-top:10px}
+.chartp{position:relative;height:100%;min-height:0;display:flex}.chartp svg.tplot{flex:1;min-width:0;height:auto;max-height:100%}.chartp select{position:absolute;top:4px;right:4px;width:auto;padding:2px 6px;font-size:12px;min-height:0;height:26px}
 svg.tplot,svg.plot{width:100%;height:auto;background:var(--bg);border:1px solid var(--line);border-radius:8px}
 svg.plot{aspect-ratio:800/220}
 .result{margin-top:6px}.result pre,.logentry pre,.histview pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0;max-height:320px;overflow:auto;font-size:12px}

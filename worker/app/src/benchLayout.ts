@@ -57,6 +57,8 @@ export function readingOrder(tiles: Tile[], frames: Frame[]): Record<string, num
 
 /** Default size of a new element: columns, rows. */
 export function sizeOf(type: string, opts?: Record<string, unknown>): [number, number] {
-  if (type === "power_setpoint") return opts?.style === "knob" ? [3, 7] : [4, 5];
-  return ({ picture: [6, 12], power_output: [5, 11], power_switch: [3, 3], value: [2, 3], readouts: [4, 4], action: [3, 6] } as Record<string, [number, number]>)[type] ?? [4, 6];
+  if (type === "control" && !opts?.style) return [3, 3]; // a switch
+  if (type === "control" && opts?.style === "slider") return [4, 6]; // with room for the device's answer
+  if (type === "power_setpoint" || type === "control") return opts?.style === "knob" ? [3, 7] : [4, 5];
+  return ({ picture: [6, 12], power_output: [5, 11], power_switch: [3, 3], value: [2, 3], readouts: [4, 4], action: [3, 6], chart: [6, 8] } as Record<string, [number, number]>)[type] ?? [4, 6];
 }
