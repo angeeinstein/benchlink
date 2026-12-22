@@ -212,6 +212,8 @@ class AgentApp:
         self.form_vars: dict[str, tk.Variable] = {}
         self.log_q: queue.Queue = queue.Queue()
         self.runner = AgentRunner(on_exit=lambda: self.log_q.put_nowait(None))
+        #: devices whose Add to benchlink request runs now (id of their dict)
+        self.adding: set[int] = set()
         self.log_handler = QueueHandler(self.log_q)
         self.log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%H:%M:%S"))
         self.file_handler: logging.Handler | None = None
@@ -837,18 +839,20 @@ class AgentApp:
         if self.dirty and not self.save():
             return
         current = self.clean_data() if self.data["device"] or self.url_var.get().strip() not in ("", "wss://", "ws://") else None
+        # the file it pairs: the one open now, also if another is opened while the request runs
+        path = self.config_path
         self.state_label.config(text="Pairing…")
 
         def work():
             did, key, label = pairing.pair(pair_url, token, name.strip(), "")
             new, kept, replaced = pairing.plan(current, hub, did, key, label)
-            if replaced and self.config_path.exists():
-                config.save_data(self.config_path.with_name(self.config_path.name + ".bak"), current)
-            config.save_data(self.config_path, new)
+            if replaced and path.exists():
+                config.save_data(path.with_name(path.name + ".bak"), current)
+            config.save_data(path, new)
             problems = []
             for dev in kept:  # the same benchlink: its instruments move to the new identity
                 try:
-                    pairing.adopt_instrument(hub, key, config._resolve_key(dev, self.config_path.parent))
+                    pairing.adopt_instrument(hub, key, config._resolve_key(dev, path.parent))
                 except (pairing.PairingError, config.ConfigError) as exc:
                     problems.append(f"{dev.get('id')}: {exc}")
             return did, replaced, problems
@@ -859,8 +863,9 @@ class AgentApp:
                 self.alert("Pair", f"Not paired: {res}")
                 return
             did, replaced, problems = res
-            self.load_path(self.config_path)
-            msg = f"This PC is {did} in benchlink." + (f"\n\nThe file for {replaced} is kept as {self.config_path.name}.bak." if replaced else "")
+            if self.config_path == path:
+                self.load_path(path)
+            msg = f"This PC is {did} in benchlink ({path})." + (f"\n\nThe file for {replaced} is kept as {path.name}.bak." if replaced else "")
             if problems:
                 msg += "\n\nNot taken over (still behind the old identity):\n" + "\n".join(problems)
             self.info("Pair", msg + "\n\nAdd its instruments with Add device, then Add to benchlink; then Start agent.")
@@ -884,13 +889,18 @@ class AgentApp:
             self.alert("Add to benchlink", str(exc))
             return
         index, name, note = self.current, str(d.get("id") or d.get("driver")), str(d.get("description") or "")
+        # one request per device at a time (a double click): a second one would orphan an instrument
+        if id(d) in self.adding:
+            return
+        self.adding.add(id(d))
 
         def done(res):
+            self.adding.discard(id(d))
             if isinstance(res, Exception):
                 self.alert("Add to benchlink", f"Not added: {res}")
                 return
             did, key, _ = res
-            if index >= len(self.data["device"]) or self.data["device"][index] is not d:
+            if index >= len(self.data["device"]) or self.data["device"][index] is not d or any(d.get(k) for k, _ in KEY_SOURCES):
                 try:
                     pairing.remove_instrument(hub, gw_key, did)  # the list changed meanwhile: not kept
                 except pairing.PairingError:
