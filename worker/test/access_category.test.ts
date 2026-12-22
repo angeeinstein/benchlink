@@ -26,8 +26,9 @@ describe("access per category", () => {
     const ov = categoryOverrides(m.actions, "camera", "normal", {});
     const l = levels(ov);
     expect([l.capture, l.set_light, l.camera_admin]).toEqual(["normal", "normal", "dashboard"]); // the device keeps camera_admin stricter
-    expect([l.record_audio, l.get_location, l.get_info]).toEqual(["explicit", "explicit", "normal"]);
-    expect(ov).toEqual({ capture: "normal" }); // only what differs from the device's own level
+    // AI agents are free by default where the device allows it (DEVICE_MODEL.md section 4)
+    expect([l.record_audio, l.get_location, l.get_info]).toEqual(["normal", "normal", "normal"]);
+    expect(ov).toEqual({}); // free is what it has without a choice: nothing stored
   });
 
   it("ask first, dashboard only and off: stricter is always possible", () => {
@@ -39,14 +40,15 @@ describe("access per category", () => {
 
   it("back to the device's levels clears only that category; emergency_stop is never in one", () => {
     let ov = categoryOverrides(m.actions, "camera", "none", {});
-    ov = categoryOverrides(m.actions, "microphone", "normal", ov);
+    ov = categoryOverrides(m.actions, "microphone", "explicit", ov);
     ov = categoryOverrides(m.actions, "camera", null, ov);
-    expect(ov).toEqual({ record_audio: "normal" });
+    expect(ov).toEqual({ record_audio: "explicit" });
     expect(m.actions.find((a) => a.name === "emergency_stop")!.category).toBeUndefined();
   });
 
   it("works on a manifest with the owner's levels applied (access_default)", () => {
     const eff = manifestWithOverrides(m, { capture: "none" });
-    expect(categoryOverrides(eff.actions, "camera", "explicit", { capture: "none" })).toEqual({ set_light: "explicit" });
+    // ask first is a choice now (free is the default): kept for each action that allows looser
+    expect(categoryOverrides(eff.actions, "camera", "explicit", { capture: "none" })).toEqual({ capture: "explicit", set_light: "explicit" });
   });
 });

@@ -328,7 +328,8 @@ export function categoryOverrides(actions: ActionSpec[], category: string, acces
     if (access === null) { delete out[a.name]; continue; }
     const floor = accessFloor({ ...a, access: declared });
     const want = accessRank(access) < accessRank(floor) ? floor : access;
-    if (want === declared) delete out[a.name];
+    // the loosest level it allows is what it has without a choice (manifestWithOverrides)
+    if (want === floor) delete out[a.name];
     else out[a.name] = want;
   }
   return out;
@@ -339,9 +340,31 @@ export function categoriesOf(m: Manifest | null): string[] {
   return [...new Set((m?.actions ?? []).map((a) => a.category).filter((c): c is string => !!c))];
 }
 
+/**
+ * The manifest as AI agents and the dashboard see it (docs/DEVICE_MODEL.md section 4): the owner's
+ * choice where one is set, else the loosest level the device allows (its access_min): AI agents are
+ * free by default, also with the camera and the microphone; what the device keeps stricter stays.
+ */
 export function manifestWithOverrides(m: Manifest, overrides: Record<string, Access> | undefined): Manifest {
-  if (!overrides || !Object.keys(overrides).length) return m;
-  return { ...m, actions: m.actions.map((a) => withAccessOverride(a, overrides[a.name])) };
+  return { ...m, actions: m.actions.map((a) => effectiveAction(a, overrides?.[a.name])) };
+}
+
+/**
+ * One action as AI agents and the dashboard see it: the owner's choice (marked with access_default,
+ * the device's declared level, also where the choice equals it) or, without one, the loosest level
+ * the device allows.
+ */
+export function effectiveAction(a: ActionSpec, chosen: Access | undefined): ActionSpec {
+  if (chosen && !accessOverrideError(a, chosen)) {
+    const out = withAccessOverride(a, chosen);
+    return out.access_default ? out : { ...out, access_default: a.access ?? "normal" };
+  }
+  const floor = accessFloor(a);
+  if (floor === (a.access ?? "normal")) return a;
+  const out: ActionSpec = { ...a };
+  if (floor === "normal") delete out.access;
+  else out.access = floor;
+  return out;
 }
 
 /**
@@ -389,6 +412,8 @@ export function accessError(spec: ActionSpec, source: CallSource, confirmed: boo
   const access = spec.access ?? "normal";
   if (access === "normal") return null;
   if (access === "none") return `action '${spec.name}' cannot be run through benchlink (access: none); it is only available on the device itself`;
+  // a person in the dashboard has everything the device offers (docs/DEVICE_MODEL.md section 4)
+  if (source === "dashboard") return null;
   if (access === "dashboard" && source === "mcp") {
     return `action '${spec.name}' may only be run by a person in the benchlink dashboard (access: dashboard). Ask the user to do it there.`;
   }

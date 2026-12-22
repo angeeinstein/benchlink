@@ -21,8 +21,8 @@ describe("audit log text", () => {
   });
   it("names the dashboard and Claude", () => {
     expect(whoText(row(1, "run"))).toBe("Dashboard (alice)");
-    expect(whoText(row(1, "run", { caller: "alice", tool: "call" }))).toBe("Claude (alice)");
-    expect(whoText(row(1, "scpi", { caller: "alice", tool: "scpi" }))).toBe("Claude (alice), raw SCPI");
+    expect(whoText(row(1, "run", { caller: "alice", tool: "call" }))).toBe("AI agent (alice)");
+    expect(whoText(row(1, "scpi", { caller: "alice", tool: "scpi" }))).toBe("AI agent (alice), raw SCPI");
   });
   it("shows one time, or the span of a run", () => {
     const now = new Date().toISOString();

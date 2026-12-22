@@ -412,8 +412,10 @@ try:
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     adb("shell", "input", "keyevent", "3")  # home: the rest runs with the app in the background, as on the scope
 
-    res = call("capture", device=CAM)
-    check("camera: capture is explicit (asks first) unless the owner allows free mode", res.get("ok") is False and "explicit" in json.dumps(res), json.dumps(res)[:300])
+    res = call("capture", device=CAM, timeout_ms=60_000)
+    if not res.get("ok") and emulator_camera_crashed("capture"):
+        res = call("capture", device=CAM, timeout_ms=60_000)
+    check("camera: a person in the dashboard takes a picture without a confirmation (DEVICE_MODEL.md section 4)", res.get("ok") is True, json.dumps(res)[:300])
     orient: dict = {}
 
     def tilted() -> bool:

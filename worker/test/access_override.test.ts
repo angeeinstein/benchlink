@@ -1,6 +1,6 @@
 // The owner's access levels (dashboard), e.g. a camera's picture mode: within what the device allows.
 import { describe, expect, it } from "vitest";
-import { accessError, accessOverrideError, manifestWithOverrides, validateManifest, withAccessOverride } from "../src/protocol";
+import { accessError, accessOverrideError, effectiveAction, manifestWithOverrides, validateManifest, withAccessOverride } from "../src/protocol";
 
 const m = validateManifest({
   actions: [
@@ -48,6 +48,18 @@ describe("access overrides", () => {
     const eff = manifestWithOverrides(m, { capture: "normal", read: "explicit", set_limits: "normal" });
     const by = Object.fromEntries(eff.actions.map((a) => [a.name, a.access ?? "normal"]));
     expect(by).toEqual({ capture: "normal", read: "explicit", set_limits: "explicit", emergency_stop: "normal" });
-    expect(manifestWithOverrides(m, undefined)).toBe(m);
+    // without a choice: the loosest level each action allows (a camera free, the limits still asked first)
+    const def = Object.fromEntries(manifestWithOverrides(m, undefined).actions.map((a) => [a.name, a.access ?? "normal"]));
+    expect(def).toEqual({ capture: "normal", read: "normal", set_limits: "explicit", emergency_stop: "normal" });
+  });
+  it("marks every owner choice, also one equal to the device's level; the default is the floor", () => {
+    // ask first for a camera is the owner's choice now (free is the default): shown as theirs
+    const ask = effectiveAction(spec("capture"), "explicit");
+    expect([ask.access, ask.access_default]).toEqual(["explicit", "explicit"]);
+    const free = effectiveAction(spec("capture"), undefined);
+    expect([free.access, free.access_default]).toEqual([undefined, undefined]);
+    expect(effectiveAction(spec("set_limits"), undefined).access).toBe("explicit");
+    const off = effectiveAction(spec("set_limits"), "none");
+    expect([off.access, off.access_default]).toEqual(["none", "explicit"]);
   });
 });

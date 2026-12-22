@@ -51,14 +51,14 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
 
       <h3>Access</h3>
       <div class="mrow">
-        <span>{readOnly ? <><b>Read-only</b>: Claude and this page can only read.</> : <><b>Read/write</b>: Claude and this page may change the instrument.</>}</span>
+        <span>{readOnly ? <><b>Read-only</b>: AI agents and this page can only read.</> : <><b>Read/write</b>: AI agents and this page may change the instrument.</>}</span>
         <button type="button" disabled={busy} onClick={toggleRo} data-ro>{readOnly ? "Allow writes" : "Make read-only"}</button>
       </div>
 
       {categories.length > 0 && (
         <div class="perms" data-permissions>
           <h3>Permissions</h3>
-          <p class="mut small">One setting for everything of a kind, e.g. all of the camera. Each action stays within what the device allows: pictures and recordings start at “{LABEL.explicit}”.</p>
+          <p class="mut small">For AI agents, one setting for everything of a kind, e.g. all of the camera: {LABEL.normal} (the default), {LABEL.explicit} or {LABEL.dashboard}. Each action stays within what the device allows. A person in this dashboard may use everything the device offers.</p>
           {categories.map((c) => <CategoryRow id={id} category={c} actions={actions.filter((a) => a.category === c)} set={d.category_access?.[c]} onDone={done} />)}
         </div>
       )}
@@ -105,13 +105,13 @@ function CategoryRow({ id, category, actions, set, onDone }: { id: string; categ
   async function change(v: string) {
     if (v === "custom") return;
     const r = await api.setCategoryAccess(id, category, v === "default" ? null : (v as Access));
-    onDone(r, `${label}: ${v === "default" ? "the device's own settings" : LABEL[v as Access]}.`);
+    onDone(r, `${label}: ${v === "default" ? "the default (free where the device allows it)" : LABEL[v as Access]}.`);
   }
   return (
     <label class="accrow" data-category={category}>
       <span class="accname">{label} <span class="mut small">{actions.map((a) => a.name).join(", ")}</span></span>
       <select value={value} onChange={(e) => change((e.target as HTMLSelectElement).value)}>
-        <option value="default">Device's own settings</option>
+        <option value="default">Default (free where the device allows it)</option>
         {ORDER.map((x) => <option value={x}>{LABEL[x]}</option>)}
         {value === "custom" && <option value="custom">Set per action (below)</option>}
       </select>
@@ -125,14 +125,15 @@ function AccessRow({ id, a, onDone }: { id: string; a: ActionSpec; onDone: (r: {
   const floor = a.access_min ?? declared;
   const options = ORDER.filter((x) => ORDER.indexOf(x) >= ORDER.indexOf(floor));
   async function set(v: Access) {
-    const r = await api.setAccess(id, a.name, v === declared ? null : v);
+    // the loosest level the device allows is the default (free for AI agents): no choice stored for it
+    const r = await api.setAccess(id, a.name, v === floor ? null : v);
     onDone(r, `${a.ui?.label ?? human(a.name)}: ${LABEL[("access" in r && r.access) || v]}.`);
   }
   return (
     <label class="accrow" data-access={a.name}>
       <span class="accname" title={a.name}>{a.ui?.label ?? human(a.name)} <span class="mono mut small">{a.name}</span>{a.access_default && <span class="badge">your setting</span>}</span>
       <select value={current} onChange={(e) => set((e.target as HTMLSelectElement).value as Access)}>
-        {options.map((x) => <option value={x}>{LABEL[x]}{x === declared ? " (device default)" : ""}</option>)}
+        {options.map((x) => <option value={x}>{LABEL[x]}{x === floor ? " (default)" : ""}</option>)}
       </select>
     </label>
   );

@@ -45,6 +45,8 @@ import {
   type TelemetryResult,
   type TelemetrySample,
   accessError,
+  accessFloor,
+  effectiveAction,
   accessOverrideError,
   manifestWithOverrides,
   categoriesOf,
@@ -804,7 +806,8 @@ export class DeviceHub extends DurableObject<Env> {
     if (spec && access === null && action === "emergency_stop") error = "emergency_stop is always allowed";
     if (!error) {
       const overrides = (await this.ctx.storage.get<Record<string, Access>>("access_overrides")) ?? {};
-      if (access === null || access === (spec!.access ?? "normal")) delete overrides[action];
+      // nothing chosen: the loosest level the device allows (manifestWithOverrides); anything else is kept
+      if (access === null || access === accessFloor(spec!)) delete overrides[action];
       else overrides[action] = access;
       await this.ctx.storage.put("access_overrides", overrides);
       // one action set by hand: its category no longer has one setting for all
@@ -813,7 +816,7 @@ export class DeviceHub extends DurableObject<Env> {
         if (spec!.category in cats) { delete cats[spec!.category]; await this.ctx.storage.put("category_access", cats); }
       }
     }
-    const effective = spec ? (withAccessOverride(spec, access ?? undefined).access ?? "normal") : undefined;
+    const effective = spec ? (effectiveAction(spec, access ?? undefined).access ?? "normal") : undefined;
     try {
       await db.writeAudit(this.env.DB, {
         caller,

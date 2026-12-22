@@ -67,7 +67,8 @@ describe("access check", () => {
   it("explicit: needs the confirmation from both sides", () => {
     expect(accessError(spec("explicit"), "mcp", false)).toMatch(/confirm: true/);
     expect(accessError(spec("explicit"), "mcp", true)).toBeNull();
-    expect(accessError(spec("explicit"), "dashboard", false)).toMatch(/confirmation/);
+    // a person in the dashboard has everything the device offers (DEVICE_MODEL.md section 4)
+    expect(accessError(spec("explicit"), "dashboard", false)).toBeNull();
     expect(accessError(spec("explicit"), "dashboard", true)).toBeNull();
   });
   it("dashboard: people only, even with confirm", () => {

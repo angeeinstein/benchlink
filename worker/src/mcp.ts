@@ -91,16 +91,16 @@ export function createServer(env: Env): McpServer {
           "access (missing = normal): 'explicit' needs confirm: true in call, only when the user explicitly asked for this exact change; 'dashboard' only a person in the dashboard; 'none' nobody through benchlink.",
           s.manifest.telemetry ? "This device sends telemetry: read it with get_telemetry." : "",
           s.manifest.traits?.includes("camera/1")
-            ? "This is a camera: capture returns a picture. If capture has access 'explicit', take pictures only when the user asked for them (confirm: true); if it is 'normal', the user has switched the camera to free mode and you may take pictures whenever they help. Where capture has crop, take only the part you need (e.g. an instrument's display) and read it yourself; wait_for_change (where offered) answers when that part changes, so you need not poll."
+            ? "This is a camera: capture returns a picture. If capture has access 'explicit', take pictures only when the user asked for them (confirm: true); if it is 'normal', you may take pictures whenever they help (free is the default; the owner can set ask first or off). Where capture has crop, take only the part you need (e.g. an instrument's display) and read it yourself; wait_for_change (where offered) answers when that part changes, so you need not poll."
             : "",
           s.manifest.traits?.includes("audio/1")
-            ? "This is a microphone: record_audio returns a WAV recording (audio content), a summary with the level and the loudest frequency over time (beeps, tones, a hum) and a spectrogram picture; for more than about 10 s pass timeout_ms of at least seconds × 1000 + 20000. If record_audio has access 'explicit', record only when the user asked for it (confirm: true); if it is 'normal', the user has allowed recordings whenever they help."
+            ? "This is a microphone: record_audio returns a WAV recording (audio content), a summary with the level and the loudest frequency over time (beeps, tones, a hum) and a spectrogram picture; for more than about 10 s pass timeout_ms of at least seconds × 1000 + 20000. If record_audio has access 'explicit', record only when the user asked for it (confirm: true); if it is 'normal' (the default), you may record whenever it helps."
             : "",
           s.manifest.traits?.includes("audio_out/1")
             ? "This device has a signal output (a phone's headset jack): play and sweep run in the background until stop; frequency_response (where offered) measures an audio circuit between the jack's output and its microphone input. The output is AC only, about 1 V at most; mind what is connected."
             : "",
           s.manifest.traits?.includes("bluetooth/1")
-            ? "This device has Bluetooth: scan lists devices nearby, and any of them can be used (ble_services, ble_read, ble_listen; ble_write and serial are writes, explicit by default). Bytes are hex; UUIDs may be short (180f)."
+            ? "This device has Bluetooth: scan lists devices nearby, and any of them can be used (ble_services, ble_read, ble_listen; ble_write and serial are writes). Bytes are hex; UUIDs may be short (180f)."
             : "",
           s.manifest.traits?.includes("measure/1")
             ? "This phone measures on its own (measure/1): measure (waits, up to ~4.5 min; pass timeout_ms of the duration × 1000 + 20000) or measure_start with measure_status / measure_result / measure_stop. Give a preset (measure_presets lists them: stopwatches by sound, shock, camera; drop height; pitch; vibration spectrum; pendulum; spring; elevator; rotation by sound, by camera and flashlight, stroboscope; LED blinking) or your own pipeline of steps (formula, events, timer, stats, frequency, spectrum, slope, smooth, derivative, integral, baseline) over the inputs get_info lists. The phone computes at full rate and returns numbers; ask measure_presets with a name to see a whole pipeline as an example."
@@ -116,7 +116,7 @@ export function createServer(env: Env): McpServer {
     {
       description:
         "Run one of a device's actions (see describe_device). Returns text, JSON (as text) or images. Requests to one device run one at a time. " +
-        "Actions with access 'explicit' (e.g. changing hard limits, or a camera's capture while it is not in free mode) need confirm: true, which you may only set when the user explicitly asked for exactly this in the current conversation. " +
+        "Actions with access 'explicit' (e.g. changing hard limits, or anything the owner set to ask first) need confirm: true, which you may only set when the user explicitly asked for exactly this in the current conversation. " +
         "Actions with access 'dashboard' can only be run by a person in the benchlink dashboard.",
       inputSchema: z.object({
         device_id: deviceIdSchema,

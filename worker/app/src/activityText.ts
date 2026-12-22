@@ -15,7 +15,7 @@ export function foldRuns(rows: AuditRow[]): { row: AuditRow; count: number; olde
   return out;
 }
 
-/** Who made a request: "Dashboard (<login>)", "Claude (<login>)" or "Claude (<login>), raw SCPI". */
+/** Who made a request: "Dashboard (<login>)", "AI agent (<login>)" or "AI agent (<login>), raw SCPI". */
 export function whoText(a: AuditRow): string {
   return callerText(a.caller, a.tool);
 }
