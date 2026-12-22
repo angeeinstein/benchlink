@@ -17,6 +17,8 @@ data class BtDevice(
     val type: String,
     val rssi: Int? = null,
     val paired: Boolean = false,
+    /** Heard in this scan; false: only known because it is paired. */
+    val seen: Boolean = true,
     /** Bluetooth LE: the services it advertises, and its manufacturer data (company id -> hex). */
     val services: List<String> = emptyList(),
     val manufacturer: Map<Int, String> = emptyMap(),
@@ -79,12 +81,16 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
         }
         action(ActionSpec(
             "scan",
-            "Look for Bluetooth devices nearby for a few seconds (LE and classic) and list them with their paired devices: " +
-                "address, name, type, signal (rssi), and the services and manufacturer data an LE device advertises. Any of " +
-                "them can be connected.",
+            "Look for Bluetooth devices nearby for a few seconds (LE and classic) and list them, then the phone's paired devices " +
+                "that were not heard: address, name, type, signal (rssi, null: not known), seen (false: only paired, so perhaps " +
+                "far away or switched off; a paired classic device that is not discoverable is not heard either), and the " +
+                "services and manufacturer data an LE device advertises. Any of them can be connected.",
             buildJsonObject {
                 put("type", "object")
-                putJsonObject("properties") { putJsonObject("seconds") { put("type", "number"); put("minimum", 1); put("maximum", 30); put("description", "default 5") } }
+                putJsonObject("properties") {
+                    putJsonObject("seconds") { put("type", "number"); put("minimum", 1); put("maximum", 30); put("description", "default 5") }
+                    putJsonObject("brief") { put("type", "boolean"); put("description", "only name, address, rssi and seen (default false): short where many devices are around") }
+                }
                 put("additionalProperties", false)
             },
             category = "bluetooth",
@@ -194,7 +200,12 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
         )) { a ->
             val addr = address(a)
             val until = a.strOrNull("until")?.let { unescape(it).toByteArray(Charsets.UTF_8) }
-            bytes(call { bt.serial(addr, dataOf(a), (a.num("read_s") ?: 1.0).coerceIn(0.0, 30.0), until) })
+            val data = dataOf(a)
+            try {
+                bytes(call { bt.serial(addr, data, (a.num("read_s") ?: 1.0).coerceIn(0.0, 30.0), until) })
+            } catch (e: ActionException) {
+                throw if (addr in bt.connected()) e else ActionException(e.message + notSeen(addr))
+            }
         }
         action(ActionSpec(
             "disconnect",
@@ -243,21 +254,40 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
     private suspend fun scan(a: JsonObject): JsonObject {
         bt.problem()?.let { throw ActionException(it) }
         // an instrument of its own (bound) sees only itself, not the phone's surroundings
-        val found = call { bt.scan((a.num("seconds") ?: 5.0).coerceIn(1.0, 30.0)) }.filter { bound == null || it.address.uppercase() == bound }
+        val all = call { bt.scan((a.num("seconds") ?: 5.0).coerceIn(1.0, 30.0)) }
+        lastScan = System.nanoTime() to all.filter { it.seen }.map { it.address.uppercase() }.toSet()
+        val found = all.filter { bound == null || it.address.uppercase() == bound }
+        val brief = (a["brief"] as? JsonPrimitive)?.booleanOrNull == true
         return buildJsonObject {
             put("count", found.size)
+            put("seen", found.count { it.seen })
             putJsonArray("devices") {
-                for (d in found.sortedBy { -(it.rssi ?: -200) }) add(buildJsonObject {
+                for (d in found.sortedWith(compareBy<BtDevice> { !it.seen }.thenByDescending { rssi(it) ?: -200 })) add(buildJsonObject {
                     put("address", d.address)
                     put("name", d.name)
-                    put("type", d.type)
-                    d.rssi?.let { put("rssi", it) }
+                    if (!brief) put("type", d.type)
+                    put("rssi", rssi(d))
+                    put("seen", d.seen)
+                    if (brief) return@buildJsonObject
                     put("paired", d.paired)
                     if (d.services.isNotEmpty()) put("services", JsonArray(d.services.map { JsonPrimitive(it) }))
                     if (d.manufacturer.isNotEmpty()) putJsonObject("manufacturer_data") { for ((id, hex) in d.manufacturer) put("0x%04x".format(id), hex) }
                 })
             }
         }
+    }
+
+    /** The signal in dBm; Bluetooth's 127 means "not available". */
+    private fun rssi(d: BtDevice): Int? = d.rssi?.takeIf { it < 127 }
+
+    /** When the last scan was (nanoTime) and which addresses it heard. */
+    @Volatile private var lastScan: Pair<Long, Set<String>>? = null
+
+    /** For a failed connection: whether the last scan heard [addr], where there was one lately. */
+    private fun notSeen(addr: String): String {
+        val (at, seen) = lastScan ?: return "; a scan shows whether it is near"
+        val s = (System.nanoTime() - at) / 1_000_000_000
+        return if (s > RECENT_SCAN_S || addr in seen) "" else "; the last scan ($s s ago) did not hear it: is it switched on and near?"
     }
 
     private fun address(a: JsonObject): String {
@@ -289,6 +319,8 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
 
     companion object {
         const val MAX_LISTEN_S = 120.0
+        /** A scan older than this says nothing about who is near now. */
+        const val RECENT_SCAN_S = 600
         val ADDRESS_RE = Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
         const val DESCRIPTION = "The phone's Bluetooth: scan for devices in range, and with any of them Bluetooth LE (read, write, notifications) and classic serial (SPP)."
 
@@ -341,6 +373,8 @@ class SimBluetooth : BluetoothSource {
     override suspend fun scan(seconds: Double) = listOf(
         BtDevice(THERMO, "Thermo 1", "le", -60, services = listOf("181a"), manufacturer = mapOf(0x0499 to "01 02")),
         BtDevice(SERIAL, "HC-05", "classic", -70, paired = true),
+        BtDevice(AWAY, "OBD adapter", "classic", null, paired = true, seen = false),
+        BtDevice(WEAK, null, "le", 127),
     )
     override suspend fun services(address: String): List<BtService> {
         open += address
@@ -357,6 +391,7 @@ class SimBluetooth : BluetoothSource {
     override suspend fun listen(address: String, service: String, characteristic: String, seconds: Double, max: Int) =
         List(minOf(max, 3)) { BtNotification(it * 0.5, byteArrayOf((0x30 + it).toByte(), 0x08)) }
     override suspend fun serial(address: String, data: ByteArray?, readS: Double, until: ByteArray?): ByteArray {
+        if (address == AWAY) throw java.io.IOException("$address: serial connection failed")
         open += address
         if (data != null) written += "spp" to data
         return data ?: ByteArray(0)
@@ -367,5 +402,9 @@ class SimBluetooth : BluetoothSource {
     companion object {
         const val THERMO = "A4:C1:38:00:00:01"
         const val SERIAL = "98:D3:31:00:00:02"
+        /** Paired, but not there. */
+        const val AWAY = "00:1D:A5:00:00:03"
+        /** Heard without a known signal strength. */
+        const val WEAK = "5C:F3:70:00:00:04"
     }
 }

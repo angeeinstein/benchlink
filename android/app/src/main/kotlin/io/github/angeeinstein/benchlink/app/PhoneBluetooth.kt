@@ -81,7 +81,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     override suspend fun scan(seconds: Double): List<BtDevice> {
         val a = adapter ?: throw IOException("this phone has no Bluetooth")
         val found = ConcurrentHashMap<String, BtDevice>()
-        for (d in a.bondedDevices.orEmpty()) found[d.address] = BtDevice(d.address, d.name, typeOf(d), paired = true)
+        for (d in a.bondedDevices.orEmpty()) found[d.address] = BtDevice(d.address, d.name, typeOf(d), paired = true, seen = false)
         val le = a.bluetoothLeScanner
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, r: ScanResult) {
@@ -102,7 +102,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
                 val d = i.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
                 val rssi = i.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE).toInt().takeIf { it != Short.MIN_VALUE.toInt() }
                 val old = found[d.address]
-                found[d.address] = (old ?: BtDevice(d.address, d.name, typeOf(d))).copy(name = d.name ?: old?.name, rssi = rssi ?: old?.rssi, type = if (old != null && old.type == "le") "dual" else typeOf(d))
+                found[d.address] = (old ?: BtDevice(d.address, d.name, typeOf(d))).copy(name = d.name ?: old?.name, rssi = rssi ?: old?.rssi, type = if (old != null && old.type == "le") "dual" else typeOf(d), seen = true)
             }
         }
         ctx.registerReceiver(classic, IntentFilter(BluetoothDevice.ACTION_FOUND))

@@ -40,6 +40,12 @@ interface AudioSource {
      */
     suspend fun recordRaw(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray = record(seconds, rate, shouldStop)
 
+    /**
+     * Whether Android gave this app silence in the latest recording (or now, in [stream]) because another
+     * app has the microphone (a phone call, dictation); null: not known (before Android 10).
+     */
+    val silenced: Boolean? get() = null
+
     /** Whether the microphone records at [rate] Hz (Android only promises 44100). */
     fun supportsRate(rate: Int): Boolean = true
 
@@ -94,6 +100,58 @@ class MicrophoneLock {
             longUse = null
             mutex.unlock()
         }
+    }
+}
+
+/**
+ * Finds digital silence: runs of samples that are exactly 0. A microphone always has some noise, so
+ * these are stretches where Android gave the app no sound (another app has the microphone, e.g. in a
+ * phone call; or it is switched off for all apps). Runs shorter than [MIN_S] do not count: some phones
+ * begin a recording with a few zeros. Fed piece by piece, not thread-safe.
+ */
+class SilenceFinder {
+    private val ranges = mutableListOf<Pair<Double, Double>>()
+    private var more = 0
+    private var from = Double.NaN
+    private var until = 0.0
+
+    /** [n] samples of [s], the first at [t] seconds, [dt] apart. */
+    fun add(t: Double, dt: Double, s: ShortArray, n: Int = s.size) {
+        for (i in 0 until n) {
+            if (s[i].toInt() == 0) {
+                if (from.isNaN()) from = t + i * dt
+                until = t + (i + 1) * dt
+            } else if (!from.isNaN()) {
+                close()
+            }
+        }
+    }
+
+    private fun close() {
+        if (until - from >= MIN_S) { if (ranges.size < MAX_RANGES) ranges += from to until else more++ }
+        from = Double.NaN
+    }
+
+    /** The silent stretches so far (seconds), the one still going on included. */
+    fun found(): List<Pair<Double, Double>> = if (!from.isNaN() && until - from >= MIN_S && ranges.size < MAX_RANGES) ranges + (from to until) else ranges.toList()
+
+    /** For a result: nothing without silence, else silenced, silent_ranges_s and what it means. [told]: Android said so itself. */
+    fun json(told: Boolean): JsonObject = buildJsonObject {
+        val f = found()
+        if (f.isEmpty() && !told) return@buildJsonObject
+        put("silenced", true)
+        put("silent_ranges_s", buildJsonArray { for ((a, b) in f) add(buildJsonArray { add(Protocol.num(r3(a))); add(Protocol.num(r3(b))) }) })
+        if (more > 0) put("silent_ranges_more", more)
+        put("silenced_note", if (told) TOLD else ZEROS)
+    }
+
+    private fun r3(v: Double) = Math.round(v * 1000) / 1000.0
+
+    companion object {
+        const val MIN_S = 0.3
+        const val MAX_RANGES = 100
+        const val TOLD = "Android gave benchlink silence instead of sound: another app has the microphone (a phone call, dictation), or it is switched off for all apps"
+        const val ZEROS = "exact digital silence, which a microphone never gives by itself: probably another app had the microphone (a phone call, dictation)"
     }
 }
 
@@ -191,6 +249,8 @@ class MicrophoneDriver(
         if (!level || lock.busy) return null
         val s = lock.useIfFree { source.record(LEVEL_WINDOW_S, LEVEL_RATE) { false } } ?: return null
         if (s.isEmpty()) return null
+        // another app has the microphone: the level is not known, not -120 dBFS
+        if (source.silenced == true) return JsonObject(listOf("sound.level", "sound.peak", "sound.freq").associateWith { kotlinx.serialization.json.JsonNull })
         val freq = Spectrum.tone(s, LEVEL_RATE)?.first
         return buildJsonObject {
             put("sound.level", Protocol.num(round1(dbfs(rms(s, 0, s.size)))))
@@ -209,12 +269,13 @@ class MicrophoneDriver(
         lock.longUse?.let { throw ActionException("the microphone is busy ($it): measure_stop ends a measurement") }
         val stop = stops.get()
         active.incrementAndGet()
+        var told = false
         val samples = try {
             lock.use {
                 if (stops.get() != stop) throw ActionException("the recording was stopped by an emergency stop before it began")
                 recording = true
                 try {
-                    source.record(seconds, rate) { stops.get() != stop }
+                    source.record(seconds, rate) { stops.get() != stop }.also { told = source.silenced == true }
                 } catch (e: ActionException) {
                     throw e
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -229,7 +290,7 @@ class MicrophoneDriver(
             active.decrementAndGet()
         }
         if (samples.isEmpty()) throw ActionException("the microphone gave no sound")
-        val summary = analyze(samples, rate, stopped = samples.size < (seconds * rate).toInt() - rate / 10)
+        val summary = analyze(samples, rate, stopped = samples.size < (seconds * rate).toInt() - rate / 10, silenced = told)
         val out = mutableListOf<JsonObject>()
         if (withAudio) out += Protocol.audio(wav(samples, rate), "audio/wav")
         out += Protocol.jsonContent(summary)
@@ -280,7 +341,7 @@ class MicrophoneDriver(
         }
 
         /** What a model can read from a recording: loudness, the loudest frequencies, and both over time. */
-        fun analyze(s: ShortArray, rate: Int, stopped: Boolean = false): JsonObject {
+        fun analyze(s: ShortArray, rate: Int, stopped: Boolean = false, silenced: Boolean = false): JsonObject {
             val duration = s.size.toDouble() / rate
             val frameS = max(0.02, duration / MAX_FRAMES)
             val hop = max(1, (frameS * rate).roundToInt())
@@ -304,6 +365,7 @@ class MicrophoneDriver(
                 put("clipped_samples", clipped)
                 if (stopped) put("stopped", true)
                 if (peak(s, 0, s.size) == 0.0) put("warning", "only silence (every sample 0): on Android the app gets sound only while its service may use the microphone; open the app once and tap Allow microphone")
+                for ((k, v) in SilenceFinder().apply { add(0.0, 1.0 / rate, s) }.json(silenced)) put(k, v)
                 put("loudest", buildJsonArray {
                     for ((hz, db) in Spectrum.peaks(s, rate, 5)) add(buildJsonObject { put("hz", hz.roundToInt()); put("db", Protocol.num(round1(db))) })
                 })

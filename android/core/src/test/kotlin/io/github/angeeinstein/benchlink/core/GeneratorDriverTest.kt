@@ -65,6 +65,30 @@ class GeneratorDriverTest {
         d.close()
     }
 
+    @Test fun theAnswerSaysWhereTheSoundGoesAndWarns() = runBlocking<Unit> {
+        val sink = SimAudioSink()
+        val d = GeneratorDriver("gen", cfg(), sink)
+        suspend fun play(a: String) = d.handle("play", args(a))[0]["data"]!!.jsonObject
+        fun kotlinx.serialization.json.JsonObject.text(k: String) = this[k]!!.jsonPrimitive.content
+        sink.connected = "bluetooth"
+        play("""{"seconds": 5}""").let { assertEquals("bluetooth", it.text("route")); assertTrue("warning" !in it) }
+        assertEquals("bluetooth", d.handle("get_info", null)[0]["data"]!!.jsonObject.text("route"))
+        assertEquals("speaker", play("""{"seconds": 5, "output": "speaker"}""").text("route"))
+        sink.volume = 0
+        assertTrue("volume is 0" in play("""{"seconds": 5}""").text("warning"))
+        sink.connected = "remote"; sink.volume = 50
+        assertTrue("Android Auto" in play("""{"seconds": 5}""").text("warning"))
+        assertFailsWith<ActionException> { play("""{"output": "the moon"}""") }
+        d.close()
+        // a sound that cannot play is an error now, not only a line in the log
+        val broken = object : AudioSink {
+            override val backend = "sim"
+            override suspend fun play(rate: Int, seconds: Double, output: String, onRoute: (String) -> Unit, fill: (ShortArray) -> Int, shouldStop: () -> Boolean) = throw java.io.IOException("no speaker")
+        }
+        val e = assertFailsWith<ActionException> { GeneratorDriver("gen", cfg(), broken).handle("play", args("{}")) }
+        assertTrue("no speaker" in e.message!!, e.message)
+    }
+
     /** A cable from the output to the microphone input: what was played comes back later and quieter. */
     private class Cable(
         val sink: SimAudioSink,

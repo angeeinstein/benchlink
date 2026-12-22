@@ -28,7 +28,33 @@ the flashlight, so a read-only phone refuses them. Give them either:
 - `preset` (optionally with `params` to change), or
 - `pipeline`, a measurement of your own.
 
-`camera` (`crop`, `focus_m`, `exposure_ev`) sets the camera's area for either.
+`camera` (`crop`, `focus_m`, `exposure_ev`) sets the camera's area for either. `light: true` keeps the
+flashlight on during a camera preset, for dim light.
+
+### Which measurement a result is
+
+Only the latest measurement is kept. Every report has its `run` number, when it `started` (UTC, by the
+phone's clock) and its age in seconds (`age_s`). Pass the `run` that `measure_start` gave you to
+`measure_status`, `measure_result` or `measure_stop`: if another measurement has taken its place, you
+get an error instead of the wrong numbers. If the last start was refused, the report of the
+measurement before it says so in `note`.
+
+### Curves and short events
+
+A curve has at most 400 points unless you ask for more with `max_points` (up to 5000), in the
+pipeline or in `measure`, `measure_status`, `measure_result` and `measure_stop`. A curve with more
+samples than that is averaged. It then says how many samples are in each point (`averaged_over`) and
+how many there were (`samples`). A short shock can disappear in such a mean, so catch it with a step
+(`events`, `stats`), which sees every sample. The phone keeps up to 16384 points per curve, so you can
+ask for the same result again with more points.
+
+### When another app takes the microphone
+
+During a phone call, or while another app takes dictation, Android gives benchlink silence instead of
+sound. A report with a microphone input then has `silenced: true`, the silent stretches in seconds
+(`silent_ranges_s`) and a `silenced_note`. `record_audio` and `frequency_response` report it the same
+way. Android 10 and newer say so themselves; on any version, 0.3 s or more of samples that are exactly
+zero count as silence.
 
 ## A pipeline
 
@@ -56,7 +82,7 @@ the flashlight, so a read-only phone refuses them. Give them either:
 | `duration_s` | How long after the start. |
 | `timeout_s` | The end at the latest, counted from the beginning, including the wait for `start`. Default: `duration_s` (or 60 s without one), plus 60 s with a start condition. |
 | `results` | Formulas computed for the report from params and the steps' outputs. |
-| `record` | Steps or inputs to keep as curves (at most 8), thinned to `max_points` (default 400). |
+| `record` | Steps or inputs to keep as curves (at most 8), averaged down to `max_points` (default 400, at most 5000). |
 | `rate_hz` | The sensors' rate at least: default 100, at most 200 (phones often deliver more; every reading counts). |
 | `mic` | `sample_rate` (default 16000) and `window_ms` (default 10: one `mic` sample per window; 1 for a stopwatch). |
 | `camera` | `crop` `{x, y, w, h}` (fractions of the picture as `capture` shows it), `focus_m`, `exposure_ev`. |
@@ -94,7 +120,7 @@ are read as `id.output` (`period.period_s`).
 | `smooth` | `input`, `tau_s` (default 0.1) or `window_s` | Exponential smoothing, or the mean over the window (at most 65536 samples). |
 | `derivative` | `input` | Change per second. |
 | `integral` | `input` | Sum over time since the start. |
-| `baseline` | `input`, `seconds` (default 1) | The mean over its first seconds (from its first sample after the start), then fixed (a reference). Output `ready`. |
+| `baseline` | `input`, `seconds` (default 1) | The mean over its first seconds (from its first sample after the start), then fixed (a reference). Outputs `ready` and `std` (the noise during that time). |
 | `stats` | `input` | Since the start: `mean` (the value), `min`, `max`, `pp`, `std`, `rms`, `count`, `first`, `last`. |
 | `events` | `input`, `above`, `below` (default `above`), `edge` (`rising`, `falling`, `both`), `min_gap_s` | Threshold crossings with hysteresis, timed between samples: `count` (the value), `first`, `last`, `last_interval`, `interval_mean`, `interval_median`, `interval_std`, `interval_min`, `interval_max`, `rate_hz` (all over every event; the median over the newest 100000); the report lists the newest times. |
 | `timer` | `start`, `stop` (events steps; the same one pairs 1-2, 3-4, ...) | Durations: `last` (the value), `first`, `count`, `mean`, `min`, `max`. |
@@ -108,6 +134,7 @@ are read as `id.output` (`period.period_s`).
 - True is 1, false is 0. A missing value is NaN, and comparisons with it are false.
 - Functions: `sqrt abs sin cos tan asin acos atan atan2 exp ln log10 log2 pow floor ceil round sign min max hypot clamp deg rad valid or_else between height`.
 - `height(p, p0)` gives metres from the pressures in hPa.
+- A step cannot have the name of a function or a constant: call it `h`, not `height`.
 - Constants: `pi`, `e`, `g0` (9.80665) and `nan`.
 - Formulas have no loops and no assignment, so a formula always finishes at once.
 
@@ -116,10 +143,15 @@ are read as `id.output` (`period.period_s`).
 `measure_presets` lists them with their params, and `measure_presets` with a name shows a whole
 pipeline:
 - **Stopwatches:** `stopwatch_sound` (claps), `stopwatch_motion` (taps) and `stopwatch_camera` (something passing a part of the picture).
+  - `stopwatch_sound` counts sounds less than 0.3 s apart as one, because a clap echoes in a room. Lower
+    `min_gap_s` to time something shorter.
+  - `stopwatch_camera` compares the brightness with its first half second: `change` is a share of it
+    (default 0.06, 6 %), and never less than 6 times the noise. The result shows the change it needed.
 - **`drop_height`:** free-fall time gives the height.
 - **`sound_frequency`, `vibration_spectrum`.**
 - **`pendulum`** (with g from the length) and **`spring`** (with the spring constant from the mass).
-- **`elevator`:** height and speed from the air pressure.
+- **`elevator`:** height and speed from the air pressure, for a ride of up to about a minute (see the
+  limits).
 - **Rotation speed:**
   - `rotation_sound`: blade-pass frequency.
   - `rotation_optical`: the flashlight and the camera count a mark, up to about 15 turns a second.
@@ -133,6 +165,12 @@ pipeline:
   inputs (a sound against a camera frame), expect some milliseconds to tens of milliseconds. A
   step keeps at most the newest 131072 samples (`frequency`, `spectrum`, `slope`): about 11 minutes
   at 200 a second, 8 s of sound at 16 kHz.
+- **Air pressure:** short changes of height work well, but not height over minutes. On a phone tested,
+  the reading drifted by several hPa within minutes while the phone lay still, apparently with its
+  temperature, and was about 50 hPa too low. 1 hPa is about 8 m. Another app showed the same raw
+  values, so this is the sensor. A measurement of the pressure therefore reports the battery's
+  temperature at its start and end (`battery_temp_c`): with a change of more than a degree or so, do
+  not trust slow changes.
 - **Light sensor:** most phones report it only when it changes, a few times a second.
 - **Camera:** about 30 frames a second, so rotations above 15 turns a second alias.
 - **Flashlight:** blinks at most about 20 times a second, with some jitter; the `flash` input has the

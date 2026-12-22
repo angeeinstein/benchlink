@@ -116,6 +116,59 @@ class MeasureDriverTest {
         assertEquals("emergency stop", call("measure_result")["ended_by"]!!.jsonPrimitive.content)
     }
 
+    @Test fun aResultSaysWhichMeasurementItIs() = runBlocking<Unit> {
+        phone.start()
+        val pipeline = """{"pipeline": {"steps": [{"id": "z", "formula": "acc.z"}], "duration_s": 0.3, "record": ["z"]}}"""
+        val run = call("measure_start", pipeline).also { assertTrue("T" in it["started"]!!.jsonPrimitive.content) }.d("run").toInt()
+        val r = call("measure_result", """{"wait_s": 5, "run": $run, "max_points": 10}""")
+        assertEquals(run, r.d("run").toInt())
+        assertTrue(r.d("age_s") >= 0.3)
+        assertTrue(r.obj("curves", "z")["v"]!!.jsonArray.size <= 10)
+        assertTrue("note" !in r)
+        // a refused start, then a result: it says that this is the measurement before
+        assertFailsWith<ActionException> { call("measure_start", """{"pipeline": {"steps": [{"id": "height", "formula": "acc.z"}], "duration_s": 1}}""") }
+        val old = call("measure_result")
+        assertEquals(run, old.d("run").toInt())
+        assertTrue("before the last start" in old["note"]!!.jsonPrimitive.content && "formula function" in old["note"]!!.jsonPrimitive.content, old["note"].toString())
+        val e = assertFailsWith<ActionException> { call("measure_result", """{"run": ${run + 1}}""") }
+        assertTrue("only the latest" in e.message!!, e.message)
+        assertTrue("note" !in call("measure", pipeline))
+    }
+
+    @Test fun lightForACameraPreset() = runBlocking<Unit> {
+        fun msg(a: String) = assertFailsWith<ActionException> { runBlocking { call("measure", a) } }.message!!
+        assertTrue("does not share" in msg("""{"preset": "stopwatch_camera", "light": true}""")) // the simulated camera has no light
+        assertTrue("does not use the camera" in msg("""{"preset": "pendulum", "light": true}"""))
+        assertTrue("pipeline's own light" in msg("""{"pipeline": {"steps": [{"id": "a", "formula": "acc.x"}], "duration_s": 1}, "light": true}"""))
+    }
+
+    @Test fun aMicrophoneTakenByAnotherAppIsReported() = runBlocking<Unit> {
+        // sound for 0.5 s, then a phone call: zeros
+        val taken = object : AudioSource {
+            override val backend = "sim"
+            override var silenced: Boolean? = false
+            override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean) = ShortArray(0)
+            override suspend fun stream(rate: Int, shouldStop: () -> Boolean, chunk: (ShortArray, Int) -> Unit) {
+                val buf = ShortArray(rate / 50)
+                var k = 0
+                while (!shouldStop()) {
+                    delay(20)
+                    silenced = k >= 25
+                    for (i in buf.indices) buf[i] = if (k >= 25) 0 else (1000 + i % 7).toShort()
+                    k++
+                    chunk(buf, buf.size)
+                }
+            }
+        }
+        val d = MeasureDriver("m", DeviceConfig("m", "k", "measure", JsonObject(emptyMap())), null, taken, MicrophoneLock(), null)
+        val r = d.handle("measure", args("""{"pipeline": {"steps": [{"id": "s", "type": "stats", "input": "mic.level"}], "duration_s": 1.5}}"""))[0]["data"]!!.jsonObject
+        assertEquals(true, r["silenced"]!!.jsonPrimitive.boolean)
+        val range = r["silent_ranges_s"]!!.jsonArray.single().jsonArray.map { it.jsonPrimitive.double }
+        assertEquals(1.0, range[1] - range[0], 0.15)
+        assertTrue("another app has the microphone" in r["silenced_note"]!!.jsonPrimitive.content)
+        d.close()
+    }
+
     @Test fun mistakesAreRefusedBeforeMeasuring() = runBlocking<Unit> {
         phone.start()
         fun msg(a: String) = assertFailsWith<ActionException> { runBlocking { call("measure", a) } }.message!!

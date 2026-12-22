@@ -27,9 +27,23 @@ class BluetoothDriverTest {
         val d = BluetoothDriver("bt", cfg(), SimBluetooth())
         val r = data(d.handle("scan", args("""{"seconds": 1}""")))
         val devs = r["devices"]!!.jsonArray.map { it.jsonObject }
-        assertEquals(listOf(thermo, serial), devs.map { it["address"]!!.jsonPrimitive.content })
+        // heard ones first (strongest first, unknown strength last), then those only paired
+        assertEquals(listOf(thermo, serial, SimBluetooth.WEAK, SimBluetooth.AWAY), devs.map { it["address"]!!.jsonPrimitive.content })
+        assertEquals(listOf(true, true, true, false), devs.map { it["seen"]!!.jsonPrimitive.boolean })
+        assertEquals(kotlinx.serialization.json.JsonNull, devs[2]["rssi"]) // Bluetooth's 127: not available
+        assertEquals(3, r["seen"]!!.jsonPrimitive.int)
+        val brief = data(d.handle("scan", args("""{"seconds": 1, "brief": true}""")))["devices"]!!.jsonArray
+        assertEquals(setOf("address", "name", "rssi", "seen"), brief[0].jsonObject.keys)
         assertTrue(devs.none { "allowed" in it })
         assertEquals("01 02", devs[0]["manufacturer_data"]!!.jsonObject["0x0499"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun aFailedConnectionSaysThatTheDeviceWasNotHeard() = runBlocking<Unit> {
+        val d = BluetoothDriver("bt", cfg(), SimBluetooth())
+        fun error() = assertFailsWith<ActionException> { runBlocking { d.handle("serial", args("""{"address": "${SimBluetooth.AWAY}", "text": "ATZ"}""")) } }.message!!
+        assertTrue("a scan shows" in error(), error())
+        d.handle("scan", args("""{"seconds": 1}"""))
+        assertTrue("did not hear it" in error(), error())
     }
 
     @Test fun anyDeviceInRangeCanBeUsedButTheAddressIsChecked() = runBlocking<Unit> {

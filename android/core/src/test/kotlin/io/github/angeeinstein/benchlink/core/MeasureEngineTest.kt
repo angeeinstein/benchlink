@@ -183,6 +183,60 @@ class MeasureEngineTest {
         assertTrue("reads no input" in err("""{"duration_s": 3}"""))
     }
 
+    @Test fun anUnusableStepIdSaysWhy() {
+        fun err(id: String) = assertFailsWith<MeasureException> { MeasureEngine(spec("""{"params": {"L": 1}, "steps": [{"id": "$id", "formula": "light"}]}"""), inputs) }.message!!
+        assertTrue("name of a formula function" in err("height"), err("height"))
+        assertTrue("name of a constant" in err("pi"))
+        assertTrue("name of a time" in err("elapsed"))
+        assertTrue("a param has this name" in err("L"))
+        assertTrue("an input has this name" in err("acc"))
+        assertTrue("only letters" in err("my step"))
+    }
+
+    @Test fun aThinnedCurveSaysSoAndMorePointsCanBeAskedFor() {
+        // 380 s at 100 a second, with a pothole of 0.1 s
+        val e = MeasureEngine(spec("""{"steps": [{"id": "a", "formula": "acc.z"}], "duration_s": 380, "record": ["a"]}"""), inputs)
+        for (i in 0 until 38000) e.feed("acc", i / 100.0, doubleArrayOf(0.0, 0.0, if (i in 20000 until 20010) 30.0 else 10.0))
+        fun curve(points: Int?) = (if (points == null) e.report(true) else e.report(true, points))["curves"]!!.jsonObject["a"]!!.jsonObject
+        fun max(c: JsonObject) = c["v"]!!.jsonArray.maxOf { it.jsonPrimitive.double }
+        val few = curve(null)
+        assertTrue(few["v"]!!.jsonArray.size in 200..400)
+        assertEquals(38000, few["samples"]!!.jsonPrimitive.double.toInt())
+        val per = few["averaged_over"]!!.jsonPrimitive.double
+        assertEquals(38000.0, per * few["v"]!!.jsonArray.size, 2 * per)
+        assertTrue(max(few) < 14)
+        val many = curve(5000)
+        assertTrue(many["v"]!!.jsonArray.size in 2500..5000)
+        assertTrue(max(many) > 20, "the pothole shows: ${max(many)}")
+        // every sample counts in the means, none is dropped
+        assertEquals(10 + 20 * 10 / 38000.0, many["v"]!!.jsonArray.map { it.jsonPrimitive.double }.average(), 0.002)
+        // not thinned: nothing said
+        val short = MeasureEngine(spec("""{"steps": [{"id": "a", "formula": "acc.z"}], "duration_s": 1, "record": ["a"]}"""), inputs)
+        for (i in 0..100) short.feed("acc", i / 100.0, doubleArrayOf(0.0, 0.0, 9.8))
+        assertTrue("averaged_over" !in short.report(true)["curves"]!!.jsonObject["a"]!!.jsonObject)
+    }
+
+    @Test fun theCameraStopwatchAlsoWorksInDimLight() {
+        fun run(level: Double, noise: Double, dip: Double): MeasureEngine {
+            val e = MeasureEngine(MeasurePresets.get("stopwatch_camera")!!.withParams(spec("""{"max_wait_s": 15}""")), mapOf("cam" to listOf("cam.bright", "cam.motion", "cam.r", "cam.g", "cam.b")))
+            val rnd = java.util.Random(4)
+            for (i in 0 until 600) {
+                val t = i / 30.0
+                val hand = t in 5.0..5.4 || t in 8.0..8.4
+                e.feed("cam", t, doubleArrayOf(level + noise * rnd.nextGaussian() - if (hand) dip else 0.0, 0.0, 0.0, 0.0, 0.0))
+                if (e.state == MeasureEngine.State.DONE) break
+            }
+            return e
+        }
+        // a hand in dim light: only 0.04 darker (the user's test on the phone)
+        for ((level, noise) in listOf(0.4 to 0.002, 0.15 to 0.001)) {
+            val r = run(level, noise, 0.04).report(false)["results"]!!.jsonObject
+            assertEquals(3.0, r["seconds"]!!.jsonPrimitive.double, 0.05, "at $level")
+        }
+        // noise alone starts nothing
+        assertEquals("timeout", run(0.05, 0.004, 0.0).reason)
+    }
+
     @Test fun formulasMixClocksBySampleAndHold() {
         // a formula on the accelerometer's clock reads the newest light value
         val e = MeasureEngine(spec("""{

@@ -81,6 +81,9 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     private val lightOn = SensorKind.LIGHT in avail && want("light")
     private val pressureOn = SensorKind.PRESSURE in avail && want("pressure")
     private val batteryOn = want("battery")
+
+    /** The battery's temperature in °C, where the phone tells it (for a measurement's report). */
+    fun batteryTemp(): Double? = source.battery().second
     private val lock = Any()
 
     // newest readings and what is computed from them (guarded by lock)

@@ -110,6 +110,9 @@ beeper's pattern, a relay clicking, a motor's hum, a tone it should decode.
   plus `tones`: stretches where one frequency stays clearly above the quiet parts
   (`start_s`, `end_s`, `hz`, `db`), e.g. the beeps of a beeper. The spectrogram shows time left to
   right and frequency bottom to top (a faint line every 500, 1000 or 2000 Hz).
+- `silenced: true` with `silent_ranges_s` (`[[from, to], ...]` in seconds) and `silenced_note`: the
+  phone gave digital silence instead of sound, because another app had the microphone (a phone call,
+  dictation). The level telemetry is null meanwhile.
 - MCP clients get the WAV as audio content (5 MiB at most: 30 s at 48 kHz is about 2.9 MB); a client
   that cannot play it still has the summary and the picture.
 - Optional telemetry (`level = true` in the device's options): `sound.level` and `sound.peak`
@@ -125,11 +128,17 @@ phone's media volume (the owner sets it).
 
 | Action | Access | Arguments | Result |
 |---|---|---|---|
-| `play` | normal, mutating, category `generator` | `waveform`? (sine, square, triangle, noise), `frequency_hz`?, `level`? (0..1), `channel`? (both, left, right), `seconds`? (up to 600) | `{"playing": true, ...}` at once; it plays on in the background |
-| `sweep` | as `play` | `from_hz`?, `to_hz`?, `log`? (default true), `level`?, `channel`?, `seconds`? | as `play` |
+| `play` | normal, mutating, category `generator` | `waveform`? (sine, square, triangle, noise), `frequency_hz`?, `level`? (0..1), `channel`? (both, left, right), `seconds`? (up to 600), `output`? (default, speaker) | `{"playing": true, "route", "media_volume_percent", "warning"?, ...}` once it begins; it plays on in the background |
+| `sweep` | as `play` | `from_hz`?, `to_hz`?, `log`? (default true), `level`?, `channel`?, `seconds`?, `output`? | as `play` |
 | `stop` | normal, mutating | none | `{"stopped": bool}` |
-| `frequency_response` (only with the microphone shared too) | **explicit** (`access_min` normal), mutating (it plays), kept in the history, category `microphone`: it records | `from_hz`?, `to_hz`?, `points`? (3..60), `level`?, `channel`? | `{"points": [{"f_hz", "level_dbfs", "relative_db", "noise_dbfs"}], "latency_ms", "warning"?, ...}` |
-| `get_info` | normal | none | what plays, `route` (headset, usb, bluetooth, speaker), `media_volume_percent` |
+| `frequency_response` (only with the microphone shared too) | **explicit** (`access_min` normal), mutating (it plays), kept in the history, category `microphone`: it records | `from_hz`?, `to_hz`?, `points`? (3..60), `level`?, `channel`?, `output`? | `{"points": [{"f_hz", "level_dbfs", "relative_db", "noise_dbfs"}], "latency_ms", "route", "media_volume_percent", "warning"?, "output_warning"?, "silenced"?, ...}` |
+| `get_info` | normal | none | what plays, `route`, `media_volume_percent` |
+
+`route` is where Android really sends the sound: `headset`, `usb`, `bluetooth`, `speaker`, `car`, `hdmi`,
+or `remote` when another app takes it (Android Auto, screen casting); null where the phone does not
+say. A `warning` says when the media volume is 0 or the sound goes somewhere it may not be heard.
+`output: "speaker"` asks for the phone's own speaker (Android 6 or newer) while something else is
+connected; the route in the answer shows whether Android followed.
 
 `emergency_stop` stops the output. `frequency_response` plays a short marker tone (in the middle of
 the range) and then a tone at each frequency while the microphone input records, without the
@@ -147,13 +156,19 @@ consent); every action is in the category `bluetooth`.
 
 | Action | Access | Arguments | Result |
 |---|---|---|---|
-| `scan` | normal | `seconds`? (1..30) | `{"devices": [{"address", "name", "type", "rssi", "paired", "services"?, "manufacturer_data"?}]}` |
+| `scan` | normal | `seconds`? (1..30), `brief`? | `{"count", "seen", "devices": [{"address", "name", "type", "rssi", "seen", "paired", "services"?, "manufacturer_data"?}]}`; with `brief` only `address`, `name`, `rssi`, `seen` |
 | `ble_services` | normal | `address` | `{"services": [{"uuid", "characteristics": [{"uuid", "properties"}]}]}` |
 | `ble_read` | normal | `address`, `service`, `characteristic` | `{"bytes", "hex", "text"?}` |
 | `ble_write` | **explicit** (`access_min` normal), mutating | `address`, `service`, `characteristic`, `hex` or `text`, `with_response`? | `{"written": n}` |
 | `ble_listen` | normal | `address`, `service`, `characteristic`, `seconds`?, `max`? | `{"notifications": [{"t_s", "hex", "text"?}]}` |
 | `serial` (classic SPP) | **explicit** (`access_min` normal), mutating | `address`, `hex` or `text`?, `read_s`?, `until`? | what came back: `{"bytes", "hex", "text"?}`; the connection stays open |
 | `disconnect` | normal | `address`? (none: all) | `{"connected": [...]}` |
+
+`scan` lists the devices it heard, strongest first, then those that are only paired with the phone
+(`seen: false`). Not heard does not always mean not there: a paired classic device that is not
+discoverable, or is connected to something else, does not answer a scan. `rssi` is null where the
+phone does not know it. When `serial` cannot connect, the error says whether the last scan heard the
+device.
 
 A Bluetooth LE device added as an instrument of its own (the app's *Add as instrument*, options
 `address`) offers the same actions for that one address only: `address` may be left out, another
@@ -174,11 +189,11 @@ returns numbers and curves. The whole reference is [docs/MEASURE.md](../MEASURE.
 
 | Action | Access | Arguments | Result |
 |---|---|---|---|
-| `measure` | normal, mutating (it may switch the flashlight), category `measure` | `preset` + `params`?, or `pipeline`; `camera`? | the report: `state`, `ended_by`, `steps`, `results`, `inputs`, `curves`, `warnings`? |
-| `measure_start` | as `measure` | as `measure` | `{"run", "state": "started", "inputs", "ends_after_s"}` at once |
-| `measure_status` | normal | `curves`? | the report so far |
-| `measure_result` | normal | `wait_s`? | the report with curves |
-| `measure_stop` | normal, mutating | none | the report with curves |
+| `measure` | normal, mutating (it may switch the flashlight), category `measure` | `preset` + `params`? + `light`?, or `pipeline`; `camera`?, `max_points`? | the report: `run`, `started`, `age_s`, `state`, `ended_by`, `steps`, `results`, `inputs`, `curves`, `warnings`?, `silenced`? |
+| `measure_start` | as `measure` | as `measure`, without `max_points` | `{"run", "started", "state": "started", "inputs", "ends_after_s"}` at once |
+| `measure_status` | normal | `curves`?, `run`?, `max_points`? | the report so far |
+| `measure_result` | normal | `wait_s`?, `run`?, `max_points`? | the report with curves |
+| `measure_stop` | normal, mutating | `run`?, `max_points`? | the report with curves |
 | `measure_presets` | normal | `name`? | the presets (with `name`: one with its pipeline) |
 
 `emergency_stop` ends the measurement and switches its flashlight off.

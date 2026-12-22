@@ -106,6 +106,8 @@ interface Pending {
   resolve: (r: Omit<DeviceResult, "duration_ms">) => void;
   assembler?: ChunkAssembler;
   head?: { ok: boolean; error?: string };
+  /** A reading action: sent once more if a new connection of the device replaces the one it went to. */
+  again?: { args: Record<string, unknown>; by?: RequestBy; deadline: number };
 }
 
 interface Job {
@@ -427,9 +429,10 @@ export class DeviceHub extends DurableObject<Env> {
         await this.storeEvent("connection_replaced", { previous_agent: before, new_agent: now }, "info");
       }
     }
+    const earlier = (await this.ctx.storage.get<Manifest>("manifest")) ?? null;
     for (const other of this.deviceSockets()) {
       if (other === ws) continue;
-      this.failPendingFor(other, "device connection was replaced by a new one");
+      this.replacePendingFor(other, ws, earlier, manifest);
       this.closeWith(other, CLOSE.REPLACED, "replaced by a newer connection");
     }
 
@@ -464,6 +467,7 @@ export class DeviceHub extends DurableObject<Env> {
     });
     // a page watches already (e.g. the device reconnected): live rate from the start
     if (att.liveOk && this.liveSockets(true).length) this.sendJson(ws, { type: "telemetry_live", on: true, period_s: LIVE_PERIOD_S, for_s: LIVE_LEASE_S });
+    this.sendAgain(ws);
     this.pushState(); // online, perhaps with other actions
     await this.scheduleAlarm(Date.now() + ALARM_INTERVAL_MS);
     try {
@@ -811,7 +815,7 @@ export class DeviceHub extends DurableObject<Env> {
       }
       const sock = this.activeSocket();
       if (!sock) return fail(`device '${input.deviceId}' went offline`);
-      return this.send(sock, input.action, args, timeout, requestBy(input));
+      return this.send(sock, input.action, args, timeout, requestBy(input), !mutating && input.action !== "scpi");
     });
   }
 
@@ -1167,7 +1171,7 @@ export class DeviceHub extends DurableObject<Env> {
     }
   }
 
-  private send(ws: WebSocket, action: string, args: Record<string, unknown>, timeoutMs: number, by?: RequestBy): Promise<Omit<DeviceResult, "duration_ms">> {
+  private send(ws: WebSocket, action: string, args: Record<string, unknown>, timeoutMs: number, by?: RequestBy, repeatable = false): Promise<Omit<DeviceResult, "duration_ms">> {
     const id = randomId();
     return new Promise((resolve) => {
       const p: Pending = {
@@ -1176,11 +1180,13 @@ export class DeviceHub extends DurableObject<Env> {
         ws,
         resolve,
         timer: setTimeout(() => {
-          if (!this.pending.has(id)) return;
-          this.pending.delete(id);
-          this.sendJson(ws, { type: "cancel", id, reason: "timeout" });
+          // the request may have moved to a new connection meanwhile, under a new id
+          if (!this.pending.has(p.id)) return;
+          this.pending.delete(p.id);
+          this.sendJson(p.ws, { type: "cancel", id: p.id, reason: "timeout" });
           resolve(fail(`timeout: no complete response from the device within ${timeoutMs} ms`));
         }, timeoutMs),
+        ...(repeatable ? { again: { args, by, deadline: Date.now() + timeoutMs } } : {}),
       };
       this.pending.set(id, p);
       try {
@@ -1201,6 +1207,39 @@ export class DeviceHub extends DurableObject<Env> {
   private failPendingFor(ws: WebSocket, error: string): void {
     for (const p of [...this.pending.values()]) {
       if (p.ws === ws) this.finish(p, fail(error));
+    }
+  }
+
+  /**
+   * A new connection replaces [old]: usually the same device after a network change, whose old
+   * connection only looked alive. Its reading actions move to [ws], once each, and go out after the
+   * welcome (sendAgain); what changes something is not repeated, since it may have run.
+   */
+  private replacePendingFor(old: WebSocket, ws: WebSocket, earlier: Manifest | null, manifest: Manifest): void {
+    for (const p of [...this.pending.values()]) {
+      if (p.ws !== old) continue;
+      // the same action still, with the access the caller was checked against
+      const spec = manifest.actions.find((a) => a.name === p.action);
+      const was = earlier?.actions.find((a) => a.name === p.action);
+      if (p.again && spec && was && !spec.mutating && spec.access === was.access && spec.access_min === was.access_min) {
+        this.pending.delete(p.id);
+        p.id = randomId();
+        p.ws = ws;
+        p.assembler = undefined;
+        p.head = undefined;
+        this.pending.set(p.id, p);
+      } else {
+        this.finish(p, fail(`the device reconnected while '${p.action}' was on its way, so its answer is lost: it may or may not have run. Check the device's state, then try again`));
+      }
+    }
+  }
+
+  private sendAgain(ws: WebSocket): void {
+    for (const p of [...this.pending.values()]) {
+      if (p.ws !== ws || !p.again) continue;
+      const { args, by, deadline } = p.again;
+      p.again = undefined; // once: two agents with one key would pass it back and forth
+      this.sendJson(ws, { type: "request", id: p.id, action: p.action, args, timeout_ms: Math.max(100, deadline - Date.now()), ...(by ? { by } : {}) });
     }
   }
 

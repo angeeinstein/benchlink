@@ -21,7 +21,7 @@ Keywords: **must**, **should** and **may** have their usual meaning.
 | Binary frames | not used; the hub closes the connection with `4400` if it receives one |
 | Max frame size, device → hub | 256 KiB (the hub closes with `4413` on larger frames) |
 | Max frame size, hub → device | 64 KiB (requests are small) |
-| Connections per device | one; a new authenticated connection for the same device replaces the old one (the hub records the event `connection_replaced` with both agent versions: level `warning` if they differ, else `info`) |
+| Connections per device | one; a new authenticated connection for the same device replaces the old one (the hub records the event `connection_replaced` with both agent versions: level `warning` if they differ, else `info`). Requests that were on their way go over as below |
 
 Every message has a string field `type`. Field names are `snake_case`.
 
@@ -180,10 +180,16 @@ hubs that do not know the field ignore it.
 | `actions[].name` | string | `[a-z][a-z0-9_]*`, max 64 characters, unique |
 | `actions[].description` | string | shown to the model |
 | `actions[].input_schema` | object | JSON Schema (draft 2020-12 subset) for `args`; `{"type":"object"}` if none |
-| `actions[].mutating` | bool | true if the action changes the instrument state; refused when the device is read-only |
+| `actions[].mutating` | bool | true if the action changes the instrument state; refused when the device is read-only. An action that is not mutating may be sent twice, see below |
 
 The whole manifest must be at most **64 KiB** when serialized. The hub stores the latest manifest it
 received; a reconnect with a different manifest replaces it.
+
+**Requests during a reconnect.** A device that changes its network connects again while the hub still
+thinks the old connection is alive. A request sent into the old connection gets no answer there. When
+the new connection has its `welcome`, the hub sends such a request once more, with a new `id` and the
+time that is left, if its action is not `mutating` and the new manifest has it with the same access.
+Any other request (a `mutating` action, `scpi`) fails with an error that says it may or may not have run.
 
 Every device **must** implement the action `emergency_stop` and list it in `actions` with
 `mutating: true`. It must be safe to call at any time and must bring the device into its safe
