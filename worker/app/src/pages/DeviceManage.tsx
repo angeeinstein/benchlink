@@ -46,7 +46,7 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
   const categories = [...new Set(actions.map((a) => a.category).filter((c): c is string => !!c))];
   const others = actions.filter((a) => !a.category);
   // beside categories (a phone) only where something in it could be the AI agents' to change: not for get_info alone
-  const rest = !!d.manifest && (d.manifest.supports_scpi || (categories.length ? others.some((a) => a.mutating && !["dashboard", "none"].includes(a.access_min ?? a.access_default ?? a.access ?? "normal")) || REST in (d.category_access ?? {}) : others.length > 0));
+  const rest = !!d.manifest && (d.manifest.supports_scpi || (categories.length ? others.some((a) => a.mutating && !["dashboard", "none"].includes(a.access_min ?? a.access_default ?? a.access ?? "normal")) || others.some((a) => a.access_default) || REST in (d.category_access ?? {}) : others.length > 0));
 
   return (
     <section class="card manage" id="manage">
@@ -65,7 +65,7 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
           <h3>AI agents</h3>
           <p class="mut small">What AI agents (Claude or any other MCP client) may use. You, in this dashboard, may always use everything. The emergency stop always works.</p>
           {categories.map((c) => <CategoryRow id={id} category={c} label={CATEGORY_LABEL[c] ?? human(c)} actions={actions.filter((a) => a.category === c)} set={d.category_access?.[c]} onDone={done} />)}
-          {rest && <CategoryRow id={id} category={REST} label={categories.length ? "Everything else" : "This device"} actions={others} set={d.category_access?.[REST]} scpi={!!d.manifest?.supports_scpi} onDone={done} />}
+          {rest && <CategoryRow id={id} category={REST} label={categories.length ? "Everything else" : "This device"} actions={others} set={d.category_access?.[REST]} scpi={d.manifest?.supports_scpi ? d.scpi_access ?? "normal" : undefined} onDone={done} />}
         </div>
       )}
 
@@ -97,16 +97,16 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
 const CATEGORY_LABEL: Record<string, string> = { camera: "Camera", microphone: "Microphone", sensors: "Sensors", location: "Position (GPS)", generator: "Sound output", bluetooth: "Bluetooth", measure: "Measurements" };
 
 /** One choice for AI agents: everything of a kind (e.g. the camera), or an instrument as a whole. */
-function CategoryRow({ id, category, label, actions, set, scpi, onDone }: { id: string; category: string; label: string; actions: ActionSpec[]; set?: Access; scpi?: boolean; onDone: (r: { ok: boolean; error?: string }, text: string) => void }) {
+function CategoryRow({ id, category, label, actions, set, scpi, onDone }: { id: string; category: string; label: string; actions: ActionSpec[]; set?: Access; scpi?: Access; onDone: (r: { ok: boolean; error?: string }, text: string) => void }) {
+  const floor = (a: ActionSpec) => a.access_min ?? a.access_default ?? a.access ?? "normal";
   // set one by one in an earlier version, or by the camera's switch on a device without categories
-  const value = set ?? (actions.some((a) => a.access_default) ? "custom" : "normal");
+  const value = set ?? (actions.some((a) => (a.access ?? "normal") !== floor(a)) || (scpi && scpi !== "normal") ? "custom" : "normal");
   async function change(v: string) {
     if (v === "custom") return;
     // free is the default: nothing stored for it
     const r = await api.setCategoryAccess(id, category, v === "normal" ? null : (v as Access));
     onDone(r, `${label}, for AI agents: ${LABEL[v as Access]}.`);
   }
-  const floor = (a: ActionSpec) => a.access_min ?? a.access_default ?? a.access ?? "normal";
   const strict = actions.filter((a) => floor(a) !== "normal");
   const help = value === "explicit" && category === REST ? "Reading stays free; anything that changes the instrument only when you ask for it."
     : value === "explicit" ? "Only when you ask for it in the conversation."

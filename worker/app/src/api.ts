@@ -39,6 +39,8 @@ export interface DeviceDetail {
   manifest: Manifest | null;
   /** The owner's setting per category where one is set for the whole category (camera, microphone, ...). */
   category_access?: Record<string, Access>;
+  /** Raw SCPI for AI agents: part of an instrument's one choice. */
+  scpi_access?: Access;
   telemetry_latest: { t: string; values: Record<string, number | null> } | null;
   last_alert: Alert | null;
   last_image_id: number | null;

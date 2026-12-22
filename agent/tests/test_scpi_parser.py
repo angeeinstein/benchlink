@@ -88,7 +88,7 @@ class QueryCheckTest(unittest.TestCase):
             self.assertTrue(is_query(c), c)
 
     def test_non_queries(self):
-        for c in [":RUN", "*RST", ":WAV:SOUR CHAN1", "*IDN?;:RUN", ":RUN;*IDN?", "", "  ", ";", "*IDN?;", "*IDN?\x00", ":RUN\r*IDN?", "?"[:0]]:
+        for c in [":RUN", "*RST", ":WAV:SOUR CHAN1", "*IDN?;:RUN", ":RUN;*IDN?", "", "  ", ";", "*IDN?;", "*IDN?\x00", ":RUN\r*IDN?", '*IDN? ";:RUN', "*IDN? ';:RUN"]:
             self.assertFalse(is_query(c), repr(c))
 
     def test_newline_separated_commands_are_not_queries(self):

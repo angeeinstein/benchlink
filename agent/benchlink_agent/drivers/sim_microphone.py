@@ -1,7 +1,7 @@
 """Simulated microphone: 0.2 s beeps every 0.5 s over quiet noise, entirely in the agent.
 
 The same actions and access levels as the Android app's `microphone` driver (record_audio is
-explicit until the owner allows free mode), for trying the hub, the MCP tools and the dashboard's
+free for AI agents unless the owner chooses otherwise), for trying the hub, the MCP tools and the dashboard's
 player without a phone. The real thing, with the spectrogram, is the app's driver (android/README.md).
 
 agent.toml:

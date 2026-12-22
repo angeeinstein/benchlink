@@ -1,7 +1,7 @@
 // Access per category (camera, microphone, sensors, location): one setting for all actions of a
 // category, each as far as the action allows.
 import { describe, expect, it } from "vitest";
-import { categoriesOf, categoryOverrides, hasCategory, manifestWithOverrides, REST, scpiAccessError, validateManifest, type Access } from "../src/protocol";
+import { agentMayRead, agentMayReadEvents, categoriesOf, categoryOverrides, hasCategory, manifestWithOverrides, REST, scpiAccessError, validateManifest, type Access } from "../src/protocol";
 
 const act = (name: string, extra: Record<string, unknown> = {}) => ({ name, description: name, input_schema: { type: "object" }, mutating: false, ...extra });
 const m = validateManifest({
@@ -96,5 +96,18 @@ describe("one choice for an instrument", () => {
     expect(scpiAccessError("dashboard", true, "mcp", true)).toMatch(/dashboard/);
     expect(scpiAccessError("dashboard", false, "dashboard", false)).toBeNull(); // a person has everything
     expect(scpiAccessError("none", true, "dashboard", true)).toMatch(/none/);
+  });
+  it("ask first also covers what the device itself declares explicit: a camera's picture is not loosened", () => {
+    const cam = [act("capture", { access: "explicit", access_min: "normal" }), act("get_info")];
+    expect(categoryOverrides(cam as never, REST, "explicit", { capture: "dashboard" })).toEqual({ scpi: "explicit", capture: "explicit" });
+    // from No to Ask first: reading is free again
+    expect(categoryOverrides(scope.actions, REST, "explicit", categoryOverrides(scope.actions, REST, "dashboard", {}))).toEqual({ scpi: "explicit", autoset: "explicit" });
+  });
+  it("telemetry and events follow the choice", () => {
+    const read = (man: typeof m, c: Record<string, Access>, ch: string) => agentMayRead(man, c, ch);
+    expect([read(scope, {}, "out1.v"), read(scope, { [REST]: "explicit" }, "out1.v"), read(scope, { [REST]: "dashboard" }, "out1.v"), read(scope, { [REST]: "none" }, "out1.v")]).toEqual([true, true, false, false]);
+    const phone = validateManifest({ actions: [act("zero", { category: "sensors" }), act("record_audio", { category: "microphone" }), act("get_info"), act("emergency_stop", { mutating: true })] });
+    expect([read(phone, { microphone: "dashboard" }, "tilt.pitch"), read(phone, { microphone: "dashboard" }, "sound.level"), read(phone, { sensors: "explicit" }, "tilt.pitch")]).toEqual([true, false, false]);
+    expect([agentMayReadEvents(scope, {}), agentMayReadEvents(scope, { [REST]: "dashboard" }), agentMayReadEvents(phone, { microphone: "dashboard" }), agentMayReadEvents(phone, { microphone: "dashboard", sensors: "none", [REST]: "dashboard" })]).toEqual([true, false, true, false]);
   });
 });

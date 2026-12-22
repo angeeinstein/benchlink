@@ -23,7 +23,7 @@ describe("read-only query check", () => {
     }
   });
   it("rejects commands", () => {
-    for (const c of [":RUN", "*RST", ":WAV:SOUR CHAN1", "*IDN?;:RUN", ":RUN;*IDN?", "", "  ", ";", "*IDN?;", "*IDN?\u0000", ":RUN\r*IDN?", ':DISP:TEXT "what?"']) {
+    for (const c of [":RUN", "*RST", ":WAV:SOUR CHAN1", "*IDN?;:RUN", ":RUN;*IDN?", "", "  ", ";", "*IDN?;", "*IDN?\u0000", ":RUN\r*IDN?", ':DISP:TEXT "what?"', '*IDN? ";:RUN', "*IDN? ';:RUN"]) {
       expect(isQuery(c), JSON.stringify(c)).toBe(false);
     }
   });

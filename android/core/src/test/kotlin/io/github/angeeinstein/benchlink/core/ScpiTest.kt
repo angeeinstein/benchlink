@@ -115,7 +115,7 @@ class ScpiTest {
             assertTrue(ScpiText.isQuery(c), c)
         }
         for (c in listOf(":RUN", "*RST", ":WAV:SOUR CHAN1", "*IDN?;:RUN", ":RUN;*IDN?", "", "  ", ";", "*IDN?;", "*IDN?\u0000", ":RUN\r*IDN?",
-            "*IDN?\n:RUN", "*IDN?\r\n:RUN", "*IDN?\n:RUN\n", ":DISP:TEXT \"what?\"")) {
+            "*IDN?\n:RUN", "*IDN?\r\n:RUN", "*IDN?\n:RUN\n", ":DISP:TEXT \"what?\"", "*IDN? \";:RUN", "*IDN? ';:RUN")) {
             assertFalse(ScpiText.isQuery(c), c)
         }
         assertEquals(listOf(":A \"x;y\"", ":B?"), ScpiText.splitCommands(":A \"x;y\";:B?"))

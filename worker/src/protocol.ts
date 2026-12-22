@@ -329,8 +329,8 @@ export const REST = "*";
  * looser than its access_min, so "free" on a camera frees the picture but not an action the device
  * keeps stricter. emergency_stop is in no category.
  *
- * For REST, "explicit" (ask first) is for what changes the instrument; reading it stays free. Its
- * raw SCPI follows the same choice, kept under the name "scpi" (scpiAccessError).
+ * For REST, "explicit" (ask first) is for what changes the instrument, and for what the device itself
+ * declares explicit (a camera's picture); reading it stays free. Its raw SCPI follows the same choice, kept under the name "scpi" (scpiAccessError).
  */
 export function categoryOverrides(actions: ActionSpec[], category: string, access: Access | null, overrides: Record<string, Access>): Record<string, Access> {
   const out = { ...overrides };
@@ -341,7 +341,7 @@ export function categoryOverrides(actions: ActionSpec[], category: string, acces
   for (const a of actions) {
     if ((a.category ?? REST) !== category || a.name === "emergency_stop") continue;
     const declared = a.access_default ?? a.access ?? "normal";
-    if (access === null || (category === REST && access === "explicit" && !a.mutating)) { delete out[a.name]; continue; }
+    if (access === null || (category === REST && access === "explicit" && !a.mutating && declared === "normal")) { delete out[a.name]; continue; }
     const floor = accessFloor({ ...a, access: declared });
     const want = accessRank(access) < accessRank(floor) ? floor : access;
     // the loosest level it allows is what it has without a choice (manifestWithOverrides)
@@ -360,6 +360,26 @@ export function categoriesOf(m: Manifest | null): string[] {
 export function hasCategory(m: Manifest, category: string): boolean {
   if (category !== REST) return categoriesOf(m).includes(category);
   return m.supports_scpi || m.actions.some((a) => !a.category && a.name !== "emergency_stop");
+}
+
+/**
+ * Whether AI agents may read a telemetry channel: it follows the choice for what it comes from. A
+ * channel names no category itself: a phone's "sound." channels are the microphone's, its others the
+ * sensors'; an instrument's follow its one choice. "Ask first" withholds a phone's (there is no
+ * confirm for telemetry), while reading an instrument stays free.
+ */
+export function agentMayRead(m: Manifest | null, chosen: Record<string, Access>, channel: string): boolean {
+  const cats = categoriesOf(m);
+  const cat = channel.startsWith("sound.") && cats.includes("microphone") ? "microphone" : cats.includes("sensors") ? "sensors" : cats.length === 1 ? cats[0] : REST;
+  const a = chosen[cat] ?? "normal";
+  return a === "normal" || (a === "explicit" && cat === REST);
+}
+
+/** Whether AI agents may read a device's events: not where nothing of it is theirs to use. */
+export function agentMayReadEvents(m: Manifest | null, chosen: Record<string, Access>): boolean {
+  const all = [...categoriesOf(m), ...(!m || hasCategory(m, REST) ? [REST] : [])];
+  const no = (c: string) => chosen[c] === "dashboard" || chosen[c] === "none";
+  return !no(REST) && !(all.length > 0 && all.every(no));
 }
 
 /** Null if the caller may send this raw SCPI, else why not. [access]: the owner's choice for the instrument. */
@@ -671,12 +691,24 @@ export function splitScpi(command: string): string[] {
   return parts.map((p) => p.trim());
 }
 
+/** True if a quoted string in the command is never closed. */
+function openQuote(command: string): boolean {
+  let quote: string | null = null;
+  for (const ch of command) {
+    if (quote) { if (ch === quote) quote = null; }
+    else if (ch === '"' || ch === "'") quote = ch;
+  }
+  return quote !== null;
+}
+
 /** True if every part of the command is a query (header ends with '?'). See PROTOCOL.md section 4. */
 export function isQuery(command: string): boolean {
   const c = command.replace(/\n$/, "");
   if (!c.trim()) return false;
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x08\x0a-\x1f\x7f]/.test(c)) return false;
+  // a quote that is never closed hides what follows it: an instrument may read ";:RUN" there as a command
+  if (openQuote(c)) return false;
   const parts = splitScpi(c);
   if (parts.some((p) => !p)) return false;
   return parts.every((p) => p.split(/\s+/, 1)[0].endsWith("?"));

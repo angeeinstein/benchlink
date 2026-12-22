@@ -10,7 +10,7 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e  # noqa: E402
 
-gh = http.server.ThreadingHTTPServer(("127.0.0.1", 8790), e2e.FakeGitHub)
+gh = http.server.ThreadingHTTPServer(("127.0.0.1", e2e.FAKE_GH_PORT), e2e.FakeGitHub)
 threading.Thread(target=gh.serve_forever, daemon=True).start()
 
 # A simulated power supply for the checks that need a live device (toggles, alarms on the cards).

@@ -26,8 +26,8 @@ agent.toml:
     # several cameras on one device: cameras = { front = "USB Camera", desk = "Integrated Camera" }
     # backend command: command = ["gphoto2", "--capture-image-and-download", "--stdout"]
 
-Taking a picture is allowed for Claude only on explicit request until you switch the camera to
-free mode in the dashboard (access "explicit", access_min "normal").
+AI agents may take pictures freely unless you choose Ask first or No for the camera in the dashboard
+(declared as access "explicit" with access_min "normal").
 """
 
 from __future__ import annotations

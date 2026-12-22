@@ -145,6 +145,8 @@ export interface DeviceStatus {
   last_alert: StoredEvent | null;
   /** The owner's choice for raw SCPI (part of the instrument's one choice), "normal" without one. */
   scpi_access: Access;
+  /** The owner's choices for AI agents, per category. */
+  category_access: Record<string, Access>;
 }
 
 export interface HistoryEntry {
@@ -604,7 +606,7 @@ export class DeviceHub extends DurableObject<Env> {
 
   async status(deviceId: string): Promise<DeviceStatus> {
     const ws = this.activeSocket();
-    const stored = await this.ctx.storage.get(["manifest", "agent_version", "connected_since", "last_seen", "access_overrides"]);
+    const stored = await this.ctx.storage.get(["manifest", "agent_version", "connected_since", "last_seen", "access_overrides", "category_access"]);
     // Newest of: the stored value (set on disconnect) and any welcomed socket, even a stale one.
     let last = Date.parse((stored.get("last_seen") as string | undefined) ?? "") || 0;
     for (const s of this.deviceSockets()) {
@@ -625,6 +627,7 @@ export class DeviceHub extends DurableObject<Env> {
       telemetry_latest: this.latestTelemetry(),
       last_alert: activeAlert((await this.ctx.storage.get<StoredEvent[]>("events")) ?? [], (await this.ctx.storage.get<string>("alerts_ack")) ?? null),
       scpi_access: (stored.get("access_overrides") as Record<string, Access> | undefined)?.scpi ?? "normal",
+      category_access: (stored.get("category_access") as Record<string, Access> | undefined) ?? {},
     };
   }
 

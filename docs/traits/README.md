@@ -152,7 +152,7 @@ consent); every action is in the category `bluetooth`.
 | `ble_read` | normal | `address`, `service`, `characteristic` | `{"bytes", "hex", "text"?}` |
 | `ble_write` | **explicit** (`access_min` normal), mutating | `address`, `service`, `characteristic`, `hex` or `text`, `with_response`? | `{"written": n}` |
 | `ble_listen` | normal | `address`, `service`, `characteristic`, `seconds`?, `max`? | `{"notifications": [{"t_s", "hex", "text"?}]}` |
-| `serial` (classic SPP) | **explicit**, mutating | `address`, `hex` or `text`?, `read_s`?, `until`? | what came back: `{"bytes", "hex", "text"?}`; the connection stays open |
+| `serial` (classic SPP) | **explicit** (`access_min` normal), mutating | `address`, `hex` or `text`?, `read_s`?, `until`? | what came back: `{"bytes", "hex", "text"?}`; the connection stays open |
 | `disconnect` | normal | `address`? (none: all) | `{"connected": [...]}` |
 
 A Bluetooth LE device added as an instrument of its own (the app's *Add as instrument*, options

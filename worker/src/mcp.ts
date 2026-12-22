@@ -6,7 +6,7 @@ import { z } from "zod";
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries } from "./devices";
 import type { Env, UserProps } from "./env";
-import { DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, type McpContent, SCPI_ACTION, toMcpContent } from "./protocol";
+import { agentMayRead, agentMayReadEvents, DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, type McpContent, SCPI_ACTION, toMcpContent } from "./protocol";
 import { MAX_BATCH, scpiBatch } from "./scpibatch";
 
 type ToolResult = { content: McpContent[]; isError?: boolean };
@@ -54,7 +54,7 @@ export function createServer(env: Env): McpServer {
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true },
     },
-    async () => json(await listDeviceSummaries(env)),
+    async () => json(await listDeviceSummaries(env, undefined, true)),
   );
 
   server.registerTool(
@@ -236,7 +236,13 @@ export function createServer(env: Env): McpServer {
       const toMs = until ? Date.parse(until) : Date.now();
       const fromMs = since ? Date.parse(since) : toMs - (minutes ?? 10) * 60_000;
       if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return text("invalid time range: use ISO times with since < until", true);
-      return json(await hub(env, device_id).telemetry({ fromMs, toMs, maxPoints: max_points ?? 100, channels }));
+      const s = await hub(env, device_id).status(device_id);
+      const t = await hub(env, device_id).telemetry({ fromMs, toMs, maxPoints: max_points ?? 100, channels });
+      const may = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).filter(([n]) => agentMayRead(s.manifest, s.category_access, n)));
+      const asked = channels ?? (s.manifest?.telemetry ?? []).map((c) => c.name);
+      const withheld = asked.filter((n) => !agentMayRead(s.manifest, s.category_access, n));
+      if (withheld.length && withheld.length === asked.length) return text("the owner does not let AI agents read these values (the device's page in the benchlink dashboard: Manage, AI agents). Ask the user.", true);
+      return json({ ...t, channels: may(t.channels), latest: t.latest ? { ...t.latest, values: may(t.latest.values) } : null, ...(withheld.length ? { withheld_by_owner: withheld } : {}) });
     },
   );
 
@@ -255,6 +261,8 @@ export function createServer(env: Env): McpServer {
     async ({ device_id, level, limit }) => {
       const err = await ensureDevice(device_id);
       if (err) return text(err, true);
+      const s = await hub(env, device_id).status(device_id);
+      if (!agentMayReadEvents(s.manifest, s.category_access)) return text("the owner does not let AI agents use this device (access: dashboard). Ask the user to look in the benchlink dashboard.", true);
       const ev = await hub(env, device_id).events(limit ?? 20, level);
       return json(ev.map((e) => ({ ...e, level: e.level ?? "info" })));
     },

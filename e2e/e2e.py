@@ -39,7 +39,7 @@ sys.path.insert(0, os.path.join(ROOT, "agent"))
 from benchlink_agent.sim.fake_rigol import FakeRigol  # noqa: E402
 
 HUB = os.environ.get("BENCHLINK_HUB", "http://localhost:8787")
-FAKE_GH_PORT = 8790
+FAKE_GH_PORT = int(os.environ.get("BENCHLINK_FAKE_GH_PORT", "8790"))
 CLIENT_REDIRECT = "http://localhost:9999/cb"
 AGENT_PY = os.environ.get("AGENT_PYTHON", os.path.join(ROOT, "agent", ".venv", "bin", "python"))
 
@@ -459,6 +459,15 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("psu: the device list (home cards) has the alarm and live values",
               (card.get("last_alert") or {}).get("level") == "alarm" and "out1.v" in ((card.get("telemetry_latest") or {}).get("values") or {}), str(card)[:200])
         check("psu: a power supply has outputs, so its card gets a STOP", card.get("outputs") is True, str(card.get("outputs")))
+        # set to No for AI agents: its values and events are withheld too, not only its actions
+        jpost(admin, "/dashboard/api/device/psu-sim/access", csrf, {"category": "*", "access": "dashboard"})
+        t, ev, listed = mcp.tool("get_telemetry", device_id="psu-sim", minutes=5), mcp.tool("get_events", device_id="psu-sim"), device(mcp, "psu-sim") or {}
+        mine = next((d for d in json.loads(admin.request("GET", HUB + "/dashboard/api/devices")[2]) if d["id"] == "psu-sim"), {})
+        check("psu: set to No, AI agents get no values, events or alerts of it; the dashboard still does",
+              t.get("isError") and ev.get("isError") and listed.get("telemetry_latest") is None and listed.get("last_alert") is None and mine.get("telemetry_latest") and mine.get("last_alert"), f"{text_of(t)[:150]} {str(listed)[:200]}")
+        jpost(admin, "/dashboard/api/device/psu-sim/access", csrf, {"category": "*", "access": None})
+        t = mcp.tool("get_telemetry", device_id="psu-sim", minutes=5)
+        check("psu: free again: the values are back", not t.get("isError") and "out1.v" in json.loads(text_of(t))["channels"], text_of(t)[:200])
         det = device_detail(admin, "psu-sim")
         acc = {a["name"]: a.get("access", "normal") for a in (det.get("manifest") or {}).get("actions", [])}
         check("psu: the device API (device page) has live values, traits and access levels",

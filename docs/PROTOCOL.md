@@ -235,8 +235,11 @@ before.
   logs every change in the audit log as `set_access`.
 - **Actions without a category**, an instrument's own ones, have one choice together, and the
   instrument's raw SCPI follows it: *Ask first* is then for what changes the instrument (`mutating`
-  actions, SCPI commands that are not queries), reading stays free; *No* refuses all but
-  `emergency_stop`.
+  actions, SCPI commands that are not queries) and for actions that declare `explicit` themselves (a
+  camera's picture), reading stays free; *No* refuses all but `emergency_stop`.
+- **Telemetry and events follow the choice** (`get_telemetry`, `get_events`, the newest values and
+  alert in `list_devices`): an instrument set to *No* gives AI agents none of them; a phone's channels
+  follow the sensors, `sound.*` the microphone, and are withheld for *Ask first* too.
 - The audit log marks confirmed calls (tool `call+confirm`).
 - **The device must still enforce its own safety.** Access levels decide who may *ask*; hard limits
   belong in the firmware, which refuses setpoints beyond them whoever asks. Raw SCPI (section 4)

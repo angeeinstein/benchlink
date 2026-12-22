@@ -4,7 +4,7 @@ import type { PanelDevice } from "./benches";
 import * as db from "./db";
 import type { Env } from "./env";
 import type { CallInput, DeviceStatus, HistoryEntry, StoredEvent } from "./hub";
-import type { Access, EventLevel, TelemetryResult } from "./protocol";
+import { agentMayRead, agentMayReadEvents, type Access, type EventLevel, type TelemetryResult } from "./protocol";
 import type { ContentItem } from "./protocol";
 import type { DeviceResult } from "./protocol";
 
@@ -56,8 +56,11 @@ export interface DeviceSummary {
   outputs: boolean;
 }
 
-/** All devices, or only `onlyId` (an empty list if it does not exist). */
-export async function listDeviceSummaries(env: Env, onlyId?: string): Promise<DeviceSummary[]> {
+/**
+ * All devices, or only `onlyId` (an empty list if it does not exist). `forAgents`: without the values
+ * and alerts the owner does not let AI agents read.
+ */
+export async function listDeviceSummaries(env: Env, onlyId?: string, forAgents = false): Promise<DeviceSummary[]> {
   const rows = (await db.listDevices(env.DB)).filter((r) => !onlyId || r.id === onlyId);
   const statuses = await Promise.all(
     rows.map((r) =>
@@ -68,6 +71,9 @@ export async function listDeviceSummaries(env: Env, onlyId?: string): Promise<De
   );
   return rows.map((r, i) => {
     const s = statuses[i];
+    const hide = forAgents && s ? s.category_access : {};
+    const latest = s?.telemetry_latest ?? null;
+    const values = Object.fromEntries(Object.entries(latest?.values ?? {}).filter(([n]) => agentMayRead(s?.manifest ?? null, hide, n)));
     return {
       id: r.id,
       label: r.label,
@@ -81,9 +87,9 @@ export async function listDeviceSummaries(env: Env, onlyId?: string): Promise<De
       busy: s?.busy ?? false,
       queue_length: s?.queue_length ?? 0,
       last_image_id: s?.last_image_id ?? null,
-      telemetry_latest: s?.telemetry_latest ?? null,
+      telemetry_latest: latest && Object.keys(values).length ? { ...latest, values } : null,
       telemetry_channels: s?.manifest?.telemetry ?? [],
-      last_alert: s?.last_alert ?? null,
+      last_alert: agentMayReadEvents(s?.manifest ?? null, hide) ? s?.last_alert ?? null : null,
       gateway_id: r.gateway_id ?? null,
       outputs: s?.manifest?.outputs !== false,
     };
