@@ -48,6 +48,8 @@ describe("access overrides", () => {
     const eff = manifestWithOverrides(m, { capture: "normal", read: "explicit", set_limits: "normal" });
     const by = Object.fromEntries(eff.actions.map((a) => [a.name, a.access ?? "normal"]));
     expect(by).toEqual({ capture: "normal", read: "explicit", set_limits: "explicit", emergency_stop: "normal" });
-    expect(manifestWithOverrides(m, undefined)).toBe(m);
+    // without a choice: the loosest level each action allows (a camera free, the limits still asked first)
+    const def = Object.fromEntries(manifestWithOverrides(m, undefined).actions.map((a) => [a.name, a.access ?? "normal"]));
+    expect(def).toEqual({ capture: "normal", read: "normal", set_limits: "explicit", emergency_stop: "normal" });
   });
 });

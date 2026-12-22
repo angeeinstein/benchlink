@@ -14,15 +14,16 @@ import { ACCESS_HELP, ACCESS_LABEL, argsText, callerText, eventText, human, leve
 
 const accessOf = (a: ActionSpec): Access => a.access ?? "normal";
 
-/** Runs an action as a person in the dashboard: asks first for confirm/explicit actions. */
+/**
+ * Runs an action as a person in the dashboard, who may run everything the device offers
+ * (docs/DEVICE_MODEL.md section 4): it asks first only where the device marks an action confirm.
+ */
 async function run(device: string, a: ActionSpec, args: Record<string, unknown>, opts: { history?: boolean } = {}): Promise<CallResult> {
-  const access = accessOf(a);
-  if (access === "explicit" || a.confirm) {
+  if (a.confirm) {
     const what = argsText(args);
-    if (!confirm(`Run “${a.ui?.label ?? human(a.name)}” on ${device}?` + (what ? `\n\n${what.split(", ").join("\n")}` : "") +
-      (access === "explicit" ? `\n\nThis action is set to “${ACCESS_LABEL.explicit}”, so it asks first.` : ""))) return { ok: false, cancelled: true, error: "cancelled" };
+    if (!confirm(`Run “${a.ui?.label ?? human(a.name)}” on ${device}?` + (what ? `\n\n${what.split(", ").join("\n")}` : ""))) return { ok: false, cancelled: true, error: "cancelled" };
   }
-  return api.call(device, a.name, args, { history: opts.history, confirmed: access === "explicit" });
+  return api.call(device, a.name, args, { history: opts.history });
 }
 
 export function DevicePage({ id }: { id: string }) {
@@ -223,27 +224,26 @@ function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKep
   const lightCam = lightCams.includes(cam) ? cam : lightCams[0] ?? "";
   const lightAccess = light ? accessOf(light) : "normal";
   async function switchLight(on: boolean) {
-    // the owner may have made the light explicit (Manage → Who may run what): ask, as the Actions forms do
-    if (lightAccess === "explicit" && !confirm(`'set_light' is protected (explicit confirmation).\n\nSwitch the light ${on ? "on" : "off"}${lightCam ? " (" + lightCam + ")" : ""}?`)) return;
     setLightState(on ? "switching on…" : "switching off…");
-    const res = await api.call(id, "set_light", lightCam ? { on, camera: lightCam } : { on }, { history: false, confirmed: lightAccess === "explicit" });
+    const res = await api.call(id, "set_light", lightCam ? { on, camera: lightCam } : { on }, { history: false });
     const which = lightCams.length > 1 || (cams.length > 1 && lightCam !== cam) ? ` (${lightCam})` : "";
     setLightState(res.ok ? (on ? "light on" : "light off") + which : "Error: " + (res.error ?? "unknown error"));
   }
   async function setMode(a: Access) {
-    const r = await api.setAccess(id, spec.name, a === (spec.access_default ?? access) ? null : a);
+    // the loosest level the device allows is the default (free for AI agents): no choice stored for it
+    const r = await api.setAccess(id, spec.name, a === floor ? null : a);
     if (!r.ok) setState("Error: " + (r.error ?? "could not change the mode"));
     onAccess();
   }
   const floor = spec.access_min ?? spec.access_default ?? access;
   const order: Access[] = ["normal", "explicit", "dashboard", "none"];
-  const modes: [Access, string, string][] = [["explicit", "Only when you ask", "Claude takes a picture only when you ask for one"], ["normal", "Free", "Claude takes pictures whenever it wants to"], ["none", "Off", "nobody can take pictures through benchlink"]];
+  const modes: [Access, string, string][] = [["normal", "Free", "AI agents take pictures whenever they need one"], ["explicit", "Ask first", "AI agents take a picture only when you ask for one"], ["none", "Off", "nobody can take pictures through benchlink"]];
   return (
     <section class="card picture" id="picture">
       <h2>{isCam ? "Camera" : "Screen"}</h2>
       {isCam && (
-        <div class="seg" role="group" aria-label="Pictures for Claude">
-          <span class="mut small">Pictures for Claude:</span>
+        <div class="seg" role="group" aria-label="Pictures for AI agents">
+          <span class="mut small">Pictures for AI agents:</span>
           {modes.filter(([a]) => order.indexOf(a) >= order.indexOf(floor)).map(([a, label, title]) => (
             <button class={a === access ? "primary" : ""} aria-pressed={a === access} title={title} onClick={() => a !== access && setMode(a)}>{label}</button>
           ))}

@@ -369,9 +369,9 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         api_h = {"Content-Type": "application/json", "X-CSRF-Token": csrf, "Origin": HUB}
         dash = lambda action, args=None, **kw: json.loads(admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "psu-sim", "action": action, "args": args or {}, **kw}), api_h)[2])  # noqa: E731
         check("psu: dashboard may run reset_protection", dash("reset_protection")["ok"])
-        res = dash("set_limits", {"v_max": 25})
-        check("psu: dashboard set_limits needs the confirmation too", not res["ok"] and "confirmation" in res["error"], str(res)[:200])
-        check("psu: ...and works with it", dash("set_limits", {"v_max": 25}, confirmed=True)["ok"])
+        # a person in the dashboard has everything the device offers (DEVICE_MODEL.md section 4); the
+        # dashboard page itself still asks before an action marked confirm
+        check("psu: dashboard runs set_limits without the AI agents' confirmation", dash("set_limits", {"v_max": 25})["ok"])
         check("psu: calibrate refused in the dashboard as well", "access: none" in (dash("calibrate").get("error") or ""))
 
         # telemetry: 0.5 s sampling, batches every telemetry_interval_s (5 s)
@@ -770,7 +770,7 @@ def app_check(admin: "Browser", csrf: str) -> None:
 
 
 def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
-    """camera/1 and the picture mode: explicit by default, free and off set in the dashboard."""
+    """camera/1 and the picture mode: free for AI agents by default (DEVICE_MODEL.md section 4); ask first and off set in the dashboard."""
     key = add_device(admin, csrf, "cam-sim", "simulated camera")
     agent = CameraAgent(key)
     agent.start()
@@ -778,20 +778,23 @@ def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("camera: simulated camera connects", wait_for(lambda: (device(mcp, "cam-sim") or {}).get("online"), 20) is not None, agent.log()[-500:])
         desc = json.loads(text_of(mcp.tool("describe_device", device_id="cam-sim")))
         cap = next(a for a in desc["actions"] if a["name"] == "capture")
-        check("camera: capture is explicit by default and may be loosened to normal",
-              "camera/1" in desc.get("traits", []) and cap.get("access") == "explicit" and cap.get("access_min") == "normal"
+        check("camera: capture is free for AI agents by default (the device allows it)",
+              "camera/1" in desc.get("traits", []) and cap.get("access", "normal") == "normal" and cap.get("access_min") == "normal"
               and any("This is a camera" in n for n in desc.get("notes", [])), json.dumps(cap)[:200])
         shoot = lambda **kw: mcp.tool("call", device_id="cam-sim", action="capture", **kw)  # noqa: E731
         has_image = lambda r: any(c.get("type") == "image" for c in r.get("content", []))  # noqa: E731
         r = shoot()
-        check("camera: Claude without confirm is refused (only when you ask)", r.get("isError") and "explicit" in text_of(r), text_of(r)[:200])
-        r = shoot(confirm=True)
-        check("camera: Claude with confirm gets a picture", not r.get("isError") and has_image(r), text_of(r)[:200])
-        st, r = jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "capture", "access": "normal"})
+        check("camera: an AI agent takes a picture without confirm by default", not r.get("isError") and has_image(r), text_of(r)[:200])
+        st, r = jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "capture", "access": "explicit"})
         cap = next(a for a in device_detail(admin, "cam-sim")["manifest"]["actions"] if a["name"] == "capture")
-        check("camera: dashboard switches to free mode", st == 200 and r.get("access") == "normal" and cap.get("access", "normal") == "normal" and cap.get("access_default") == "explicit", f"{st} {r} {cap}")
+        check("camera: the dashboard sets ask first (kept as the owner's choice)", st == 200 and r.get("access") == "explicit" and cap.get("access") == "explicit", f"{st} {r} {cap}")
         r = shoot()
-        check("camera: in free mode Claude takes pictures without confirm", not r.get("isError") and has_image(r), text_of(r)[:200])
+        check("camera: ask first: an AI agent without confirm is refused", r.get("isError") and "explicit" in text_of(r), text_of(r)[:200])
+        r = shoot(confirm=True)
+        check("camera: ask first: with confirm it gets a picture", not r.get("isError") and has_image(r), text_of(r)[:200])
+        st, r = jpost(admin, "/dashboard/api/call", csrf, {"device_id": "cam-sim", "action": "capture", "args": {}})
+        check("camera: a person in the dashboard takes pictures without a confirmation", st == 200 and r.get("ok"), str(r)[:200])
+        jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "capture", "access": "normal"})
         # a picture waiting in the hub's queue when the camera is switched off is not taken
         res: dict = {}
         first = threading.Thread(target=lambda: res.__setitem__("busy", shoot(args={"delay_s": 3})))
@@ -813,10 +816,10 @@ def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("camera: emergency_stop cannot be restricted", st == 400 and "always allowed" in bad.get("error", ""), str(bad)[:300])
         jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "capture", "access": None})
         r = shoot()
-        check("camera: back to the default (explicit)", r.get("isError") and "explicit" in text_of(r), text_of(r)[:200])
+        check("camera: back to the default (free)", not r.get("isError") and has_image(r), text_of(r)[:200])
         audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="cam-sim", limit=20)))
         sets = [a for a in audit if a["action"] == "set_access"]
-        check("camera: mode changes are in the audit log", len(sets) >= 3 and any('"normal"' in a["args"] for a in sets), json.dumps(sets)[:300])
+        check("camera: mode changes are in the audit log", len(sets) >= 3 and any('"explicit"' in a["args"] for a in sets), json.dumps(sets)[:300])
     finally:
         agent.stop()
         delete_device(admin, csrf, "cam-sim")
@@ -834,7 +837,7 @@ class MicAgent(AgentProc):
 
 
 def microphone_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
-    """audio/1: recordings as audio content, explicit like a camera picture, kept in the history."""
+    """audio/1: recordings as audio content, free for AI agents by default like a camera picture, kept in the history."""
     key = add_device(admin, csrf, "mic-sim", "simulated microphone")
     agent = MicAgent(key)
     agent.start()
@@ -842,14 +845,12 @@ def microphone_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("microphone: simulated microphone connects", wait_for(lambda: (device(mcp, "mic-sim") or {}).get("online"), 20) is not None, agent.log()[-500:])
         desc = json.loads(text_of(mcp.tool("describe_device", device_id="mic-sim")))
         rec = next(a for a in desc["actions"] if a["name"] == "record_audio")
-        check("microphone: record_audio is explicit by default (like a camera picture) and the note says so",
-              rec.get("access") == "explicit" and rec.get("access_min") == "normal" and any("This is a microphone" in n for n in desc.get("notes", [])), json.dumps(rec)[:200])
-        r = mcp.tool("call", device_id="mic-sim", action="record_audio", args={"seconds": 1})
-        check("microphone: Claude without confirm is refused", r.get("isError") and "explicit" in text_of(r), text_of(r)[:200])
-        r = mcp.tool("call", device_id="mic-sim", action="record_audio", args={"seconds": 2}, confirm=True)
+        check("microphone: record_audio is free by default (like a camera picture) and the note says so",
+              rec.get("access", "normal") == "normal" and rec.get("access_min") == "normal" and any("This is a microphone" in n for n in desc.get("notes", [])), json.dumps(rec)[:200])
+        r = mcp.tool("call", device_id="mic-sim", action="record_audio", args={"seconds": 2})
         audio = [c for c in r.get("content", []) if c.get("type") == "audio"]
         wav = base64.b64decode(audio[0]["data"]) if audio else b""
-        check("microphone: with confirm Claude gets the WAV as MCP audio content (chunked through the hub) and the summary",
+        check("microphone: an AI agent gets the WAV as MCP audio content (chunked through the hub) and the summary",
               not r.get("isError") and audio and audio[0].get("mimeType") == "audio/wav" and wav[:4] == b"RIFF" and len(wav) == 44 + 2 * 32000
               and '"tones"' in text_of(r), text_of(r)[:300])
         hist = json.loads(admin.request("GET", HUB + "/dashboard/api/history/mic-sim")[2])
@@ -859,18 +860,18 @@ def microphone_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         cats = {a["name"]: a.get("category") for a in det["manifest"]["actions"]}
         check("permissions: the microphone's actions carry their category (not emergency_stop)",
               cats.get("record_audio") == "microphone" and cats.get("get_info") == "microphone" and cats.get("emergency_stop") is None, str(cats))
-        st, r = jpost(admin, "/dashboard/api/device/mic-sim/access", csrf, {"category": "microphone", "access": "normal"})
+        st, r = jpost(admin, "/dashboard/api/device/mic-sim/access", csrf, {"category": "microphone", "access": "explicit"})
         r2 = mcp.tool("call", device_id="mic-sim", action="record_audio", args={"seconds": 0.5})
         det = json.loads(admin.request("GET", HUB + "/dashboard/api/device/mic-sim")[2])
-        check("permissions: free for the microphone lets Claude record without confirm; the hub keeps the setting",
-              st == 200 and r.get("ok") and not r2.get("isError") and det.get("category_access") == {"microphone": "normal"}, f"{st} {r} {text_of(r2)[:120]}")
+        check("permissions: ask first for the microphone: an AI agent without confirm is refused; the hub keeps the setting",
+              st == 200 and r.get("ok") and r2.get("isError") and "explicit" in text_of(r2) and det.get("category_access") == {"microphone": "explicit"}, f"{st} {r} {text_of(r2)[:120]}")
         st, r = jpost(admin, "/dashboard/api/device/mic-sim/access", csrf, {"category": "microphone", "access": "none"})
         r2 = mcp.tool("call", device_id="mic-sim", action="get_info")
         check("permissions: off for the microphone refuses all of it", st == 200 and r2.get("isError") and "cannot be run" in text_of(r2), text_of(r2)[:200])
         st, r = jpost(admin, "/dashboard/api/device/mic-sim/access", csrf, {"category": "microphone", "access": None})
         desc = json.loads(text_of(mcp.tool("describe_device", device_id="mic-sim")))
         levels = {a["name"]: a.get("access", "normal") for a in desc["actions"]}
-        check("permissions: back to the device's own settings", st == 200 and levels.get("record_audio") == "explicit" and levels.get("get_info") == "normal", str(levels))
+        check("permissions: back to the default (free where the device allows it)", st == 200 and levels.get("record_audio") == "normal" and levels.get("get_info") == "normal", str(levels))
         st, r = jpost(admin, "/dashboard/api/device/mic-sim/access", csrf, {"category": "laser", "access": "normal"})
         check("permissions: an unknown category is refused", st == 400 and "unknown category" in r.get("error", ""), str(r))
         audit = json.loads(admin.request("GET", HUB + "/dashboard/api/activity?device=mic-sim")[2]).get("audit", [])

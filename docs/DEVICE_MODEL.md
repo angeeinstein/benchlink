@@ -116,5 +116,6 @@ Each step is its own pull request:
 5. Instruments as their own devices behind a gateway (hub: a device's gateway; app: Share with
    benchlink; dashboard: devices grouped by gateway).
 6. Pairing in the PC agent.
-7. Access for AI agents simplified (section 4), STOP only where there are outputs; the old
-   configuration files and device types removed.
+7. Access for AI agents simplified (section 4): free by default as far as the device allows, the
+   dashboard has everything, *Free / Ask first / No* per category; then STOP only where there are
+   outputs, and the old configuration files and device types removed (each its own pull request).

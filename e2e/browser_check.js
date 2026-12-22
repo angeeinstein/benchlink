@@ -705,7 +705,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
       liveSockets === 1 && liveFrames.filter((t) => t > since).length >= 5, `${liveSockets} sockets, ${liveFrames.filter((t) => t > since).length} samples in 2 s`);
     page.off("websocket", onSocket);
   }
-  // the microphone card (audio/1): record, asked first (explicit), then a player and what was heard
+  // the microphone card (audio/1): a person records directly (DEVICE_MODEL.md section 4), then a player and what was heard
   const mic = process.env.BENCHLINK_MIC_DEVICE;
   if (mic) {
     await page.goto(`${HUB}/app/devices/${mic}`);
@@ -718,8 +718,8 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const player = card.locator("audio[data-audio]");
     await player.waitFor({ timeout: 15000 }).catch(() => {});
     const msg = (await card.locator(".pmsg").textContent().catch(() => "")) || "";
-    check("browser: the microphone card records after asking (explicit) and plays the recording back",
-      asked.includes("record_audio") && (await player.count()) === 1 && /^data:audio\/wav;base64,/.test((await player.getAttribute("src")) || ""), asked);
+    check("browser: the microphone card records without asking (a person in the dashboard has everything) and plays it back",
+      asked === "" && (await player.count()) === 1 && /^data:audio\/wav;base64,/.test((await player.getAttribute("src")) || ""), asked);
     // the player can load the recording (the page's content security policy allows data: audio)
     const duration = await player.evaluate((a) => new Promise((res) => {
       if (a.readyState >= 1) return res(a.duration);
@@ -757,14 +757,15 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: Manage has one permission setting per category of the phone",
       await wait(async () => (await perms.locator("[data-category]").count()) === 3 && (await cams.inputValue()) === "default"),
       await perms.textContent().catch(() => ""));
-    await cams.selectOption("normal");
     const capRow = page.locator('[data-access="capture"] select');
-    check("browser: the camera set free frees the picture, and the setting shows",
-      await wait(async () => (await cams.inputValue()) === "normal" && (await capRow.inputValue()) === "normal"),
+    check("browser: by default AI agents take pictures freely (the device allows it)", await wait(async () => (await capRow.inputValue()) === "normal"), await capRow.inputValue());
+    await cams.selectOption("explicit");
+    check("browser: the camera set to ask first asks for the picture, and the setting shows",
+      await wait(async () => (await cams.inputValue()) === "explicit" && (await capRow.inputValue()) === "explicit"),
       `${await cams.inputValue()} / ${await capRow.inputValue()}`);
     await cams.selectOption("default");
-    check("browser: back to the device's own settings: pictures need your request again",
-      await wait(async () => (await cams.inputValue()) === "default" && (await capRow.inputValue()) === "explicit"));
+    check("browser: back to the default: pictures are free again",
+      await wait(async () => (await cams.inputValue()) === "default" && (await capRow.inputValue()) === "normal"));
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 

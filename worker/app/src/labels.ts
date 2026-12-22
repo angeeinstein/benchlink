@@ -7,15 +7,16 @@ export const human = (n: string) => n.replace(/_/g, " ").replace(/^./, (c) => c.
 
 /** The same words everywhere: Manage, the action badges and the confirmation. */
 export const ACCESS_LABEL: Record<Access, string> = {
-  normal: "Claude may use it",
-  explicit: "Claude only when you ask",
-  dashboard: "Only in the dashboard",
+  normal: "Free",
+  explicit: "Ask first",
+  dashboard: "No (dashboard only)",
   none: "Off",
 };
+/** For AI agents (any MCP client); a person in the dashboard may run everything but what is off. */
 export const ACCESS_HELP: Record<Access, string> = {
-  normal: "Claude and the dashboard may run this.",
-  explicit: "Claude runs this only when you asked for exactly this; the dashboard asks before running it.",
-  dashboard: "Only a person in the dashboard may run this, never Claude.",
+  normal: "AI agents and the dashboard may run this.",
+  explicit: "AI agents run this only when you asked for exactly this; the dashboard runs it directly.",
+  dashboard: "Only a person in the dashboard may run this, never an AI agent.",
   none: "Nobody can run this through benchlink.",
 };
 
@@ -38,10 +39,11 @@ export function argsText(args: unknown): string {
   return Object.entries(a as Record<string, unknown>).map(([k, v]) => human(k) + ": " + valueText(v)).join(", ");
 }
 
-/** Who made a request: "Dashboard (alice)", "Claude (alice)" or "Claude (alice), raw SCPI". */
+/** Who made a request: "Dashboard (alice)", "AI agent (alice)", "AI agent (alice), raw SCPI" or a device (a gateway). */
 export function callerText(caller: string, tool?: string): string {
   if (caller.startsWith("dashboard:")) return "Dashboard (" + caller.slice(10) + ")";
-  return "Claude (" + caller + ")" + (tool === "scpi" ? ", raw SCPI" : "");
+  if (caller.startsWith("device:")) return "Device " + caller.slice(7);
+  return "AI agent (" + caller + ")" + (tool === "scpi" ? ", raw SCPI" : "");
 }
 
 /** An event's text: its message where it has one, else its data in short. */

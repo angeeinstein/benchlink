@@ -210,13 +210,17 @@ before.
 
 **Access levels** (`actions[].access`):
 
-| `access` | From MCP clients (Claude) | From the dashboard (a signed-in person) |
+| `access` | From MCP clients (AI agents) | From the dashboard (a signed-in person) |
 |---|---|---|
-| `"normal"` (default) | allowed | allowed |
-| `"explicit"` | only with `confirm: true` in the `call` tool; the tool tells the model to set it only when the user explicitly asked for exactly this change | allowed after a confirmation prompt |
+| `"normal"` (default; *Free*) | allowed | allowed |
+| `"explicit"` (*Ask first*) | only with `confirm: true` in the `call` tool; the tool tells the model to set it only when the user explicitly asked for exactly this change | allowed (a person has everything the device offers) |
 | `"dashboard"` | refused | allowed |
 | `"none"` | refused | refused (listed for information, e.g. only on the device's front panel) |
 
+- **Without a choice of the owner, an action has the loosest level the device allows** (its
+  `access_min`, else its `access`): AI agents are free by default, also with the camera and the
+  microphone (docs/DEVICE_MODEL.md section 4), while what the device keeps stricter stays (a power
+  supply's limits ask first, a reset is dashboard only, calibration is off).
 - `emergency_stop` is always `"normal"`, whatever the manifest says.
 - An unknown value is treated as `"dashboard"`: a newer level may be stricter, so the model is
   refused while a person can still use the action.
@@ -224,8 +228,9 @@ before.
   access level.
 - **The owner can change the level** of each action in the dashboard (device page → *Manage* →
   *Who may run what*): stricter at any time, looser only down to `access_min`. The hub stores the
-  setting, applies it to every call, shows it to Claude (`describe_device`; `access_default` is the
-  device's own level) and logs every change in the audit log as `set_access`.
+  setting, applies it to every call, shows it to AI agents (`describe_device`; `access_default`
+  marks the owner's own choices with the device's declared level) and logs every change in the
+  audit log as `set_access`.
 - **Per category** (device page → *Manage* → *Permissions*): one setting for all actions of a
   `category`, each as far as it allows (never looser than its `access_min`). The hub keeps the
   category's setting and applies it again to actions the device adds later; setting one of its

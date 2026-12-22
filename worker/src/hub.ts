@@ -45,6 +45,7 @@ import {
   type TelemetryResult,
   type TelemetrySample,
   accessError,
+  accessFloor,
   accessOverrideError,
   manifestWithOverrides,
   categoriesOf,
@@ -804,7 +805,8 @@ export class DeviceHub extends DurableObject<Env> {
     if (spec && access === null && action === "emergency_stop") error = "emergency_stop is always allowed";
     if (!error) {
       const overrides = (await this.ctx.storage.get<Record<string, Access>>("access_overrides")) ?? {};
-      if (access === null || access === (spec!.access ?? "normal")) delete overrides[action];
+      // nothing chosen: the loosest level the device allows (manifestWithOverrides); anything else is kept
+      if (access === null || access === accessFloor(spec!)) delete overrides[action];
       else overrides[action] = access;
       await this.ctx.storage.put("access_overrides", overrides);
       // one action set by hand: its category no longer has one setting for all
