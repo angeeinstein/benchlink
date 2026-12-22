@@ -108,7 +108,10 @@ describe("one choice for an instrument", () => {
     expect([read(scope, {}, "out1.v"), read(scope, { [REST]: "explicit" }, "out1.v"), read(scope, { [REST]: "dashboard" }, "out1.v"), read(scope, { [REST]: "none" }, "out1.v")]).toEqual([true, true, false, false]);
     const phone = validateManifest({ actions: [act("zero", { category: "sensors" }), act("record_audio", { category: "microphone" }), act("get_info"), act("emergency_stop", { mutating: true })] });
     expect([read(phone, { microphone: "dashboard" }, "tilt.pitch"), read(phone, { microphone: "dashboard" }, "sound.level"), read(phone, { sensors: "explicit" }, "tilt.pitch")]).toEqual([true, false, false]);
-const ev = (man: typeof m, c: Record<string, Access>, name = "protection_tripped") => agentMayReadEvent(man, c, name);
+// a feature switched off on the phone since: the choice still covers what it sent before
+    const noMic = { ...phone, actions: phone.actions.filter((a) => a.category !== "microphone") }, bare = { ...phone, actions: phone.actions.filter((a) => !a.category) };
+    expect([read(noMic, { microphone: "dashboard" }, "sound.level"), read(noMic, { microphone: "dashboard" }, "tilt.pitch"), read(bare, { sensors: "dashboard" }, "tilt.pitch"), agentMayReadEvent(noMic, { microphone: "dashboard" }, "out_of_range:sound.level")]).toEqual([false, true, false, false]);
+    const ev = (man: typeof m, c: Record<string, Access>, name = "protection_tripped") => agentMayReadEvent(man, c, name);
     expect([ev(scope, {}), ev(scope, { [REST]: "explicit" }), ev(scope, { [REST]: "dashboard" }), ev(phone, { microphone: "dashboard" })]).toEqual([true, true, false, true]);
     // everything a phone's owner can choose set to No (get_info alone has no choice of its own)
     expect(ev(phone, { microphone: "dashboard", sensors: "none" })).toBe(false);
