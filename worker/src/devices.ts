@@ -4,7 +4,7 @@ import type { PanelDevice } from "./benches";
 import * as db from "./db";
 import type { Env } from "./env";
 import type { CallInput, DeviceStatus, HistoryEntry, StoredEvent } from "./hub";
-import { agentMayRead, agentMayReadEvents, type Access, type EventLevel, type TelemetryResult } from "./protocol";
+import { agentMayRead, agentMayReadEvent, type Access, type EventLevel, type TelemetryResult } from "./protocol";
 import type { ContentItem } from "./protocol";
 import type { DeviceResult } from "./protocol";
 
@@ -89,7 +89,7 @@ export async function listDeviceSummaries(env: Env, onlyId?: string, forAgents =
       last_image_id: s?.last_image_id ?? null,
       telemetry_latest: latest && Object.keys(values).length ? { ...latest, values } : null,
       telemetry_channels: s?.manifest?.telemetry ?? [],
-      last_alert: agentMayReadEvents(s?.manifest ?? null, hide) ? s?.last_alert ?? null : null,
+      last_alert: s?.last_alert && agentMayReadEvent(s.manifest, hide, s.last_alert.name) ? s.last_alert : null,
       gateway_id: r.gateway_id ?? null,
       outputs: s?.manifest?.outputs !== false,
     };

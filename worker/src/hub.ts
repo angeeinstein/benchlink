@@ -614,6 +614,7 @@ export class DeviceHub extends DurableObject<Env> {
       if (att?.welcomed) last = Math.max(last, this.lastTraffic(s, att));
     }
     const lastSeen = last ? new Date(last).toISOString() : null;
+    const scpi = (stored.get("access_overrides") as Record<string, Access> | undefined)?.scpi;
     return {
       device_id: deviceId,
       online: !!ws,
@@ -626,8 +627,9 @@ export class DeviceHub extends DurableObject<Env> {
       last_image_id: this.lastImageId(),
       telemetry_latest: this.latestTelemetry(),
       last_alert: activeAlert((await this.ctx.storage.get<StoredEvent[]>("events")) ?? [], (await this.ctx.storage.get<string>("alerts_ack")) ?? null),
-      scpi_access: (stored.get("access_overrides") as Record<string, Access> | undefined)?.scpi ?? "normal",
-      category_access: (stored.get("category_access") as Record<string, Access> | undefined) ?? {},
+      scpi_access: scpi ?? "normal",
+      // an action of the instrument set by hand ends its one choice, but what it withheld stays withheld (as raw SCPI)
+      category_access: { ...(scpi ? { [REST]: scpi } : {}), ...(stored.get("category_access") as Record<string, Access> | undefined) },
     };
   }
 

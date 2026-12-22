@@ -1,7 +1,7 @@
 // Access per category (camera, microphone, sensors, location): one setting for all actions of a
 // category, each as far as the action allows.
 import { describe, expect, it } from "vitest";
-import { agentMayRead, agentMayReadEvents, categoriesOf, categoryOverrides, hasCategory, manifestWithOverrides, REST, scpiAccessError, validateManifest, type Access } from "../src/protocol";
+import { agentMayRead, agentMayReadEvent, categoriesOf, categoryOverrides, hasCategory, manifestWithOverrides, REST, scpiAccessError, validateManifest, type Access } from "../src/protocol";
 
 const act = (name: string, extra: Record<string, unknown> = {}) => ({ name, description: name, input_schema: { type: "object" }, mutating: false, ...extra });
 const m = validateManifest({
@@ -108,6 +108,11 @@ describe("one choice for an instrument", () => {
     expect([read(scope, {}, "out1.v"), read(scope, { [REST]: "explicit" }, "out1.v"), read(scope, { [REST]: "dashboard" }, "out1.v"), read(scope, { [REST]: "none" }, "out1.v")]).toEqual([true, true, false, false]);
     const phone = validateManifest({ actions: [act("zero", { category: "sensors" }), act("record_audio", { category: "microphone" }), act("get_info"), act("emergency_stop", { mutating: true })] });
     expect([read(phone, { microphone: "dashboard" }, "tilt.pitch"), read(phone, { microphone: "dashboard" }, "sound.level"), read(phone, { sensors: "explicit" }, "tilt.pitch")]).toEqual([true, false, false]);
-    expect([agentMayReadEvents(scope, {}), agentMayReadEvents(scope, { [REST]: "dashboard" }), agentMayReadEvents(phone, { microphone: "dashboard" }), agentMayReadEvents(phone, { microphone: "dashboard", sensors: "none", [REST]: "dashboard" })]).toEqual([true, false, true, false]);
+const ev = (man: typeof m, c: Record<string, Access>, name = "protection_tripped") => agentMayReadEvent(man, c, name);
+    expect([ev(scope, {}), ev(scope, { [REST]: "explicit" }), ev(scope, { [REST]: "dashboard" }), ev(phone, { microphone: "dashboard" })]).toEqual([true, true, false, true]);
+    // everything a phone's owner can choose set to No (get_info alone has no choice of its own)
+    expect(ev(phone, { microphone: "dashboard", sensors: "none" })).toBe(false);
+    // an event about a channel carries its value: it follows the channel
+    expect([ev(phone, { sensors: "dashboard" }, "out_of_range:tilt.pitch"), ev(phone, { sensors: "explicit" }, "in_range:tilt.pitch"), ev(phone, { sensors: "dashboard" }, "out_of_range:sound.level"), ev(phone, {}, "out_of_range:tilt.pitch")]).toEqual([false, false, true, true]);
   });
 });

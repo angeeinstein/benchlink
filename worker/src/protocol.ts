@@ -375,11 +375,19 @@ export function agentMayRead(m: Manifest | null, chosen: Record<string, Access>,
   return a === "normal" || (a === "explicit" && cat === REST);
 }
 
-/** Whether AI agents may read a device's events: not where nothing of it is theirs to use. */
-export function agentMayReadEvents(m: Manifest | null, chosen: Record<string, Access>): boolean {
-  const all = [...categoriesOf(m), ...(!m || hasCategory(m, REST) ? [REST] : [])];
+/**
+ * Whether AI agents may read one of a device's events. An event about a telemetry channel
+ * ("out_of_range:tilt.pitch", with the value in it) follows that channel; the others are withheld
+ * where the owner lets AI agents use nothing of the device.
+ */
+export function agentMayReadEvent(m: Manifest | null, chosen: Record<string, Access>, name: string): boolean {
+  const ch = /^(?:in|out_of)_range:(.+)$/.exec(name);
+  if (ch) return agentMayRead(m, chosen, ch[1]);
   const no = (c: string) => chosen[c] === "dashboard" || chosen[c] === "none";
-  return !no(REST) && !(all.length > 0 && all.every(no));
+  const cats = categoriesOf(m);
+  // beside categories, REST counts only where there is something in it to choose (not for get_info alone)
+  const rest = !m || !cats.length || m.supports_scpi || m.actions.some((a) => !a.category && a.mutating && a.name !== "emergency_stop" && accessRank(accessFloor(a)) < accessRank("dashboard"));
+  return !no(REST) && ![...cats, ...(rest ? [REST] : [])].every(no);
 }
 
 /** Null if the caller may send this raw SCPI, else why not. [access]: the owner's choice for the instrument. */

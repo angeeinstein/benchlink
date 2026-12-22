@@ -6,7 +6,7 @@ import { z } from "zod";
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries } from "./devices";
 import type { Env, UserProps } from "./env";
-import { agentMayRead, agentMayReadEvents, DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, type McpContent, SCPI_ACTION, toMcpContent } from "./protocol";
+import { agentMayRead, agentMayReadEvent, DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, type McpContent, SCPI_ACTION, toMcpContent } from "./protocol";
 import { MAX_BATCH, scpiBatch } from "./scpibatch";
 
 type ToolResult = { content: McpContent[]; isError?: boolean };
@@ -262,8 +262,8 @@ export function createServer(env: Env): McpServer {
       const err = await ensureDevice(device_id);
       if (err) return text(err, true);
       const s = await hub(env, device_id).status(device_id);
-      if (!agentMayReadEvents(s.manifest, s.category_access)) return text("the owner does not let AI agents use this device (access: dashboard). Ask the user to look in the benchlink dashboard.", true);
-      const ev = await hub(env, device_id).events(limit ?? 20, level);
+      if (!agentMayReadEvent(s.manifest, s.category_access, "")) return text("the owner does not let AI agents use this device (access: dashboard). Ask the user to look in the benchlink dashboard.", true);
+      const ev = (await hub(env, device_id).events(100, level)).filter((e) => agentMayReadEvent(s.manifest, s.category_access, e.name)).slice(0, limit ?? 20);
       return json(ev.map((e) => ({ ...e, level: e.level ?? "info" })));
     },
   );
