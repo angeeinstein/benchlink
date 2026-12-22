@@ -6,7 +6,9 @@ import { navigate } from "../router";
 import { ago } from "../util";
 import { ACCESS_LABEL as LABEL, human } from "../labels";
 
-const ORDER: Access[] = ["normal", "explicit", "dashboard", "none"];
+const CHOICES: Access[] = ["normal", "explicit", "dashboard"];
+/** Everything without a category: an instrument's own actions and raw SCPI (worker/src/protocol.ts). */
+const REST = "*";
 
 export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: boolean; onChange: () => void }) {
   const id = d.device.id;
@@ -42,6 +44,9 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
   const keys = d.keys.filter((k) => !k.revoked_at);
   const actions = (d.manifest?.actions ?? []).filter((a) => a.name !== "emergency_stop");
   const categories = [...new Set(actions.map((a) => a.category).filter((c): c is string => !!c))];
+  const others = actions.filter((a) => !a.category);
+  // beside categories (a phone) only where something in it could be the AI agents' to change: not for get_info alone
+  const rest = !!d.manifest && (d.manifest.supports_scpi || (categories.length ? others.some((a) => a.mutating && !["dashboard", "none"].includes(a.access_min ?? a.access_default ?? a.access ?? "normal")) || REST in (d.category_access ?? {}) : others.length > 0));
 
   return (
     <section class="card manage" id="manage">
@@ -55,20 +60,13 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
         <button type="button" disabled={busy} onClick={toggleRo} data-ro>{readOnly ? "Allow writes" : "Make read-only"}</button>
       </div>
 
-      {categories.length > 0 && (
+      {(categories.length > 0 || rest) && (
         <div class="perms" data-permissions>
-          <h3>Permissions</h3>
-          <p class="mut small">For AI agents, one setting for everything of a kind, e.g. all of the camera: {LABEL.normal} (the default), {LABEL.explicit} or {LABEL.dashboard}. Each action stays within what the device allows. A person in this dashboard may use everything the device offers.</p>
-          {categories.map((c) => <CategoryRow id={id} category={c} actions={actions.filter((a) => a.category === c)} set={d.category_access?.[c]} onDone={done} />)}
+          <h3>AI agents</h3>
+          <p class="mut small">What AI agents (Claude or any other MCP client) may use. You, in this dashboard, may always use everything. The emergency stop always works.</p>
+          {categories.map((c) => <CategoryRow id={id} category={c} label={CATEGORY_LABEL[c] ?? human(c)} actions={actions.filter((a) => a.category === c)} set={d.category_access?.[c]} onDone={done} />)}
+          {rest && <CategoryRow id={id} category={REST} label={categories.length ? "Everything else" : "This device"} actions={others} set={d.category_access?.[REST]} scpi={!!d.manifest?.supports_scpi} onDone={done} />}
         </div>
-      )}
-
-      {actions.length > 0 && (
-        <details class="group">
-          <summary>Who may run what <span class="mut">({actions.filter((a) => a.access_default).length ? actions.filter((a) => a.access_default).length + " changed by you" : "all at the device's defaults"})</span></summary>
-          <p class="mut small">Stricter than the device's own level is always possible; looser only as far as the device allows (e.g. a camera's free mode). Changes are in the audit log. The emergency stop is always allowed.</p>
-          <div class="acctable">{actions.map((a) => <AccessRow id={id} a={a} onDone={done} />)}</div>
-        </details>
       )}
 
       <h3>Device keys</h3>
@@ -96,45 +94,35 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
   );
 }
 
-const CATEGORY_LABEL: Record<string, string> = { camera: "Camera", microphone: "Microphone", sensors: "Sensors", location: "Position (GPS)" };
+const CATEGORY_LABEL: Record<string, string> = { camera: "Camera", microphone: "Microphone", sensors: "Sensors", location: "Position (GPS)", generator: "Sound output", bluetooth: "Bluetooth", measure: "Measurements" };
 
-/** One category's setting: the device's own levels, one level for all, or set per action below. */
-function CategoryRow({ id, category, actions, set, onDone }: { id: string; category: string; actions: ActionSpec[]; set?: Access; onDone: (r: { ok: boolean; error?: string }, text: string) => void }) {
-  const label = CATEGORY_LABEL[category] ?? human(category);
-  const value = set ?? (actions.some((a) => a.access_default) ? "custom" : "default");
+/** One choice for AI agents: everything of a kind (e.g. the camera), or an instrument as a whole. */
+function CategoryRow({ id, category, label, actions, set, scpi, onDone }: { id: string; category: string; label: string; actions: ActionSpec[]; set?: Access; scpi?: boolean; onDone: (r: { ok: boolean; error?: string }, text: string) => void }) {
+  // set one by one in an earlier version, or by the camera's switch on a device without categories
+  const value = set ?? (actions.some((a) => a.access_default) ? "custom" : "normal");
   async function change(v: string) {
     if (v === "custom") return;
-    const r = await api.setCategoryAccess(id, category, v === "default" ? null : (v as Access));
-    onDone(r, `${label}: ${v === "default" ? "the default (free where the device allows it)" : LABEL[v as Access]}.`);
+    // free is the default: nothing stored for it
+    const r = await api.setCategoryAccess(id, category, v === "normal" ? null : (v as Access));
+    onDone(r, `${label}, for AI agents: ${LABEL[v as Access]}.`);
   }
+  const floor = (a: ActionSpec) => a.access_min ?? a.access_default ?? a.access ?? "normal";
+  const strict = actions.filter((a) => floor(a) !== "normal");
+  const help = value === "explicit" && category === REST ? "Reading stays free; anything that changes the instrument only when you ask for it."
+    : value === "explicit" ? "Only when you ask for it in the conversation."
+    : value === "dashboard" ? "AI agents cannot use it." : value === "none" ? "Nobody can use it through benchlink, not even you here." : "";
   return (
-    <label class="accrow" data-category={category}>
-      <span class="accname">{label} <span class="mut small">{actions.map((a) => a.name).join(", ")}</span></span>
-      <select value={value} onChange={(e) => change((e.target as HTMLSelectElement).value)}>
-        <option value="default">Default (free where the device allows it)</option>
-        {ORDER.map((x) => <option value={x}>{LABEL[x]}</option>)}
-        {value === "custom" && <option value="custom">Set per action (below)</option>}
-      </select>
-    </label>
-  );
-}
-
-function AccessRow({ id, a, onDone }: { id: string; a: ActionSpec; onDone: (r: { ok: boolean; error?: string }, text: string) => void }) {
-  const current = a.access ?? "normal";
-  const declared = a.access_default ?? current;
-  const floor = a.access_min ?? declared;
-  const options = ORDER.filter((x) => ORDER.indexOf(x) >= ORDER.indexOf(floor));
-  async function set(v: Access) {
-    // the loosest level the device allows is the default (free for AI agents): no choice stored for it
-    const r = await api.setAccess(id, a.name, v === floor ? null : v);
-    onDone(r, `${a.ui?.label ?? human(a.name)}: ${LABEL[("access" in r && r.access) || v]}.`);
-  }
-  return (
-    <label class="accrow" data-access={a.name}>
-      <span class="accname" title={a.name}>{a.ui?.label ?? human(a.name)} <span class="mono mut small">{a.name}</span>{a.access_default && <span class="badge">your setting</span>}</span>
-      <select value={current} onChange={(e) => set((e.target as HTMLSelectElement).value as Access)}>
-        {options.map((x) => <option value={x}>{LABEL[x]}{x === floor ? " (default)" : ""}</option>)}
-      </select>
-    </label>
+    <div class="accblock" data-category={category}>
+      <label class="accrow">
+        <span class="accname">{label} <span class="mut small">{actions.map((a) => a.ui?.label ?? human(a.name)).join(", ")}{scpi ? (actions.length ? ", " : "") + "raw SCPI" : ""}</span></span>
+        <select value={value} onChange={(e) => change((e.target as HTMLSelectElement).value)}>
+          {CHOICES.map((x) => <option value={x}>{LABEL[x]}</option>)}
+          {value === "none" && <option value="none">{LABEL.none}</option>}
+          {value === "custom" && <option value="custom">Set one by one</option>}
+        </select>
+      </label>
+      {help && <p class="mut small">{help}</p>}
+      {strict.length > 0 && <p class="mut small" data-strict>The device itself is stricter with: {strict.map((a) => `${a.ui?.label ?? human(a.name)} (${LABEL[floor(a)]})`).join(", ")}.</p>}
+    </div>
   );
 }

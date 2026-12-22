@@ -141,7 +141,7 @@ export const api = {
   historyItem: (id: string, hid: number) => get<HistoryEntry & { content: ContentItem[] }>("/dashboard/api/history/" + encodeURIComponent(id) + "/" + hid),
   telemetry: (id: string, minutes: number, maxPoints: number, sinceMs?: number) =>
     get<TelemetryResult>("/dashboard/api/telemetry/" + encodeURIComponent(id) + "?minutes=" + minutes + "&max_points=" + maxPoints + (sinceMs ? "&since_ms=" + sinceMs : "")),
-  /** Runs an action like Claude's calls: same queue, access levels, read-only mode and audit log. */
+  /** Runs an action like the AI agents' calls: same queue, access levels, read-only mode and audit log. */
   call: (device: string, action: string, args: Record<string, unknown>, opts: { history?: boolean; confirmed?: boolean; timeoutMs?: number } = {}) =>
     post<CallResult>("/dashboard/api/call", { device_id: device, action, args, history: opts.history !== false, confirmed: opts.confirmed === true, ...(opts.timeoutMs ? { timeout_ms: opts.timeoutMs } : {}) }) as Promise<CallResult>,
   setAccess: (device: string, action: string, access: Access | null) =>

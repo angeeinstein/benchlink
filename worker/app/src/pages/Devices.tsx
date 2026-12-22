@@ -38,7 +38,7 @@ export function DevicesPage() {
           <p><b>No devices yet.</b> Two steps to get started:</p>
           <ol>
             <li>Add a device here: a phone, tablet or scope with the benchlink app, or a PC with the agent, pairs with a link or QR code; an ESP32 gets a device key.</li>
-            <li>Add benchlink to Claude as a connector with this address: <code>{location.origin + "/mcp"}</code></li>
+            <li>Add benchlink to Claude (or another AI agent) as a connector with this address: <code>{location.origin + "/mcp"}</code></li>
           </ol>
           <button type="button" class="primary" onClick={() => setAdding(true)}>Add your first device</button>
         </div>
@@ -50,7 +50,7 @@ export function DevicesPage() {
             <section class={"card dev" + (d.gateway_id ? " child" : "")} data-device={d.id} data-gateway={d.gateway_id ?? undefined}>
               <div class="head">
                 <span class={"dot" + (d.online ? " on" : "")} title={d.online ? "online" : "offline"} />
-                {/* the label (a person's name for it) is the title; the id (Claude's name for it) below */}
+                {/* the label (a person's name for it) is the title; the id (the AI agents' name for it) below */}
                 <a href={"/app/devices/" + encodeURIComponent(d.id)}>{d.label || d.id}</a>
                 {d.read_only && <span class="mut" style="font-size:12px">read-only</span>}
               </div>

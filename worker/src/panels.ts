@@ -14,8 +14,8 @@
 // `ctx` is { log(action, args, res) }.
 //
 // Everything goes through /dashboard/api/call: the same queue, access levels, read-only mode and
-// audit log as Claude's calls. A normal action applies directly; the dashboard asks first only when
-// the device marks it `confirm` or `explicit`.
+// audit log as the AI agents' calls. An action applies directly; the dashboard asks first only when
+// the device marks it `confirm` (access levels are for AI agents, docs/DEVICE_MODEL.md section 4).
 
 export const PANELS_CSS = `
 .panels{display:flex;flex-direction:column;gap:14px}
@@ -156,16 +156,15 @@ const BLP = (() => {
   }
   const jsonOf = (res) => { const j = (res.content || []).find((c) => c.type === "json"); return j ? j.data : null; };
 
-  // Runs an action the way a person in the dashboard does: asks first only when the device marks
-  // the action confirm or explicit; access "explicit" is then sent as confirmed.
+  // Runs an action the way a person in the dashboard does, who may use everything the device offers:
+  // asks first only when the device marks the action confirm.
   async function run(dev, action, args, opts = {}) {
     const spec = byName(dev)[action];
-    const access = (spec && spec.access) || "normal";
-    if (spec && (access === "explicit" || spec.confirm)) {
+    if (spec && spec.confirm) {
       const what = (opts.what || action) + (args && Object.keys(args).length ? " " + JSON.stringify(args) : "");
-      if (!confirm((access === "explicit" ? "'" + action + "' is protected (explicit confirmation).\n\n" : "") + "Run " + what + "?")) return { ok: false, cancelled: true, error: "cancelled", content: [], duration_ms: 0 };
+      if (!confirm("Run " + what + "?")) return { ok: false, cancelled: true, error: "cancelled", content: [], duration_ms: 0 };
     }
-    return call(dev, action, args, { history: opts.history, confirmed: access === "explicit", timeout_ms: opts.timeout_ms });
+    return call(dev, action, args, { history: opts.history, timeout_ms: opts.timeout_ms });
   }
 
   // -- live state: one poll for all devices with panels on the page, only while the tab is visible
@@ -800,8 +799,7 @@ const BLP = (() => {
         if (busy) return null;
         busy = true;
         try {
-          // a person pressed the button or started the refresh: that is the explicit request
-          const res = await call(dev, action, args, { history: keep, confirmed: (spec.access || "normal") === "explicit" });
+          const res = await call(dev, action, args, { history: keep });
           const im = (res.content || []).find((c) => c.type === "image");
           if (im) { img.src = "data:" + im.mime_type + ";base64," + im.data; img.hidden = false; empty.remove(); st.textContent = new Date().toLocaleTimeString() + " · " + res.duration_ms + " ms"; st.className = "mut"; }
           else { st.textContent = "Error: " + (res.error || "no image"); st.className = "bad"; }
@@ -898,7 +896,6 @@ const BLP = (() => {
       btn.addEventListener("click", async () => {
         const n = Number(secs.value);
         btn.disabled = true; msg.classList.remove("bad"); msg.textContent = "Recording " + n + " s…";
-        // explicit by default, like a camera picture: run() asks first
         // the recording itself takes n seconds: the request waits that long plus time for the upload
         const r = await run(dev, "record_audio", { seconds: n }, { what: "a " + n + " s recording", timeout_ms: n * 1000 + 30000 });
         btn.disabled = false;
@@ -1033,7 +1030,7 @@ const BLP = (() => {
       const box = el("div", { class: "panel actp", "data-panel": "action", "data-action": p.key },
         a && a.description ? el("p", { class: "mut desc", title: a.description }, a.description) : null,
         fields.length ? el("div", { class: "fields" }, ...fields.map((f) => f.label)) : null,
-        el("div", { class: "picbar" }, btn, access !== "normal" ? el("span", { class: "badge" + (access === "explicit" ? " warn" : "") }, access === "explicit" ? "asks first" : access) : null), out);
+        el("div", { class: "picbar" }, btn, access === "none" ? el("span", { class: "badge" }, "off") : null), out);
       let running = false; // the device poll must not re-enable the button while a request runs
       const lock = () => {
         const why = !a ? "the device no longer has this action" : !dev.online ? "the device is offline" : a.mutating && dev.read_only ? "the device is read-only" : "";

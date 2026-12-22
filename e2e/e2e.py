@@ -969,6 +969,33 @@ def main() -> int:
     check("7. read-only: no :RUN reached the instrument", ":RUN" not in sim.commands)
     jpost(admin, "/dashboard/api/device/mho934/readonly", csrf, {"read_only": False})
 
+    # the instrument's one choice for AI agents (DEVICE_MODEL.md section 4): its actions and its raw SCPI
+    sim.commands.clear()
+    st, r = jpost(admin, "/dashboard/api/device/mho934/access", csrf, {"category": "*", "access": "explicit"})
+    q = mcp.tool("scpi", device_id="mho934", command="*IDN?")
+    idn = mcp.tool("call", device_id="mho934", action="identify")
+    w = mcp.tool("scpi", device_id="mho934", command=":RUN")
+    many = mcp.tool("scpi", device_id="mho934", commands=["*IDN?", ":RUN"])
+    run = mcp.tool("call", device_id="mho934", action="run")
+    check("access: ask first for an instrument: reading (also SCPI queries) stays free, changing it needs confirm",
+          st == 200 and not q.get("isError") and not idn.get("isError") and all(x.get("isError") and "confirm: true" in text_of(x) for x in (w, many, run)) and ":RUN" not in sim.commands,
+          f"{st} {r} {text_of(w)[:200]} {text_of(run)[:200]}")
+    w = mcp.tool("scpi", device_id="mho934", command=":RUN", confirm=True)
+    check("access: ...with confirm the SCPI command goes through", not w.get("isError") and ":RUN" in sim.commands, text_of(w)[:200])
+    desc = json.loads(text_of(mcp.tool("describe_device", device_id="mho934")))
+    acts = {a["name"]: a.get("access", "normal") for a in desc["actions"]}
+    check("access: describe_device tells AI agents, for raw SCPI too", acts["scpi"] == "explicit" and acts["run"] == "explicit" and acts["identify"] == "normal" and any("Raw SCPI: queries are free" in n for n in desc["notes"]), str(acts)[:300])
+    st, r = jpost(admin, "/dashboard/api/device/mho934/access", csrf, {"category": "*", "access": "dashboard"})
+    q = mcp.tool("scpi", device_id="mho934", command="*IDN?")
+    idn = mcp.tool("call", device_id="mho934", action="identify")
+    stop = mcp.tool("emergency_stop", device_id="mho934")
+    st2, mine = jpost(admin, "/dashboard/api/call", csrf, {"device_id": "mho934", "action": "scpi", "args": {"command": "*IDN?"}})
+    check("access: no: AI agents cannot use the instrument, only the emergency stop; a person in the dashboard can",
+          st == 200 and q.get("isError") and idn.get("isError") and not stop.get("isError") and st2 == 200 and mine.get("ok"), f"{text_of(q)[:150]} {text_of(stop)[:150]} {str(mine)[:150]}")
+    st, r = jpost(admin, "/dashboard/api/device/mho934/access", csrf, {"category": "*", "access": None})
+    w = mcp.tool("scpi", device_id="mho934", command=":RUN")
+    check("access: free again: everything works without confirm", st == 200 and not w.get("isError"), text_of(w)[:200])
+
     # 8 serial execution
     sim.latency_s = 1.0
     n_before = len(sim.commands)

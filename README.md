@@ -70,15 +70,16 @@ STOP ALL is always in the top bar; on phones the pages are in a bottom navigatio
 | `list_devices()` | id, kind, model, online, last_seen, read_only, newest telemetry values and alert |
 | `describe_device(device_id)` | manifest: description, traits, telemetry channels and actions with JSON-schema parameters and access levels |
 | `call(device_id, action, args, confirm?)` | run a manifest action; returns text, JSON (as text) or images. `confirm: true` only for actions with access `explicit`, when the user asked for exactly that |
-| `scpi(device_id, command, timeout_ms?)` | raw SCPI; read-only devices allow queries only |
+| `scpi(device_id, command, timeout_ms?, confirm?)` | raw SCPI; read-only devices allow queries only |
 | `emergency_stop(device_id \| "all")` | safe state now, bypassing the request queue |
 | `get_audit_log(device_id?, limit?)` | recent requests |
 | `get_telemetry(device_id, channels?, minutes?, since?, until?, max_points?)` | streamed measurements (e.g. supply voltage and current), compact |
 | `get_events(device_id, level?, limit?)` | events the device reported: limit hits (warning), protection trips (alarm), ... |
 
-Who may run an action is up to the device: each action can be `normal`, `explicit` (Claude only
-with `confirm: true`), `dashboard` (only a person in the dashboard) or `none`. The hub enforces it;
-hard limits stay in the device. See [PROTOCOL.md](docs/PROTOCOL.md) section 3.1.
+AI agents may use what a device offers, as far as the device and its owner allow: per camera,
+microphone or instrument the owner chooses *Free*, *Ask first* or *No* in the dashboard, and a device
+can keep single actions stricter (`explicit`: only with `confirm: true`, `dashboard`: only a person,
+`none`). The hub enforces it; hard limits stay in the device. See [PROTOCOL.md](docs/PROTOCOL.md) section 3.1.
 
 ## Status
 

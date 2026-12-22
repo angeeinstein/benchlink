@@ -76,10 +76,13 @@ manifest). Pairing only gives it its identity and key.
    device. Android's own permission is asked right next to the switch.
 2. **In the dashboard: the person always has everything** that is switched on in the app.
 3. **For AI agents** (any MCP client, not only Claude): per device and category one choice:
-   **Free** (the default, also for camera and microphone), **Ask first**, **No**. Instruments
-   add **read-only**. The per-action table goes.
-4. Measurements have no switch of their own: they use the sensors that are on, with their
-   category's choice (a measurement with the camera asks first if the camera does).
+   **Free** (the default, also for camera and microphone), **Ask first**, **No**. An instrument
+   has one choice as a whole, its raw SCPI included; *Ask first* there is for what changes it,
+   reading stays free. **Read-only** stays beside it, for AI agents and the dashboard alike. There
+   is no table of single actions; the dashboard names what the device itself keeps stricter.
+4. Measurements have no switch of their own: they use the sensors that are on. Planned: they also
+   follow those sensors' choice for AI agents (a measurement with the camera asks first if the
+   camera does); until then the dashboard shows a choice of their own, *Measurements*.
 5. Fixed today: the emergency stop always works; the app update and the remote screen only work
    from the dashboard (CLAUDE.md). Rules like these change when we decide to change them.
 

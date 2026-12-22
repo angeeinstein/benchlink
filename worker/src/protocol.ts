@@ -318,17 +318,30 @@ export function withAccessOverride(spec: ActionSpec, override: Access | undefine
 }
 
 /**
+ * The "category" of everything that has none: an instrument's own actions and its raw SCPI, so an
+ * instrument gets one choice too (docs/DEVICE_MODEL.md section 4). No device can use this name.
+ */
+export const REST = "*";
+
+/**
  * The per-action overrides after the owner set a whole category to [access] (null: back to the
  * device's own levels). Each action of the category gets that level as far as it allows: never
  * looser than its access_min, so "free" on a camera frees the picture but not an action the device
  * keeps stricter. emergency_stop is in no category.
+ *
+ * For REST, "explicit" (ask first) is for what changes the instrument; reading it stays free. Its
+ * raw SCPI follows the same choice, kept under the name "scpi" (scpiAccessError).
  */
 export function categoryOverrides(actions: ActionSpec[], category: string, access: Access | null, overrides: Record<string, Access>): Record<string, Access> {
   const out = { ...overrides };
+  if (category === REST) {
+    if (access === null || access === "normal") delete out.scpi;
+    else out.scpi = access;
+  }
   for (const a of actions) {
-    if (a.category !== category || a.name === "emergency_stop") continue;
+    if ((a.category ?? REST) !== category || a.name === "emergency_stop") continue;
     const declared = a.access_default ?? a.access ?? "normal";
-    if (access === null) { delete out[a.name]; continue; }
+    if (access === null || (category === REST && access === "explicit" && !a.mutating)) { delete out[a.name]; continue; }
     const floor = accessFloor({ ...a, access: declared });
     const want = accessRank(access) < accessRank(floor) ? floor : access;
     // the loosest level it allows is what it has without a choice (manifestWithOverrides)
@@ -341,6 +354,22 @@ export function categoryOverrides(actions: ActionSpec[], category: string, acces
 /** The categories of a manifest's actions, in the order they first appear. */
 export function categoriesOf(m: Manifest | null): string[] {
   return [...new Set((m?.actions ?? []).map((a) => a.category).filter((c): c is string => !!c))];
+}
+
+/** Whether the owner can set this category's access on the device (REST: it has actions without one, or raw SCPI). */
+export function hasCategory(m: Manifest, category: string): boolean {
+  if (category !== REST) return categoriesOf(m).includes(category);
+  return m.supports_scpi || m.actions.some((a) => !a.category && a.name !== "emergency_stop");
+}
+
+/** Null if the caller may send this raw SCPI, else why not. [access]: the owner's choice for the instrument. */
+export function scpiAccessError(access: Access | undefined, query: boolean, source: CallSource, confirmed: boolean): string | null {
+  if (!access || access === "normal") return null;
+  if (access === "none") return "raw SCPI is switched off for this device (access: none)";
+  if (source === "dashboard") return null;
+  if (access === "dashboard") return "the owner does not let AI agents use this device (access: dashboard). Ask the user to do it in the benchlink dashboard.";
+  if (query || confirmed) return null;
+  return "SCPI commands that change this device are protected (access: explicit); queries are free. Send it only if the user explicitly asked for exactly this change, then repeat the call with confirm: true.";
 }
 
 /**

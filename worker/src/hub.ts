@@ -49,8 +49,10 @@ import {
   effectiveAction,
   accessOverrideError,
   manifestWithOverrides,
-  categoriesOf,
   categoryOverrides,
+  hasCategory,
+  REST,
+  scpiAccessError,
   ACCESS_LEVELS,
   withAccessOverride,
   type Access,
@@ -141,6 +143,8 @@ export interface DeviceStatus {
   telemetry_latest: { t: string; values: Record<string, number | null> } | null;
   /** Newest warning or alarm event. */
   last_alert: StoredEvent | null;
+  /** The owner's choice for raw SCPI (part of the instrument's one choice), "normal" without one. */
+  scpi_access: Access;
 }
 
 export interface HistoryEntry {
@@ -600,7 +604,7 @@ export class DeviceHub extends DurableObject<Env> {
 
   async status(deviceId: string): Promise<DeviceStatus> {
     const ws = this.activeSocket();
-    const stored = await this.ctx.storage.get(["manifest", "agent_version", "connected_since", "last_seen"]);
+    const stored = await this.ctx.storage.get(["manifest", "agent_version", "connected_since", "last_seen", "access_overrides"]);
     // Newest of: the stored value (set on disconnect) and any welcomed socket, even a stale one.
     let last = Date.parse((stored.get("last_seen") as string | undefined) ?? "") || 0;
     for (const s of this.deviceSockets()) {
@@ -620,6 +624,7 @@ export class DeviceHub extends DurableObject<Env> {
       last_image_id: this.lastImageId(),
       telemetry_latest: this.latestTelemetry(),
       last_alert: activeAlert((await this.ctx.storage.get<StoredEvent[]>("events")) ?? [], (await this.ctx.storage.get<string>("alerts_ack")) ?? null),
+      scpi_access: (stored.get("access_overrides") as Record<string, Access> | undefined)?.scpi ?? "normal",
     };
   }
 
@@ -689,6 +694,8 @@ export class DeviceHub extends DurableObject<Env> {
       args = { command };
       if (a.timeout_ms !== undefined) args.timeout_ms = a.timeout_ms;
       mutating = !isQuery(command);
+      const denied = scpiAccessError(await this.scpiAccess(), !mutating, input.source, input.confirmed === true);
+      if (denied) return fail(denied);
     } else {
       const spec = manifest.actions.find((a) => a.name === input.action);
       if (!spec) {
@@ -719,7 +726,10 @@ export class DeviceHub extends DurableObject<Env> {
     const timeout = Math.min(Math.max(Math.floor(input.timeoutMs ?? DEFAULT_TIMEOUT_MS), 100), MAX_TIMEOUT_MS);
     return this.enqueue(async () => {
       // The owner may have changed who may run it (e.g. a camera switched off) while it waited.
-      if (input.action !== "scpi" && input.action !== "emergency_stop") {
+      if (input.action === "scpi") {
+        const denied = scpiAccessError(await this.scpiAccess(), !mutating, input.source, input.confirmed === true);
+        if (denied) return fail(`${denied} (changed while the command waited in the queue; it was not sent)`);
+      } else if (input.action !== "emergency_stop") {
         const now = await this.effectiveManifest((await this.ctx.storage.get<Manifest>("manifest")) ?? null);
         const spec = now?.actions.find((a) => a.name === input.action);
         const denied = spec ? accessError(spec, input.source, input.confirmed === true) : `action '${input.action}' is gone`;
@@ -761,7 +771,7 @@ export class DeviceHub extends DurableObject<Env> {
   async setCategoryAccess(deviceId: string, category: string, access: Access | null, caller: string): Promise<{ ok: boolean; error?: string; access?: Access | null }> {
     const m = await this.ctx.storage.get<Manifest>("manifest");
     let error: string | null = null;
-    if (!m || !categoriesOf(m).includes(category)) error = `unknown category '${category}'`;
+    if (!m || !hasCategory(m, category)) error = `unknown category '${category}'`;
     else if (access !== null && !(ACCESS_LEVELS as readonly unknown[]).includes(access)) error = `unknown access level ${JSON.stringify(access)}`;
     if (!error) {
       const overrides = (await this.ctx.storage.get<Record<string, Access>>("access_overrides")) ?? {};
@@ -788,7 +798,12 @@ export class DeviceHub extends DurableObject<Env> {
     return error ? { ok: false, error } : { ok: true, access };
   }
 
-  /** The manifest with the owner's access levels applied (as Claude and the dashboard see it). */
+  /** The owner's choice for raw SCPI, set with the instrument's one choice (REST). */
+  private async scpiAccess(): Promise<Access | undefined> {
+    return (await this.ctx.storage.get<Record<string, Access>>("access_overrides"))?.scpi;
+  }
+
+  /** The manifest with the owner's access levels applied (as AI agents and the dashboard see it). */
   private async effectiveManifest(m: Manifest | null): Promise<Manifest | null> {
     if (!m) return null;
     return manifestWithOverrides(m, await this.ctx.storage.get<Record<string, Access>>("access_overrides"));
@@ -811,10 +826,9 @@ export class DeviceHub extends DurableObject<Env> {
       else overrides[action] = access;
       await this.ctx.storage.put("access_overrides", overrides);
       // one action set by hand: its category no longer has one setting for all
-      if (spec!.category) {
-        const cats = (await this.ctx.storage.get<Record<string, Access>>("category_access")) ?? {};
-        if (spec!.category in cats) { delete cats[spec!.category]; await this.ctx.storage.put("category_access", cats); }
-      }
+      const cat = spec!.category ?? REST;
+      const cats = await this.categoryAccess();
+      if (cat in cats) { delete cats[cat]; await this.ctx.storage.put("category_access", cats); }
     }
     const effective = spec ? (effectiveAction(spec, access ?? undefined).access ?? "normal") : undefined;
     try {

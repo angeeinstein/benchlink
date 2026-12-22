@@ -184,12 +184,12 @@ The round button with your initial (top right) shows the address to add benchlin
 
 Requests from the dashboard use the same queue, read-only rules and audit log as Claude's (caller
 `dashboard:<login>`). **Activity** shows the audit log and the device events, with quick filters
-(everyone, Claude, the dashboard, errors only, one device); identical requests in a row are shown
+(everyone, AI agents, the dashboard, errors only, one device); identical requests in a row are shown
 as one line with a count.
 
 To try a power supply without hardware, add a device (e.g. `psu-sim`) and give it the driver
 `sim_psu` in the agent (commented example in `agent/agent.example.toml`). It has hard limits that
-Claude can only change with an explicit confirmation, a protection reset that only the dashboard
+an AI agent can only change when you asked for it, a protection reset that only the dashboard
 can do, live telemetry and events.
 
 ## 7. Configure and start the agent

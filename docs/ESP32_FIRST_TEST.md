@@ -115,7 +115,7 @@ Keep the report: `conform --json report.json` writes it to a file.
    - the telemetry chart shows voltage, current, power and output state, one point per second;
    - *set_output* with 30 V is refused (the limit is 25 V), and a **warning** event
      `setpoint_refused` appears;
-   - *set_limits* asks for a confirmation (access *explicit*); *reset_protection* exists only in
+   - *set_limits* asks before it runs, and an AI agent needs your request for it (access *explicit*); *reset_protection* exists only in
      the dashboard (access *dashboard*); *calibrate* cannot be run (access *none*).
 4. With Claude (claude.ai, benchlink connector): "What is the status of psu-esp32?" and
    "Show me the voltage of psu-esp32 over the last minutes" (`get_telemetry`).

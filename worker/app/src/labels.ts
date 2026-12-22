@@ -9,7 +9,7 @@ export const human = (n: string) => n.replace(/_/g, " ").replace(/^./, (c) => c.
 export const ACCESS_LABEL: Record<Access, string> = {
   normal: "Free",
   explicit: "Ask first",
-  dashboard: "No (dashboard only)",
+  dashboard: "No",
   none: "Off",
 };
 /** For AI agents (any MCP client); a person in the dashboard may run everything but what is off. */
@@ -43,7 +43,7 @@ export function argsText(args: unknown): string {
 export function callerText(caller: string, tool?: string): string {
   if (caller.startsWith("dashboard:")) return "Dashboard (" + caller.slice(10) + ")";
   if (caller.startsWith("device:")) return "Device " + caller.slice(7);
-  return "AI agent (" + caller + ")" + (tool === "scpi" ? ", raw SCPI" : "");
+  return "AI agent (" + caller + ")" + (tool?.startsWith("scpi") ? ", raw SCPI" : "");
 }
 
 /** An event's text: its message where it has one, else its data in short. */

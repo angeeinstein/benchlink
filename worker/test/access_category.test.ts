@@ -1,7 +1,7 @@
 // Access per category (camera, microphone, sensors, location): one setting for all actions of a
 // category, each as far as the action allows.
 import { describe, expect, it } from "vitest";
-import { categoriesOf, categoryOverrides, manifestWithOverrides, validateManifest, type Access } from "../src/protocol";
+import { categoriesOf, categoryOverrides, hasCategory, manifestWithOverrides, REST, scpiAccessError, validateManifest, type Access } from "../src/protocol";
 
 const act = (name: string, extra: Record<string, unknown> = {}) => ({ name, description: name, input_schema: { type: "object" }, mutating: false, ...extra });
 const m = validateManifest({
@@ -50,5 +50,51 @@ describe("access per category", () => {
     const eff = manifestWithOverrides(m, { capture: "none" });
     // ask first is a choice now (free is the default): kept for each action that allows looser
     expect(categoryOverrides(eff.actions, "camera", "explicit", { capture: "none" })).toEqual({ capture: "explicit", set_light: "explicit" });
+  });
+});
+
+// an instrument: no categories, so everything (and its raw SCPI) has one choice
+const scope = validateManifest({
+  supports_scpi: true,
+  actions: [
+    act("identify"),
+    act("measure"),
+    act("autoset", { mutating: true }),
+    act("set_limits", { mutating: true, access: "explicit" }),
+    act("reset_protection", { mutating: true, access: "dashboard" }),
+    act("emergency_stop", { mutating: true }),
+  ],
+});
+const of = (ov: Record<string, Access>) => Object.fromEntries(manifestWithOverrides(scope, ov).actions.map((a) => [a.name, a.access ?? "normal"]));
+
+describe("one choice for an instrument", () => {
+  it("ask first: only what changes it; reading stays free; the device's stricter levels stay", () => {
+    const ov = categoryOverrides(scope.actions, REST, "explicit", {});
+    expect(ov).toEqual({ scpi: "explicit", autoset: "explicit" });
+    expect(of(ov)).toEqual({ identify: "normal", measure: "normal", autoset: "explicit", set_limits: "explicit", reset_protection: "dashboard", emergency_stop: "normal" });
+  });
+  it("no: nothing at all but the emergency stop; free clears it, raw SCPI included", () => {
+    const ov = categoryOverrides(scope.actions, REST, "dashboard", {});
+    expect(of(ov)).toEqual({ identify: "dashboard", measure: "dashboard", autoset: "dashboard", set_limits: "dashboard", reset_protection: "dashboard", emergency_stop: "normal" });
+    expect(ov.scpi).toBe("dashboard");
+    expect(categoryOverrides(scope.actions, REST, null, ov)).toEqual({});
+    expect(categoryOverrides(scope.actions, REST, "normal", ov)).toEqual({});
+  });
+  it("covers only what has no category", () => {
+    expect(categoryOverrides(m.actions, REST, "dashboard", {})).toEqual({ scpi: "dashboard", get_info: "dashboard" });
+    expect(categoryOverrides(scope.actions, "camera", "dashboard", {})).toEqual({});
+  });
+  it("exists where there is something it covers", () => {
+    expect([hasCategory(scope, REST), hasCategory(m, REST), hasCategory(m, "camera"), hasCategory(m, "laser")]).toEqual([true, true, true, false]);
+    expect(hasCategory(validateManifest({ actions: [act("capture", { category: "camera" }), act("emergency_stop", { mutating: true })] }), REST)).toBe(false);
+  });
+  it("raw SCPI follows it", () => {
+    for (const a of [undefined, "normal"] as const) expect(scpiAccessError(a, false, "mcp", false)).toBeNull();
+    expect(scpiAccessError("explicit", true, "mcp", false)).toBeNull(); // a query
+    expect(scpiAccessError("explicit", false, "mcp", false)).toMatch(/confirm: true/);
+    expect(scpiAccessError("explicit", false, "mcp", true)).toBeNull();
+    expect(scpiAccessError("dashboard", true, "mcp", true)).toMatch(/dashboard/);
+    expect(scpiAccessError("dashboard", false, "dashboard", false)).toBeNull(); // a person has everything
+    expect(scpiAccessError("none", true, "dashboard", true)).toMatch(/none/);
   });
 });
