@@ -38,7 +38,7 @@ dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:6px 12px}dt{color:#6
 <div class="card" id="ok" hidden>
   <dl><dt>benchlink</dt><dd id="host"></dd></dl>
   <a class="btn primary" id="open" href="#">Open in the benchlink app</a>
-  <p class="mut" id="desk" hidden>This is a computer: open this link on the phone or tablet instead, or scan the code in the dashboard with its camera.</p>
+  <p class="mut" id="desk" hidden>This is a computer: open this link on the phone or tablet instead, or scan the code in the dashboard with the benchlink app there.</p>
 </div>
 <div class="card" id="bad" hidden><p class="err">This link is incomplete. Copy it again from the benchlink dashboard (Devices, + Add device).</p></div>
 <div class="card">

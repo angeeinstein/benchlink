@@ -86,7 +86,7 @@ export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => vo
       ) : p ? (
         <div class="connect" data-pair-link={p.link}>
           <div class="connect-text">
-            <p>On the phone or tablet: scan this code with its camera, or open the link there. The benchlink app opens and asks before it pairs.</p>
+            <p>On the phone or tablet: scan this code in the benchlink app (<b>Scan QR code</b>) or with the camera app, or open the link there. The benchlink app asks before it pairs.</p>
             <a class="btn primary" href={android ? intentFor(p.link) : p.link}>Open in the benchlink app</a>
             <div class="row"><button type="button" onClick={copy}>{copied ? "Copied" : "Copy link"}</button><button type="button" onClick={again}>New link</button></div>
             <span class="mut small hint" role="status"><span class="spinner" aria-hidden="true" /> Waiting for the device… the link works once, for {mmss(left)} more.</span>

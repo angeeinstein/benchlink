@@ -232,6 +232,21 @@ class MainActivity : Activity() {
         }
     }
 
+    /** This device has a camera to scan with (the scope has none). */
+    internal fun canScan() = packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+
+    /** Scan the dashboard's QR code (ScanActivity); what it finds is asked about like an opened link. */
+    internal fun scanPairingCode() {
+        @Suppress("DEPRECATION")
+        startActivityForResult(Intent(this, ScanActivity::class.java), SCAN)
+    }
+
+    /** The two ways to pair, on a page's card: scan (with a camera), or paste. */
+    internal fun addPairButtons(card: LinearLayout) {
+        if (canScan()) ui.add(card, ui.button("Scan QR code", primary = true) { scanPairingCode() })
+        ui.add(card, ui.button("Paste a pairing link", primary = !canScan()) { pastePairingLink() })
+    }
+
     /** Paste a pairing link (the dashboard's Copy link): from the clipboard if one is there. */
     internal fun pastePairingLink() {
         val clip = (getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.primaryClip
@@ -761,6 +776,10 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
+        if (requestCode == SCAN) {
+            if (resultCode == RESULT_OK && uri != null) handleLinkUri(uri)
+            return
+        }
         if (requestCode == SAVE_FILE) {
             val pending = pendingSave()
             try {
@@ -823,6 +842,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val SAVE_FILE = 8
+        private const val SCAN = 9
         private const val ASK_CAMERA = 1
         private const val ASK_NOTIFICATIONS = 2
         private const val ASK_LOCATION = 3

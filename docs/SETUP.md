@@ -156,7 +156,7 @@ OAuth app together.
 Open `https://<host>/` and sign in with GitHub. On **Devices**, tap **+ Add device**:
 
 - **Phone, tablet, scope or PC**: benchlink shows a pairing link and its QR code (once, for 10
-  minutes). Scan it with the phone, or *Copy link* and paste it into the benchlink app, the PC
+  minutes). Scan it in the benchlink app (or with the phone's camera app), or *Copy link* and paste it into the benchlink app, the PC
   agent's window (**Pair…**) or the scope's setup script (docs/DEVICE_MODEL.md section 1). The
   device gets its id and key itself; neither is ever shown. A PC's instruments are added in its
   window (**Add to benchlink**).

@@ -13,7 +13,7 @@
          which asks on the screen. Needed from Android 8 on; Android 7 asks "unknown sources" instead. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Camera devices (driver "camera", e.g. an old phone as a bench camera): asked for only when the
-         configuration has one; never on an instrument such as the scope. -->
+         configuration has one, or to scan a pairing code; never on an instrument such as the scope. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
@@ -76,6 +76,13 @@
             </intent-filter>
             <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" android:resource="@xml/usb_serial_filter" />
         </activity>
+
+        <!-- Scans the dashboard's pairing QR code; only for the app itself. The screen turns without
+             starting it (and the camera) anew. -->
+        <activity
+            android:name=".app.ScanActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
 
         <!-- Holds the hub connections; runs until stopped (start/stop in the app or over ADB). -->
         <service

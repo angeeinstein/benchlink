@@ -112,7 +112,7 @@ Each step is its own pull request:
 
 1. Pairing in benchlink and the dashboard (this page, `POST /device/connect/pair`, the pairing
    page, Add device with the QR code). The key flow stays for everything that cannot pair yet.
-2. Pairing in the app (a `benchlink://pair` link, or *Paste a pairing link*) and the scope's setup
+2. Pairing in the app (*Scan QR code*, a `benchlink://pair` link, or *Paste a pairing link*) and the scope's setup
    script (it pairs from the PC with the link and hands the configuration over ADB).
 3. The app's new layout (section 6): tabs This phone, Instruments and Dashboard, the features as
    tiles with their pages, Settings behind the gear (with the Log), STOP and Pause in the top bar.

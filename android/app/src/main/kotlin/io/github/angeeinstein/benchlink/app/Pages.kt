@@ -49,9 +49,9 @@ class HomePage(a: MainActivity) : TabPage(a) {
         if (!Settings.hasConfig(a)) {
             val c = ui.card()
             ui.add(c, ui.text("Connect this app to benchlink", 20f, bold = true), 0)
-            ui.add(c, ui.text("In the benchlink dashboard: Devices, + Add device. Scan its QR code with this phone's camera, " +
-                "or open its link here: the app asks before it pairs. The scope is paired by the setup script on a PC (ADB).", 14f, color = Ui.MUT))
-            ui.add(c, ui.button("Paste a pairing link", primary = true) { a.pastePairingLink() })
+            ui.add(c, ui.text("In the benchlink dashboard: Devices, + Add device. Scan its QR code here, " +
+                "or paste its link: the app asks before it pairs. The scope is paired by the setup script on a PC (ADB).", 14f, color = Ui.MUT))
+            a.addPairButtons(c)
             ui.add(col, c, 0)
             return ui.page(col)
         }
@@ -299,7 +299,8 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
                 states[d.id] = entry(ui, dev, d.id, describeDevice(d, effective[d.id])) { a.openSub("device:${d.id}") }
             }
         }
-        entry(ui, dev, "Pair with benchlink", "a pairing link from the dashboard (its QR code opens here by itself)") { a.pastePairingLink() }
+        if (a.canScan()) entry(ui, dev, "Scan a pairing code", "the QR code from the dashboard: Devices, + Add device") { a.scanPairingCode() }
+        entry(ui, dev, "Paste a pairing link", "the same page's Copy link") { a.pastePairingLink() }
 
         // the dashboard: a tab in the app (optional), always the browser
         if (cfg != null) {

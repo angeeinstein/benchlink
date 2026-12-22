@@ -256,12 +256,13 @@ USB serial adapter and an OTG cable, Android 5 or later): a device with `driver 
 
 **On a phone, by pairing** (the easiest way, docs/DEVICE_MODEL.md): in the dashboard, *Devices*,
 *+ Add device*, *Phone, tablet, scope or PC*. The card shows a one-time pairing link (it works once, for
-10 minutes) and its QR code. Scan the code with the phone's camera, or open the link on the phone: the
-benchlink app opens (or the page offers its download first) and asks *Pair with benchlink?*, naming
+10 minutes) and its QR code. In the benchlink app, tap *Scan QR code* (first screen; later *Settings*, *Scan a pairing
+code*). Scanning with the phone's own camera app, or opening the link on the phone, works too: its page
+opens the benchlink app, or offers its download first. The app asks *Pair with benchlink?*, naming
 the benchlink and suggesting this phone's name there, which can be changed. After *Pair* benchlink
 creates the device and gives the app its key directly: no file, and the key is never shown. The app
 is one device: pairing it again replaces its earlier phone device (what it shares carries over);
-pairing with another benchlink starts anew. Without a camera at hand: *Copy link* in the dashboard,
+pairing with another benchlink starts anew. Without a camera: *Copy link* in the dashboard,
 then *Paste a pairing link* in the app (first screen, or *Settings*).
 
 Older connect links (a device key in the link) and configuration files from the dashboard are gone:

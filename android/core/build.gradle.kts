@@ -21,6 +21,7 @@ dependencies {
     api(libs.serialization.json)
     api(libs.coroutines.core)
     implementation(libs.tomlj)
+    implementation(libs.zxing)
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.coroutines.test)
