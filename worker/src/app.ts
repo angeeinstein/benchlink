@@ -666,8 +666,8 @@ app.post("/dashboard/api/call", async (c) => {
  *  token as a query parameter (a browser WebSocket cannot carry headers). */
 app.get("/dashboard/api/device/:id/screen", (c) => dashboardSocket(c.req.raw, c.env, c.req.param("id"), c.req.query("csrf"), "X-Benchlink-Viewer"));
 
-/** A device's live values (PROTOCOL.md section 3.12): each new telemetry sample, pushed to the page
- *  while it is open. Same checks as the remote screen; the page only listens. */
+/** A device, live (PROTOCOL.md section 3.12): its state when it changes and, unless values=0, each new
+ *  telemetry sample, pushed to the page while it is open. Same checks as the remote screen. */
 app.get("/dashboard/api/device/:id/live", (c) => dashboardSocket(c.req.raw, c.env, c.req.param("id"), c.req.query("csrf"), "X-Benchlink-Live"));
 
 async function dashboardSocket(req: Request, env: Env, id: string, csrf: string | undefined, header: "X-Benchlink-Viewer" | "X-Benchlink-Live"): Promise<Response> {
@@ -678,7 +678,7 @@ async function dashboardSocket(req: Request, env: Env, id: string, csrf: string 
   if (csrf !== s.csrf) return new Response("invalid CSRF token, reload the page", { status: 403 });
   if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(env.DB, id))) return new Response("unknown device", { status: 404 });
   // Only these headers reach the Durable Object; nothing the browser sent is trusted there.
-  const inner = new Request(new URL(header === "X-Benchlink-Live" ? "/live" : "/viewer", req.url), { headers: { Upgrade: "websocket", "X-Benchlink-Device": id, [header]: s.login } });
+  const inner = new Request(new URL(header === "X-Benchlink-Live" ? "/live" : "/viewer", req.url), { headers: { Upgrade: "websocket", "X-Benchlink-Device": id, [header]: s.login, "X-Benchlink-Live-Values": new URL(req.url).searchParams.get("values") === "0" ? "0" : "1" } });
   return hub(env, id).fetch(inner);
 }
 

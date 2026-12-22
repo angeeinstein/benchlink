@@ -122,7 +122,21 @@ export function BenchPage({ id, edit, tablet: tabletAtStart = false }: { id: str
   useEffect(() => { for (const d of devs.values()) if (BLP.isPower(d)) BLP.powerModel({ ...d }).onIds(() => setIdsTick((n) => n + 1)); }, [devs]);
   // online/offline of every device, for the tile headers and the library (the panels follow it themselves)
   const [online, setOnline] = useState<Record<string, boolean>>({});
-  useEffect(() => every(3000, () => api.devices().then((l) => setOnline(Object.fromEntries(l.map((d) => [d.id, d.online]))), () => {})), []);
+  // the devices on the bench, live (PROTOCOL.md 3.12); those only in the library: now and then
+  const shown = [...new Set(tiles.map((t) => t.device))].filter((d) => devs.has(d)).sort().join(" ");
+  useEffect(() => {
+    BLP.setCsrf(api.csrf());
+    const revs = new Map<string, string>();
+    const stops = (shown ? shown.split(" ") : []).map((d) => BLP.live(d, (s) => {
+      setOnline((o) => (o[d] === s.online ? o : { ...o, [d]: s.online }));
+      // the device came back with other actions: its elements and the library follow (the arrangement stays)
+      const old = revs.get(d);
+      if (s.manifest_rev) revs.set(d, s.manifest_rev);
+      if (old && s.manifest_rev && old !== s.manifest_rev) api.bench(id).then((x) => setData((cur) => (cur ? { ...cur, devices: x.devices } : cur)), () => {});
+    }));
+    return () => stops.forEach((f) => f());
+  }, [id, shown]);
+  useEffect(() => (editing ? every(30_000, () => api.devices().then((l) => setOnline(Object.fromEntries(l.map((d) => [d.id, d.online]))), () => {})) : undefined), [editing]);
   const isOnline = (id: string) => online[id] ?? devs.get(id)?.online ?? false;
 
   // -- saving: every change, a moment later; changes made while saving follow ------------------------

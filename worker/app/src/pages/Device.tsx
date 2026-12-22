@@ -10,7 +10,7 @@ import { AlertBanner } from "../components/AlertBanner";
 import { PanelMount } from "../components/PanelMount";
 import { TeleChart } from "../components/TeleChart";
 import { useTelemetryWindow } from "../telemetryWindow";
-import { ago, errText, every, fmtChannel, isOnOff } from "../util";
+import { ago, errText, fmtChannel, isOnOff } from "../util";
 import { ACCESS_HELP, ACCESS_LABEL, argsText, callerText, eventText, human, levelText } from "../labels";
 
 const accessOf = (a: ActionSpec): Access => a.access ?? "normal";
@@ -38,11 +38,16 @@ export function DevicePage({ id }: { id: string }) {
   current.current = id;
   const load = () => { const want = id; return api.device(want).then((x) => { if (current.current === want) { setD(x); setErr(""); } }, (e) => { if (current.current === want) setErr(e instanceof HttpError && e.status === 404 ? `There is no device '${want}' (any more): it may have been deleted.` : errText(e)); }); };
   useEffect(() => { setD(null); load(); }, [id]);
-  // state, newest values and alert every 3 s while the tab is visible
+  // state and alert when they change (PROTOCOL.md 3.12), read again after an action here that changes them
   const poll = () => api.deviceSummary(id).then((x) => { if (x) setLive(x); }, () => {});
   const [stopState, setStopState] = useState<{ text: string; cls: string } | null>(null);
-  useEffect(() => every(3000, poll), [id]);
-  // live values (PROTOCOL.md 3.12): every new sample while the page shows a device with telemetry
+  useEffect(() => {
+    poll();
+    // without a dev: the samples come through the stream below
+    BLP.setCsrf(api.csrf());
+    return BLP.live(id, (x) => setLive((old) => ({ ...old, ...x })));
+  }, [id]);
+  // live values: every new sample while the page shows a device with telemetry
   const [streamed, setStreamed] = useState<DeviceSummary["telemetry_latest"]>(null);
   const hasTelemetry = !!(d?.manifest?.telemetry?.length || d?.telemetry_latest);
   useEffect(() => { setStreamed(null); return hasTelemetry ? BLP.stream({ id, csrf: api.csrf() }, setStreamed) : undefined; }, [id, hasTelemetry]);
@@ -54,7 +59,14 @@ export function DevicePage({ id }: { id: string }) {
     if (now && (wasOnline.current === false || (d && !d.manifest))) load();
     wasOnline.current = now;
   }, [live?.online]);
-  useEffect(() => { wasOnline.current = undefined; }, [id]);
+  useEffect(() => { wasOnline.current = undefined; rev.current = undefined; }, [id]);
+  // other actions, or another choice for AI agents: also when the device was never seen offline
+  const rev = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const now = live?.manifest_rev;
+    if (now && rev.current && now !== rev.current) load();
+    if (now) rev.current = now;
+  }, [live?.manifest_rev]);
   if (!d) return err ? <div class="notice err">{err} <a href="/app/devices">All devices</a></div> : <p class="mut">Loading…</p>;
 
   const m = d.manifest, actions = m?.actions ?? [];

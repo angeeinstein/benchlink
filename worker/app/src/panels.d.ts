@@ -19,12 +19,18 @@ declare module "virtual:panels" {
     render(p: Panel, dev: PanelDev, ctx?: { log?: (action: string, args: unknown, res: unknown) => void }): HTMLElement;
     preview(p: Panel, dev: PanelDev): HTMLElement;
     covers(p: Panel): string[];
-    live(id: string, cb: (d: any) => void, owner?: Element | null, dev?: PanelDev): () => void;
+    /** The device's state (a DeviceSummary's changing fields, plus manifest_rev) whenever it changes, with dev
+     *  also on every new sample; returns the stop. */
+    live(id: string, cb: (d: any) => void, owner?: Element | null, dev?: { id: string; csrf: string }): () => void;
     /** Live values (PROTOCOL.md 3.12): cb on every new sample while the tab is visible; returns the stop. */
     stream(dev: { id: string; csrf: string }, cb: (t: { t: string; values: Record<string, number | null> }) => void): () => void;
     isPower(dev: PanelDev): boolean;
     powerModel(dev: PanelDev): { onIds(fn: () => void): void };
     controlsOf(dev: PanelDev): Panel[];
+    /** The device's live socket is open and has brought its state: nothing needs polling. */
+    isLive(id: string): boolean;
+    /** The page's CSRF token, for the live sockets of subscriptions without a dev. */
+    setCsrf(token: string): void;
     snap(x: number, lo: number, hi: number, step: number): number;
   }
   const blp: BLP;

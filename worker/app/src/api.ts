@@ -23,6 +23,8 @@ export interface DeviceSummary {
   gateway_id: string | null;
   /** It can switch something: only then it gets a STOP button (docs/DEVICE_MODEL.md section 5). */
   outputs: boolean;
+  /** From the live socket only: changes when the device's actions or their access change. */
+  manifest_rev?: string;
 }
 export interface AuditRow { id: number; ts: string; caller: string; device_id: string; tool: string; action: string; args: string; ok: boolean | number; error: string | null; duration_ms: number }
 export interface EventRow { device_id: string; ts: string; name: string; level?: string; data: unknown }
