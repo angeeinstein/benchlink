@@ -81,9 +81,14 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
   if (psu) {
     const cardV = home.locator(`.card.dev[data-device="${psu}"] [data-ch="out1.v"]`);
     const pageV = early.locator('#tele [data-ch="out1.v"]');
+    // the two pages ask on their own, a moment apart: wait for both (the device page lists its channels
+    // before the first sample, so its placeholder tells)
     let ok = false;
-    for (let i = 0; i < 50 && !ok; i++) { await early.waitForTimeout(500); ok = (await cardV.count()) > 0 && (await pageV.count()) > 0; }
-    check("browser: live values appear on an open device page and home card when the first sample arrives", ok && !(await early.textContent("#tele")).includes("No telemetry received yet"));
+    for (let i = 0; i < 50 && !ok; i++) {
+      await early.waitForTimeout(500);
+      ok = (await cardV.count()) > 0 && (await pageV.count()) > 0 && !(await early.textContent("#tele")).includes("No telemetry received yet");
+    }
+    check("browser: live values appear on an open device page and home card when the first sample arrives", ok);
     await home.close(); await early.close();
     const api = async (action, args = {}) => page.evaluate(async ([id, action, args]) => {
       const { csrf } = await (await fetch("/dashboard/api/me")).json();
