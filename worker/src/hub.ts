@@ -46,6 +46,7 @@ import {
   type TelemetrySample,
   accessError,
   accessFloor,
+  effectiveAction,
   accessOverrideError,
   manifestWithOverrides,
   categoriesOf,
@@ -815,7 +816,7 @@ export class DeviceHub extends DurableObject<Env> {
         if (spec!.category in cats) { delete cats[spec!.category]; await this.ctx.storage.put("category_access", cats); }
       }
     }
-    const effective = spec ? (withAccessOverride(spec, access ?? undefined).access ?? "normal") : undefined;
+    const effective = spec ? (effectiveAction(spec, access ?? undefined).access ?? "normal") : undefined;
     try {
       await db.writeAudit(this.env.DB, {
         caller,

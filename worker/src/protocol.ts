@@ -346,20 +346,25 @@ export function categoriesOf(m: Manifest | null): string[] {
  * free by default, also with the camera and the microphone; what the device keeps stricter stays.
  */
 export function manifestWithOverrides(m: Manifest, overrides: Record<string, Access> | undefined): Manifest {
-  return {
-    ...m,
-    actions: m.actions.map((a) => {
-      const chosen = overrides?.[a.name];
-      if (chosen) return withAccessOverride(a, chosen);
-      // no choice: the floor, without access_default (that marks the owner's own choices)
-      const floor = accessFloor(a);
-      if (floor === (a.access ?? "normal")) return a;
-      const out: ActionSpec = { ...a };
-      if (floor === "normal") delete out.access;
-      else out.access = floor;
-      return out;
-    }),
-  };
+  return { ...m, actions: m.actions.map((a) => effectiveAction(a, overrides?.[a.name])) };
+}
+
+/**
+ * One action as AI agents and the dashboard see it: the owner's choice (marked with access_default,
+ * the device's declared level, also where the choice equals it) or, without one, the loosest level
+ * the device allows.
+ */
+export function effectiveAction(a: ActionSpec, chosen: Access | undefined): ActionSpec {
+  if (chosen && !accessOverrideError(a, chosen)) {
+    const out = withAccessOverride(a, chosen);
+    return out.access_default ? out : { ...out, access_default: a.access ?? "normal" };
+  }
+  const floor = accessFloor(a);
+  if (floor === (a.access ?? "normal")) return a;
+  const out: ActionSpec = { ...a };
+  if (floor === "normal") delete out.access;
+  else out.access = floor;
+  return out;
 }
 
 /**

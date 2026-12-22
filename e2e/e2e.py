@@ -814,9 +814,9 @@ def camera_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("camera: off: nobody can take pictures", r.get("isError") and "cannot be run" in text_of(r), text_of(r)[:200])
         st, bad = jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "emergency_stop", "access": "none"})
         check("camera: emergency_stop cannot be restricted", st == 400 and "always allowed" in bad.get("error", ""), str(bad)[:300])
-        jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "capture", "access": None})
+        st, back = jpost(admin, "/dashboard/api/device/cam-sim/access", csrf, {"action": "capture", "access": None})
         r = shoot()
-        check("camera: back to the default (free)", not r.get("isError") and has_image(r), text_of(r)[:200])
+        check("camera: back to the default (free), and the dashboard is told so", st == 200 and back.get("access") == "normal" and not r.get("isError") and has_image(r), f"{back} {text_of(r)[:200]}")
         audit = json.loads(text_of(mcp.tool("get_audit_log", device_id="cam-sim", limit=20)))
         sets = [a for a in audit if a["action"] == "set_access"]
         check("camera: mode changes are in the audit log", len(sets) >= 3 and any('"explicit"' in a["args"] for a in sets), json.dumps(sets)[:300])
