@@ -251,6 +251,8 @@ def cmd_add(path: Path, name: str, driver: str, sets: list[str], note: str) -> i
     try:
         new = dict(data, device=list(data.get("device") or []) + [dev])
         validate(config.from_dict(new, path.parent))
+        # the driver itself takes its settings (a port that is no number, ...): refused now, not at the next start
+        create_driver(driver, did, dict(dev, host=dev.get("host") or "127.0.0.1") if dev.get("simulate") else dict(dev))
         config.save_data(path, new)
     except Exception as exc:
         # not in agent.toml: not in benchlink either

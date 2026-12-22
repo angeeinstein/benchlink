@@ -141,7 +141,7 @@ class PairingTest(unittest.TestCase):
     def test_an_instrument_benchlink_cannot_check_is_not_kept(self):
         self.run_cli("pair", f"{self.http}/device/connect/pair#{TOKEN}")
         # an option the driver refuses: removed in benchlink again, agent.toml unchanged
-        rc, out = self.run_cli("add", "MHO934", "--driver", "rigol_mho", "--set", "port=not-a-port")
+        rc, out = self.run_cli("add", "MHO934", "--driver", "rigol_mho", "--set", "host=192.0.2.10", "--set", "port=not-a-port")
         self.assertEqual(rc, 2, out)
         self.assertEqual(FakeHub.calls[-1][:2], ("DELETE", pairing.INSTRUMENT_PATH + "/mho934"))
         self.assertEqual([d.id for d in config.load(self.path).devices], ["lab-pc"])
