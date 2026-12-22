@@ -903,6 +903,15 @@ class AgentApp:
 
         self.in_background(lambda: pairing.pair(pair_url, token, name.strip(), ""), done)
 
+    def undo_add(self, hub: str, gw_key: str, device_id: str) -> None:
+        """Deletes an instrument just added in benchlink again, off the window's thread (it may wait for the network)."""
+        def run():
+            try:
+                pairing.remove_instrument(hub, gw_key, device_id)
+            except pairing.PairingError as exc:
+                log.warning("%s: could not delete it in benchlink again (%s): delete it in the dashboard", device_id, exc)
+        threading.Thread(target=run, daemon=True).start()
+
     def add_to_benchlink(self):
         if self.current is None:
             return
@@ -938,17 +947,11 @@ class AgentApp:
                 same_hub = False
             # the list, the device or the hub changed meanwhile: the new instrument is not kept
             if not same_hub or index >= len(self.data["device"]) or self.data["device"][index] is not d or any(d.get(k) for k, _ in KEY_SOURCES):
-                try:
-                    pairing.remove_instrument(hub, gw_key, did)  # the list changed meanwhile: not kept
-                except pairing.PairingError:
-                    pass
+                self.undo_add(hub, gw_key, did)  # the list changed meanwhile: not kept
                 return
             d["id"], d["key"] = did, key
             if not self.save():
-                try:
-                    pairing.remove_instrument(hub, gw_key, did)  # not in the file: not in benchlink either
-                except pairing.PairingError:
-                    pass
+                self.undo_add(hub, gw_key, did)  # not in the file: not in benchlink either
                 d.pop("key", None)
                 return
             self.refresh_tree()
