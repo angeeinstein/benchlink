@@ -44,6 +44,7 @@ class SimMicrophoneDriver(Driver):
     category = "microphone"
     description = "Simulated microphone: beeps of one tone every 0.5 s over quiet noise. Nothing real is listening."
     traits = ["audio/1"]
+    outputs = False
 
     def __init__(self, device_id: str, config: dict):
         super().__init__(device_id, config)

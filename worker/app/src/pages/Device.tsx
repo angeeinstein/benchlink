@@ -99,7 +99,7 @@ export function DevicePage({ id }: { id: string }) {
             <AlertBanner id={id} alert={alert} onDismissed={() => { poll(); load(); }} />
           </div>
           <div class="headbtns">
-            <button class="stop big" onClick={stop} disabled={stopState?.cls === "mut"}>STOP</button>
+            {m?.outputs !== false && <button class="stop big" onClick={stop} disabled={stopState?.cls === "mut"}>STOP</button>}
             {stopState && <span class={"small stopstate " + stopState.cls} role="status">{stopState.text}</span>}
             {m?.remote_screen && online && <a class="btn" href={"/app/devices/" + encodeURIComponent(id) + "/screen"} data-remote-screen>Remote screen</a>}
           </div>

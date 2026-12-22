@@ -112,6 +112,8 @@ export interface Manifest {
   telemetry?: TelemetryChannel[];
   /** The device can stream its screen to the dashboard and take taps (PROTOCOL.md section 3.11). */
   remote_screen?: RemoteScreen;
+  /** false: the device switches nothing (sensors, a microphone, a webcam), so it gets no STOP button. */
+  outputs?: false;
 }
 
 export interface RemoteScreen {
@@ -246,6 +248,7 @@ export function validateManifest(raw: unknown): Manifest {
     }
     if (chans.length) manifest.telemetry = chans;
   }
+  if (m.outputs === false) manifest.outputs = false;
   const rs = m.remote_screen as Record<string, unknown> | undefined;
   if (rs && typeof rs === "object" && rs.codec === "h264" && isScreenSize(rs.width) && isScreenSize(rs.height)) {
     manifest.remote_screen = { codec: "h264", width: rs.width as number, height: rs.height as number };

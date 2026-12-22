@@ -122,6 +122,9 @@ class Driver:
     category: str | None = None
     #: Shared conventions this driver follows, e.g. ["power_output/1", "telemetry/1"] (ROADMAP.md).
     traits: list[str] = []
+    #: Whether the device can switch something (an output, a light, a relay): only then the dashboard
+    #: shows its STOP (docs/DEVICE_MODEL.md section 5); False is sent as "outputs": false.
+    outputs: bool = True
     #: Telemetry channels, e.g. [{"name": "out1.v", "unit": "V", "label": "Voltage"}]. A driver that
     #: declares channels implements read_telemetry().
     telemetry_channels: list[dict] = []
@@ -236,6 +239,8 @@ class Driver:
         }
         if self.traits:
             manifest["traits"] = list(self.traits)
+        if not self.outputs:
+            manifest["outputs"] = False
         if self.telemetry_channels:
             manifest["telemetry"] = [dict(c) for c in self.telemetry_channels]
         if self.remote_screen_url and self.remote_screen_size:

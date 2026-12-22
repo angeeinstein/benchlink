@@ -84,7 +84,7 @@ class HomePage(a: MainActivity) : TabPage(a) {
             try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (e: Exception) { toast(a, "No browser on this device: open $url elsewhere.") }
         })
         ui.add(col, dash)
-        ui.add(col, ui.button(if (file.size == 1) "STOP" else "STOP all of this app's devices", danger = true) { a.stopAll() })
+        if (AgentState.links.any { it.driver.outputs }) ui.add(col, ui.button(if (file.size == 1) "STOP" else "STOP all of this app's devices", danger = true) { a.stopAll() })
         refresh()
         return ui.page(col)
     }

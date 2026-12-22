@@ -87,7 +87,9 @@ manifest). Pairing only gives it its identity and key.
 
 - **STOP** (red) means "switch the outputs off": only devices that can switch something get the
   button (a power supply, the phone's sound output and flash, a relay). benchlink tells this from
-  the device's manifest. Sensor-only devices get none. **STOP ALL** stays in the dashboard.
+  the device's manifest (`"outputs": false` for one that switches nothing, PROTOCOL.md section 3.1).
+  Sensor-only devices get none. **STOP ALL** stays in the dashboard and still reaches every device
+  (it also ends recordings and measurements).
 - **Pause** is the everyday "not now": tapping the connection chip in the app ends what runs
   (measurements, recordings, Bluetooth connections) and keeps benchlink off on the phone, for AI
   agents and the dashboard, until **Resume** (the same as Run in the background off).

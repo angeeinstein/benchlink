@@ -65,6 +65,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     override val category: String get() = "sensors"
     override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() } ?: DESCRIPTION
     override val traits = listOf("telemetry/1")
+    override val outputs: Boolean get() = false
 
     /** The sensor groups to share (`sensors` option: motion, compass, light, pressure, battery); null: all. */
     private val wanted: Set<String>? = (options["sensors"] as? JsonArray)?.map { e ->

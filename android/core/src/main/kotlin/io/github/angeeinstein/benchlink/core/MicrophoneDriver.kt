@@ -127,6 +127,7 @@ class MicrophoneDriver(
     override val category: String get() = "microphone"
     override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() } ?: DESCRIPTION
     private val level = (options["level"] as? JsonPrimitive)?.booleanOrNull == true
+    override val outputs: Boolean get() = false
     override val traits = if (level) listOf("audio/1", "telemetry/1") else listOf("audio/1")
     override val defaultTelemetryPeriodS = 1.0
 

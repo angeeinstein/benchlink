@@ -69,7 +69,7 @@ export function DevicesPage() {
               {msg[d.id] && <div class={msg[d.id].includes("FAILED") ? "bad" : msg[d.id].startsWith("Stopped") ? "ok" : "mut"} role="status">{msg[d.id]}</div>}
               <div class="actions">
                 <a class="btn" href={"/app/devices/" + encodeURIComponent(d.id)}>Open</a>
-                <button class="stop" onClick={() => stop(d.id)}>STOP</button>
+                {d.outputs && <button class="stop" onClick={() => stop(d.id)}>STOP</button>}
               </div>
             </section>
           );

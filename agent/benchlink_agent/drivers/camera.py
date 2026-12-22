@@ -143,6 +143,7 @@ class CameraDriver(Driver):
     category = "camera"
     description = "A camera for single pictures, e.g. to look at a screen or a board while debugging."
     traits = ["camera/1"]
+    outputs = False  # a webcam switches nothing
 
     def __init__(self, device_id: str, config: dict):
         super().__init__(device_id, config)

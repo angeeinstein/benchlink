@@ -45,6 +45,8 @@ class PhoneDriver(
         ?: if (parts.isEmpty()) "An Android phone with the benchlink app; it shares nothing yet (switched on in the app)."
         else "An Android phone with the benchlink app: ${parts.keys.joinToString(", ") { LABELS.getValue(it) }}."
     override val traits: List<String> = parts.values.flatMap { it.traits }.distinct()
+    /** STOP only where one of the shared features switches something (the flash, the sound output, Bluetooth). */
+    override val outputs: Boolean get() = parts.values.any { it.outputs }
     override val telemetryChannels: List<JsonObject> = parts.values.flatMap { it.telemetryChannels }
 
     init {
