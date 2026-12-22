@@ -334,7 +334,10 @@ port = 5555
         orig_ask = gui.messagebox.askyesno
         gui.messagebox.askyesno = lambda *a, **k: True
         self.addCleanup(lambda: setattr(gui.messagebox, "askyesno", orig_ask))
-        app.remove_device()
+        app.remove_device()  # the request runs off the window's thread
+        deadline = time.monotonic() + 10
+        while len(app.data["device"]) > 1 and time.monotonic() < deadline:
+            self.pump(0.05)
         self.assertEqual(FakeHub.calls[-1][:2], ("DELETE", pairing.INSTRUMENT_PATH + "/mho934"))
         self.assertEqual([d["id"] for d in app.data["device"]], ["lab-pc"])
 

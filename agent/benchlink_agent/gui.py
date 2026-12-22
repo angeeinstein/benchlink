@@ -495,15 +495,31 @@ class AgentApp:
         if not messagebox.askyesno("Remove device", f"Remove '{d.get('id')}'?\n" + (
                 "It is deleted in benchlink too (with its history)." if behind else "(The device stays in the dashboard.)")):
             return
-        if behind:
-            try:
-                gone = pairing.remove_instrument(config.hub_url(self.url_var.get()), config._resolve_key(me, self.config_path.parent), str(d.get("id")))
-            except (pairing.PairingError, config.ConfigError) as exc:
-                self.alert("Remove device", f"Not removed: {exc}")
+        if not behind:
+            self.drop_device(d)
+            return
+        try:
+            hub, gw_key = config.hub_url(self.url_var.get()), config._resolve_key(me, self.config_path.parent)
+        except config.ConfigError as exc:
+            self.alert("Remove device", f"Not removed: {exc}")
+            return
+        did = str(d.get("id"))
+
+        def done(res):  # the request runs off the window's thread (it may wait for the network)
+            if isinstance(res, Exception):
+                self.alert("Remove device", f"Not removed: {res}")
                 return
-            if not gone:
-                self.info("Remove device", f"'{d.get('id')}' was added in the dashboard: delete it there (Devices, {d.get('id')}, Manage).")
-        del self.data["device"][self.current]
+            if not res:
+                self.info("Remove device", f"'{did}' was added in the dashboard: delete it there (Devices, {did}, Manage).")
+            self.drop_device(d)
+        self.in_background(lambda: pairing.remove_instrument(hub, gw_key, did), done)
+
+    def drop_device(self, d: dict) -> None:
+        """Removes [d] from this configuration (if it is still in it)."""
+        idx = next((i for i, x in enumerate(self.data["device"]) if x is d), None)
+        if idx is None:
+            return
+        del self.data["device"][idx]
         self.current = None
         self.mark_dirty()
         self.refresh_tree()
@@ -916,7 +932,12 @@ class AgentApp:
                 self.alert("Add to benchlink", f"Not added: {res}")
                 return
             did, key, _ = res
-            if index >= len(self.data["device"]) or self.data["device"][index] is not d or any(d.get(k) for k, _ in KEY_SOURCES):
+            try:
+                same_hub = config.hub_url(self.url_var.get()) == hub
+            except config.ConfigError:
+                same_hub = False
+            # the list, the device or the hub changed meanwhile: the new instrument is not kept
+            if not same_hub or index >= len(self.data["device"]) or self.data["device"][index] is not d or any(d.get(k) for k, _ in KEY_SOURCES):
                 try:
                     pairing.remove_instrument(hub, gw_key, did)  # the list changed meanwhile: not kept
                 except pairing.PairingError:
