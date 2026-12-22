@@ -669,7 +669,8 @@ try:
         check("...and nothing older or equal is installed", res.get("ok") is False and "no newer version" in json.dumps(res), json.dumps(res)[:300])
         check("identify works after the update", call("identify").get("ok") is True)
     # the phone device again (removed above), so that pairing replaces an earlier phone device
-    r = script(cfg)
+    # the APK installed now (after the update test the newer one): the same version again, no download
+    r = script("-a", UPDATE_APK or APK, cfg)
     check("the configuration with the phone device is handed over again", r.returncode == 0 and wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 90),
           r.stdout[-300:] + r.stderr[-300:])
 
