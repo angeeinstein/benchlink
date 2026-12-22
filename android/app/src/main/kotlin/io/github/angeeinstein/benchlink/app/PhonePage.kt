@@ -49,7 +49,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
             ui.add(c, ui.title("This phone is not paired yet"), 0)
             ui.add(c, ui.note("Its camera, sensors and microphone can be in benchlink too: in the dashboard, Add device, " +
                 "Phone, tablet or scope, then scan the code or paste the link here. Its instruments stay as they are."))
-            ui.add(c, ui.button("Paste a pairing link", primary = true) { a.pastePairingLink() })
+            a.addPairButtons(c)
             ui.add(col, c, 0)
         }
         // devices set up before the phone device: their camera settings stay here

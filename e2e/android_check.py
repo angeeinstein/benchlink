@@ -674,6 +674,31 @@ try:
     check("the configuration with the phone device is handed over again", r.returncode == 0 and wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 90),
           r.stdout[-300:] + r.stderr[-300:])
 
+    # scanning the dashboard's QR code in the app: the emulator's camera shows no code, so this checks that
+    # the scanner opens from Settings and looks at camera pictures (reading codes: core's QrCodeTest)
+    def scans() -> bool:
+        adb("logcat", "-c")
+        adb("shell", "input", "keyevent", "224")
+        adb("shell", "am", "start", "-n", "io.github.angeeinstein.benchlink/.app.MainActivity")
+        time.sleep(2)
+        wait_for(lambda: ui_has(r'content-desc="Settings"', tap=True), 20)
+        if not wait_for(lambda: ui_has(r'content-desc="Scan a pairing code"', tap=True), 40):
+            return False
+        return wait_for(lambda: "scanning for a pairing code" in adb("logcat", "-d", "-t", "3000"), 30) and wait_for(
+            lambda: ui_has("Point the camera at the QR code", unless="Cancel"), 15)
+    scanning = scans()
+    if not scanning and emulator_camera_crashed("scan"):
+        adb("shell", "input", "keyevent", "4")
+        scanning = scans()
+    check("scan: Settings opens the scanner, which looks at the camera's pictures", scanning,
+          " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:400] + "\n" + "\n".join(ln for ln in adb("logcat", "-d", "-t", "3000").splitlines() if "benchlink.scan" in ln)[-1500:])
+    if os.environ.get("BENCHLINK_SCREENSHOTS"):
+        os.makedirs(os.environ["BENCHLINK_SCREENSHOTS"], exist_ok=True)
+        with open(os.path.join(os.environ["BENCHLINK_SCREENSHOTS"], f"api{adb('shell', 'getprop', 'ro.build.version.sdk').strip()}-scan.png"), "wb") as f:
+            f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=30).stdout)
+    adb("shell", "input", "keyevent", "4")  # back: the camera closes
+    check("scan: the camera is free again afterwards", wait_for(lambda: call("capture", device=CAM, confirmed=True, timeout_ms=60_000).get("ok") is True, 90))
+
     # pairing in the app (docs/DEVICE_MODEL.md section 1): a one-time link from the dashboard, as its QR
     # code's page hands it over; the app asks with this phone's name, pairs, and becomes that phone device
     st, pr = e2e.jpost(b, "/dashboard/api/pairings", csrf)
