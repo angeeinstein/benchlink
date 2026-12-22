@@ -121,7 +121,7 @@ run the agent with it. All checks and options: [`docs/DEVICE_SDK.md`](../docs/DE
 | `rigol_mho` | the above plus `screenshot`, `get_settings`, `get_waveform`, `measure`, `run`, `stop`, `single`; `upload_arb` when switched on (`arb_upload = true`) |
 | `sim_psu` | simulated power supply, nothing real connected: `get_status`, `set_output`, `get_limits`, `set_limits` (access `explicit`), `reset_protection` (`dashboard`), `calibrate` (`none`), `set_load`, `emergency_stop`; telemetry and events |
 | `computer` | this PC itself, the gateway for its instruments (written by `pair`): `get_info` (host, operating system, agent version), `emergency_stop` (nothing to switch off on the PC) |
-| `camera` | trait `camera/1`: `capture` (a picture; access `explicit`, the dashboard can switch it to free mode), `get_info`. Backends: `ffmpeg` (webcams on Windows, Linux, macOS), `rpicam` (Raspberry Pi camera), `command` (any program that prints a JPEG or PNG), `sim` (test picture) |
+| `camera` | trait `camera/1`: `capture` (a picture; free for AI agents unless you choose otherwise in the dashboard), `get_info`. Backends: `ffmpeg` (webcams on Windows, Linux, macOS), `rpicam` (Raspberry Pi camera), `command` (any program that prints a JPEG or PNG), `sim` (test picture) |
 
 A new driver is a subclass of `Driver` (or `ScpiRawDriver`) with methods decorated with
 `@action(...)`, registered in `benchlink_agent/drivers/__init__.py`. Optional, see

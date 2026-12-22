@@ -93,7 +93,7 @@ export function DevicePage({ id }: { id: string }) {
               {m ? ` · ${m.vendor} ${m.model}` : " · waiting for its first connection"}{m?.kind ? ` · ${human(m.kind)}` : ""}
             </div>
             <div class="badges">
-              <span class={"badge" + (readOnly ? " warn" : "")} title={readOnly ? "Claude and this page can only read (Manage → Allow writes)" : "Claude and this page may change the instrument"}>{readOnly ? "read-only" : "read/write"}</span>
+              <span class={"badge" + (readOnly ? " warn" : "")} title={readOnly ? "AI agents and this page can only read (Manage → Allow writes)" : "AI agents and this page may change the instrument"}>{readOnly ? "read-only" : "read/write"}</span>
             </div>
             {m?.description && <p class="mut desc">{m.description}</p>}
             <AlertBanner id={id} alert={alert} onDismissed={() => { poll(); load(); }} />
@@ -144,7 +144,7 @@ export function DevicePage({ id }: { id: string }) {
       <History id={id} key={histKey} />
       <section class="card" id="recent">
         <h2>Activity</h2>
-        <p class="mut small" style="margin-top:-6px">Recent requests (from Claude and this dashboard) and events of this device.</p>
+        <p class="mut small" style="margin-top:-6px">Recent requests (from AI agents and this dashboard) and events of this device.</p>
         <div class="log">
           {foldRuns(d.audit).map(({ row: a, count, oldest }) => (
             <div class={"entry" + (a.ok ? "" : " err")} data-count={count}>
@@ -190,11 +190,10 @@ function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKep
     busy.current = true;
     if (keep) setState("loading…");
     try {
-      // a person pressed the button or started the refresh: that is the explicit request
-      const { access: a, cam: c, withLight: l } = now.current;
+      const { cam: c, withLight: l } = now.current;
       const args: Record<string, unknown> = c ? { camera: c } : {};
       if (l && canLight) args.light = true;
-      const res = await api.call(id, spec.name, args, { history: keep, confirmed: a === "explicit" });
+      const res = await api.call(id, spec.name, args, { history: keep });
       const img = (res.content ?? []).find((c) => c.type === "image");
       if (img) { setSrc(`data:${img.mime_type};base64,${img.data}`); setState(new Date().toLocaleTimeString() + " · " + (res.duration_ms ?? 0) + " ms"); if (keep) onKept(); }
       else setState("Error: " + (res.error ?? "no image"));
@@ -231,20 +230,21 @@ function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKep
     setLightState(res.ok ? (on ? "light on" : "light off") + which : "Error: " + (res.error ?? "unknown error"));
   }
   async function setMode(a: Access) {
-    // the loosest level the device allows is the default (free for AI agents): no choice stored for it
-    const r = await api.setAccess(id, spec.name, a === floor ? null : a);
+    // the same choice as Manage → AI agents → Camera; a camera without categories: its picture alone
+    const v = a === floor ? null : a;
+    const r = spec.category ? await api.setCategoryAccess(id, spec.category, v) : await api.setAccess(id, spec.name, v);
     if (!r.ok) setState("Error: " + (r.error ?? "could not change the mode"));
     onAccess();
   }
   const floor = spec.access_min ?? spec.access_default ?? access;
   const order: Access[] = ["normal", "explicit", "dashboard", "none"];
-  const modes: [Access, string, string][] = [["normal", "Free", "AI agents take pictures whenever they need one"], ["explicit", "Ask first", "AI agents take a picture only when you ask for one"], ["none", "Off", "nobody can take pictures through benchlink"]];
+  const modes: [Access, string, string][] = [["normal", "Free", "AI agents take pictures whenever they need one"], ["explicit", "Ask first", "AI agents take a picture only when you ask for one"], ["dashboard", "No", "AI agents cannot use the camera"]];
   return (
     <section class="card picture" id="picture">
       <h2>{isCam ? "Camera" : "Screen"}</h2>
       {isCam && (
-        <div class="seg" role="group" aria-label="Pictures for AI agents">
-          <span class="mut small">Pictures for AI agents:</span>
+        <div class="seg" role="group" aria-label="The camera for AI agents">
+          <span class="mut small">AI agents:</span>
           {modes.filter(([a]) => order.indexOf(a) >= order.indexOf(floor)).map(([a, label, title]) => (
             <button class={a === access ? "primary" : ""} aria-pressed={a === access} title={title} onClick={() => a !== access && setMode(a)}>{label}</button>
           ))}
@@ -329,7 +329,7 @@ function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string
   }, [actions]);
   if (!actions.length) return (
     <section class="card" id="actions"><h2>Actions</h2>
-      <p class="mut">No actions yet: they appear once the device has connected. Start the benchlink agent (PC) or the benchlink app (instrument or phone) with this device's configuration file. Lost it? Manage → New key gives a new one.</p>
+      <p class="mut">No actions yet: they appear once the device has connected. Is the benchlink app, the PC agent or the device's firmware running? A phone, scope or PC that lost its pairing pairs again (Devices, + Add device); for own firmware, Manage → New key gives a new key.</p>
     </section>
   );
   return (
@@ -376,7 +376,7 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
   const [busy, setBusy] = useState(false);
   const [inline, setInline] = useState<CallResult | null>(null);
   const access = accessOf(a);
-  const why = access === "none" ? "Off: cannot be run through benchlink (Manage → Who may run what)" : a.mutating && readOnly ? "The device is read-only" : !online ? "The device is offline" : "";
+  const why = access === "none" ? "Off: cannot be run through benchlink (Manage → AI agents)" : a.mutating && readOnly ? "The device is read-only" : !online ? "The device is offline" : "";
   async function submit(ev: Event) {
     ev.preventDefault();
     let args: Record<string, unknown> = {};
@@ -490,7 +490,7 @@ function History({ id }: { id: string }) {
   return (
     <section class="card" id="history">
       <h2>Measurement history</h2>
-      <p class="mut small" style="margin-top:-6px">The last 100 results of reading actions, from the dashboard and from Claude.</p>
+      <p class="mut small" style="margin-top:-6px">The last 100 results of reading actions, from the dashboard and from AI agents.</p>
       {state && <p class={state.startsWith("Could") ? "bad" : "mut"}>{state}</p>}
       {open && (
         <div class="histview" ref={view}>

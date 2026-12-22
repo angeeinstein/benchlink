@@ -252,6 +252,7 @@ app.get("/dashboard/api/device/:id", async (c) => {
     device: { id, label: row.label, online: st.online, last_seen: st.last_seen, connected_since: st.connected_since, read_only: !!row.read_only, agent_version: st.agent_version, gateway_id: row.gateway_id ?? null },
     manifest: st.manifest,
     category_access: categories,
+    scpi_access: st.scpi_access,
     telemetry_latest: st.telemetry_latest,
     last_alert: st.last_alert,
     last_image_id: st.last_image_id,

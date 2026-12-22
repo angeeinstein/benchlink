@@ -173,9 +173,9 @@ Tap a device card (**Open**) for its device page:
 - **Actions**: a form for every action in the device's manifest, in the device's groups. Waveforms
   are plotted. Raw SCPI is in the **SCPI console**.
 - **Measurement history**: the last 100 results of reading actions (screenshots, waveforms,
-  measurements), from the dashboard and from Claude; raw SCPI is not kept. Tap to view again.
+  measurements), from the dashboard and from AI agents; raw SCPI is not kept. Tap to view again.
 - **Manage device**: make the device **read-only** (mutating actions and non-query SCPI commands
-  are then refused), **who may run what**, create another key (**New key**; older keys are marked
+  are then refused), choose what **AI agents** may use, create another key (**New key**; older keys are marked
   red until you **Revoke** them, which disconnects a device using them), delete it.
 - **STOP** for this device; **STOP ALL** in the top bar stops all devices.
 
@@ -184,12 +184,12 @@ The round button with your initial (top right) shows the address to add benchlin
 
 Requests from the dashboard use the same queue, read-only rules and audit log as Claude's (caller
 `dashboard:<login>`). **Activity** shows the audit log and the device events, with quick filters
-(everyone, Claude, the dashboard, errors only, one device); identical requests in a row are shown
+(everyone, AI agents, the dashboard, errors only, one device); identical requests in a row are shown
 as one line with a count.
 
 To try a power supply without hardware, add a device (e.g. `psu-sim`) and give it the driver
 `sim_psu` in the agent (commented example in `agent/agent.example.toml`). It has hard limits that
-Claude can only change with an explicit confirmation, a protection reset that only the dashboard
+an AI agent can only change when you asked for it, a protection reset that only the dashboard
 can do, live telemetry and events.
 
 ## 7. Configure and start the agent

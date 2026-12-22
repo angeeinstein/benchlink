@@ -152,6 +152,18 @@ def split_commands(command: str) -> list[str]:
     return [p.strip() for p in parts]
 
 
+def _open_quote(command: str) -> bool:
+    """True if a quoted string in the command is never closed."""
+    quote = None
+    for ch in command:
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+    return quote is not None
+
+
 def is_query(command: str) -> bool:
     """True if every part of the command is a query (header ends with '?').
 
@@ -159,6 +171,8 @@ def is_query(command: str) -> bool:
     """
     command = command.rstrip("\n")
     if not command.strip() or any(ord(c) < 32 and c != "\t" for c in command):
+        return False
+    if _open_quote(command):  # hides what follows it: an instrument may read ";:RUN" there as a command
         return False
     parts = split_commands(command)
     if any(not p for p in parts):

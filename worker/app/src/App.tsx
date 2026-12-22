@@ -92,7 +92,7 @@ export function App() {
   );
 }
 
-/** Who is signed in, the address to add benchlink to Claude, and log out. */
+/** Who is signed in, the address to add benchlink to an AI agent, and log out. */
 function UserMenu({ me }: { me: Me }) {
   const mcp = location.origin + "/mcp";
   const [copied, setCopied] = useState(false);
@@ -108,7 +108,7 @@ function UserMenu({ me }: { me: Me }) {
       <summary aria-label={"Account: " + me.login} title={me.login}>{me.login.slice(0, 1).toUpperCase()}</summary>
       <div class="menu">
         <div>Signed in as <b>{me.login}</b></div>
-        <div class="mut small">Add benchlink to Claude as a connector with this address:</div>
+        <div class="mut small">Add benchlink to Claude (or another AI agent) as a connector with this address:</div>
         <div class="mcpurl"><code>{mcp}</code><button type="button" onClick={() => navigator.clipboard?.writeText(mcp).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => {})}>{copied ? "Copied" : "Copy"}</button></div>
         <form method="post" action="/logout"><button class="logout">Log out</button></form>
       </div>

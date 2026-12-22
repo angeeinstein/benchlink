@@ -227,19 +227,24 @@ before.
   refused while a person can still use the action.
 - Read-only mode applies on top: a `mutating` action is refused on a read-only device whatever its
   access level.
-- **The owner can change the level** of each action in the dashboard (device page → *Manage* →
-  *Who may run what*): stricter at any time, looser only down to `access_min`. The hub stores the
-  setting, applies it to every call, shows it to AI agents (`describe_device`; `access_default`
-  marks the owner's own choices with the device's declared level) and logs every change in the
-  audit log as `set_access`.
-- **Per category** (device page → *Manage* → *Permissions*): one setting for all actions of a
-  `category`, each as far as it allows (never looser than its `access_min`). The hub keeps the
-  category's setting and applies it again to actions the device adds later; setting one of its
-  actions by hand ends it (the category then shows as set per action).
+- **The owner chooses per category** in the dashboard (device page → *Manage* → *AI agents*): *Free*
+  (the default), *Ask first* (`explicit`) or *No* (`dashboard`), one choice for all actions of a
+  `category`, each as far as the device allows (never looser than its `access_min`). The hub keeps
+  the choice, applies it to every call and to actions the device adds later, shows it to AI agents
+  (`describe_device`; `access_default` marks an owner's choice with the device's declared level) and
+  logs every change in the audit log as `set_access`.
+- **Actions without a category**, an instrument's own ones, have one choice together, and the
+  instrument's raw SCPI follows it: *Ask first* is then for what changes the instrument (`mutating`
+  actions, SCPI commands that are not queries) and for actions that declare `explicit` themselves (a
+  camera's picture), reading stays free; *No* refuses all but `emergency_stop`.
+- **Telemetry and events follow the choice** (`get_telemetry`, `get_events`, the newest values and
+  alert in `list_devices`): an instrument set to *No* gives AI agents none of them; a phone's channels
+  follow the sensors, `sound.*` the microphone, and are withheld for *Ask first* too.
 - The audit log marks confirmed calls (tool `call+confirm`).
 - **The device must still enforce its own safety.** Access levels decide who may *ask*; hard limits
   belong in the firmware, which refuses setpoints beyond them whoever asks. Raw SCPI (section 4)
-  bypasses action access levels, so a device with protected settings should not offer it.
+  follows the owner's choice for the instrument, but not the level of a single action, so a device
+  with protected settings should not offer it.
 
 ### 3.2 `welcome` (hub → device)
 

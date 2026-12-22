@@ -104,10 +104,10 @@ Hints are optional and only affect the dashboard. Possible widgets: `slider`, `t
 Implemented as specified in `PROTOCOL.md` section 3.1. Every action has an optional `access` field,
 enforced by the hub:
 
-| `access` | From MCP (Claude etc.) | From the dashboard (a signed-in person) |
+| `access` | From MCP (AI agents) | From the dashboard (a signed-in person) |
 |---|---|---|
 | `"normal"` (default) | allowed | allowed |
-| `"explicit"` | only with `confirm: true` in the call, which the model may only set when the user explicitly asked for exactly this change | allowed after a confirmation prompt |
+| `"explicit"` | only with `confirm: true` in the call, which the model may only set when the user explicitly asked for exactly this change | allowed (asks only where the device sets `confirm`) |
 | `"dashboard"` | **refused** with a clear message | allowed |
 | `"none"` | refused | refused (device-internal or physical only; listed for information) |
 
@@ -213,13 +213,17 @@ the benchlink side's expectations of that firmware.
   before the hardware exists: done, the agent driver `sim_psu` (hard limits, short-circuit
   protection, telemetry, access levels). The firmware can copy its manifest.
 
-## 6b. Pairing, gateways and simpler access (in progress)
+## 6b. Pairing, gateways and simpler access (done)
 
 docs/DEVICE_MODEL.md: devices pair with a one-time link instead of a configuration file; the app is
 one device, and instruments behind a phone or PC are their own devices with it as gateway;
-Bluetooth without a list of allowed devices; access for AI agents as Free / Ask first / No per
-category. Steps 1 and 2 (pairing in benchlink, the dashboard, the app and the scope's setup script)
-are done; the order of the rest is in section 7 there.
+Bluetooth without a list of allowed devices; what the phone did is listed on the phone; AI agents
+get *Free / Ask first / No* per category, or once for a whole instrument; STOP only where there are
+outputs. Still open:
+
+- measurements on the phone follow the choice of the sensors they use (now a choice of their own);
+- more instruments recognised by themselves (level 3 in section 2 there), and devices that speak
+  benchlink through a phone (level 4).
 
 ## 6a. Ways to connect devices: SDK and Android agent
 
@@ -298,7 +302,7 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
 - Done: removing a single device in the app's Settings (after asking); the others run on.
 - Done: the app follows the phone's dark mode; Settings in sections with a page per device.
 - Started: **the dashboard inside the Android app**, much as the Home Assistant app wraps its web
-  dashboard. The first tab on a phone shows it, with login inside, connect links and files handled
+  dashboard. The first tab on a phone shows it, with login inside, pairing links and files handled
   by the app. The web dashboard stays usable as it is, and as a PWA for anyone who does not want the
   app, and on iPhones. Next: what only an installed app can do (see the ideas discussed with the
   owner, December 2026).
@@ -347,9 +351,9 @@ Ideas, roughly in order:
    (First step done: the device page polls the device state every 2 s while it is visible.)
 6. **Panels** (done, first types): reusable controls built from what a device declares, in
    `worker/src/panels.ts`. Each panel type says which devices it fits (traits, actions, UI hints)
-   and draws itself for one device. Normal actions apply directly (switch, slider, knob, Enter); the
-   dashboard asks first only for actions marked `confirm` or `explicit`. Same queue, access levels,
-   read-only mode and audit log as Claude's calls.
+   and draws itself for one device. Actions apply directly (switch, slider, knob, Enter); the
+   dashboard asks first only for actions marked `confirm`. Same queue, read-only mode and audit log
+   as the AI agents' calls.
    - done: `power_output/1` (on/off switch, voltage and current setpoints as slider or knob with
      -/+ and mouse wheel, measured values, CV/CC, hard-limit marker, protection reset);
    - done, for benches: picture (screen or camera, with auto refresh), live values (telemetry
@@ -390,11 +394,11 @@ Ideas, roughly in order:
    - done: the bench in the app (view and editor: library with previews as a sheet on phones and a
      side panel on wide screens, tap or drag to add, move and resize, frames that carry their
      elements, STOP bench, reading order on phones);
-   - done: device management in the app (add a device with its key and agent config download,
-     new key, revoke, read-only, who may run what, delete);
+   - done: device management in the app (pair a device, or add one with a key for own firmware; new
+     key, revoke, read-only, what AI agents may use, delete);
    - done: `/` opens the app (sign-in page in the app's look, account menu with the MCP address
      and log out); the server-rendered pages are gone (their addresses lead into the app);
-   - done (polish): Activity with quick filters (everyone, Claude, dashboard, errors) and identical
+   - done (polish): Activity with quick filters (everyone, AI agents, dashboard, errors) and identical
      requests in a row folded into one line, "Show more"; the device page's jump bar; on/off
      channels shown as ON/OFF (also in charts, as steps); charts start at the first sample and are
      easier to read; a notice while benchlink cannot be reached; long texts wrap on phones;
@@ -404,8 +408,6 @@ Ideas, roughly in order:
      watch only on read-only devices. The Python agent and the Android app on the scope relay it;
    - next: the panel library (`worker/src/panels.ts`, plain JavaScript shared with the earlier
      pages) as TypeScript components of the app.
-
-The dashboard has grown to the point where a client-side app is worth it: see item 8.
 
 ## Also on the list
 

@@ -179,10 +179,20 @@ object ScpiText {
 
     private fun hasControl(s: String) = s.any { it.code < 32 && it != '\t' }
 
+    private fun openQuote(s: String): Boolean {
+        var quote: Char? = null
+        for (ch in s) {
+            if (quote != null) { if (ch == quote) quote = null }
+            else if (ch == '\'' || ch == '"') quote = ch
+        }
+        return quote != null
+    }
+
     /** True if every part of the command is a query (docs/PROTOCOL.md section 4). */
     fun isQuery(command: String): Boolean {
         val c = command.trimEnd('\n')
-        if (c.isBlank() || hasControl(c)) return false
+        // a quote that is never closed hides what follows it: an instrument may read ";:RUN" there as a command
+        if (c.isBlank() || hasControl(c) || openQuote(c)) return false
         val parts = splitCommands(c)
         if (parts.any { it.isEmpty() }) return false
         return parts.all { header(it).endsWith("?") }

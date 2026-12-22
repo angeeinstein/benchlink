@@ -81,9 +81,14 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
   if (psu) {
     const cardV = home.locator(`.card.dev[data-device="${psu}"] [data-ch="out1.v"]`);
     const pageV = early.locator('#tele [data-ch="out1.v"]');
+    // the two pages ask on their own, a moment apart: wait for both (the device page lists its channels
+    // before the first sample, so its placeholder tells)
     let ok = false;
-    for (let i = 0; i < 50 && !ok; i++) { await early.waitForTimeout(500); ok = (await cardV.count()) > 0 && (await pageV.count()) > 0; }
-    check("browser: live values appear on an open device page and home card when the first sample arrives", ok && !(await early.textContent("#tele")).includes("No telemetry received yet"));
+    for (let i = 0; i < 50 && !ok; i++) {
+      await early.waitForTimeout(500);
+      ok = (await cardV.count()) > 0 && (await pageV.count()) > 0 && !(await early.textContent("#tele")).includes("No telemetry received yet");
+    }
+    check("browser: live values appear on an open device page and home card when the first sample arrives", ok);
     await home.close(); await early.close();
     const api = async (action, args = {}) => page.evaluate(async ([id, action, args]) => {
       const { csrf } = await (await fetch("/dashboard/api/me")).json();
@@ -383,8 +388,8 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await ap.locator(".chips .chip", { hasText: "Dashboard" }).tap();
     const whoLines = async () => ap.locator(".log .entry > .mut").allTextContents();
     check("browser: the Dashboard filter shows only the dashboard's requests", await until(async () => ap.url().includes("source=dashboard") && (await whoLines()).length > 0 && (await whoLines()).every((t) => t.startsWith("Dashboard ("))));
-    await ap.locator(".chips .chip", { hasText: "Claude" }).tap();
-    check("browser: the Claude filter leaves out the dashboard's requests", await until(async () => ap.url().includes("source=claude") && (await ap.locator(".log .entry > .mut", { hasText: "Dashboard (" }).count()) === 0));
+    await ap.locator(".chips .chip", { hasText: "AI agents" }).tap();
+    check("browser: the AI agents filter leaves out the dashboard's requests", await until(async () => ap.url().includes("source=claude") && (await ap.locator(".log .entry > .mut", { hasText: "Dashboard (" }).count()) === 0));
     const fits = async () => ap.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
     check("browser: on a phone the activity page is no wider than the screen (long error texts wrap)", await fits());
     // another filter whose answer fails: the rows of the earlier filter are not shown under it
@@ -530,6 +535,14 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     // the alarm banner follows the state: protection_reset clears protection_tripped (home page and device page)
     check("browser: the reset clears the alarm banner on the device page and the home page",
       await until(async () => (await devAlert.count()) === 0 && (await alert.count()) === 0, 10000));
+    // an instrument has one choice for AI agents; what the device itself keeps stricter is named
+    const one = devPage.locator('[data-permissions] [data-category="*"]');
+    check("browser: a power supply has one choice for AI agents, and says what the device keeps stricter",
+      (await devPage.locator("[data-permissions] [data-category]").count()) === 1 && (await one.locator("select").inputValue()) === "normal" && /This device/.test(await one.textContent()) && /Set limits.*Ask first/i.test(await one.locator("[data-strict]").textContent()), await one.textContent());
+    await one.locator("select").selectOption("explicit");
+    check("browser: ...ask first says that reading stays free", await until(async () => (await one.textContent()).includes("Reading stays free"), 10000), await one.textContent());
+    await one.locator("select").selectOption("normal");
+    await until(async () => !(await one.textContent()).includes("Reading stays free"), 10000);
     // a reset with nothing tripped (e.g. after an agent restart) still reports, next to the action's button
     const resetForm = devPage.locator('form[data-action="reset_protection"]');
     await resetForm.locator("button[type=submit]").click(); // confirm dialog accepted
@@ -729,17 +742,32 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const perms = page.locator("[data-permissions]");
     const cams = perms.locator('[data-category="camera"] select');
     check("browser: Manage has one permission setting per category of the phone",
-      await wait(async () => (await perms.locator("[data-category]").count()) === 3 && (await cams.inputValue()) === "default"),
+      await wait(async () => (await perms.locator("[data-category]").count()) === 3 && (await cams.inputValue()) === "normal"),
       await perms.textContent().catch(() => ""));
-    const capRow = page.locator('[data-access="capture"] select');
-    check("browser: by default AI agents take pictures freely (the device allows it)", await wait(async () => (await capRow.inputValue()) === "normal"), await capRow.inputValue());
+    check("browser: the choices are Free, Ask first and No, and there is no list of single actions any more",
+      (await cams.locator("option").allTextContents()).join() === "Free,Ask first,No" && (await page.locator("[data-access]").count()) === 0, (await cams.locator("option").allTextContents()).join());
+    const mode = page.locator(".picture .seg button[aria-pressed=true]");
+    check("browser: by default AI agents take pictures freely (the device allows it)", await wait(async () => (await mode.textContent()) === "Free"));
     await cams.selectOption("explicit");
     check("browser: the camera set to ask first asks for the picture, and the setting shows",
-      await wait(async () => (await cams.inputValue()) === "explicit" && (await capRow.inputValue()) === "explicit"),
-      `${await cams.inputValue()} / ${await capRow.inputValue()}`);
-    await cams.selectOption("default");
-    check("browser: back to the default: pictures are free again",
-      await wait(async () => (await cams.inputValue()) === "default" && (await capRow.inputValue()) === "normal"));
+      await wait(async () => (await cams.inputValue()) === "explicit" && (await mode.textContent()) === "Ask first"), await cams.inputValue());
+    // the camera card's own switch is the same choice
+    await page.locator(".picture .seg button", { hasText: "Free" }).click();
+    check("browser: the camera card's switch sets the same choice: free again",
+      await wait(async () => (await cams.inputValue()) === "normal" && (await mode.textContent()) === "Free"), await cams.inputValue());
+    // ask first is for AI agents: a person's Record in the dashboard still asks nothing
+    await perms.locator('[data-category="microphone"] select').selectOption("explicit");
+    await wait(async () => (await perms.locator('[data-category="microphone"]').textContent()).includes("Only when you ask"));
+    await page.reload();
+    await micCard.waitFor({ timeout: 15000 }).catch(() => {});
+    let asked = "";
+    const onDialog = (dl) => { asked = dl.message(); dl.accept(); };
+    page.on("dialog", onDialog);
+    await micCard.locator("button", { hasText: "Record" }).click();
+    await micCard.locator("audio[data-audio]").waitFor({ timeout: 15000 }).catch(() => {});
+    check("browser: with the microphone set to ask first, a person still records without a question", asked === "" && (await micCard.locator("audio[data-audio]").count()) === 1, asked);
+    page.off("dialog", onDialog);
+    await perms.locator('[data-category="microphone"] select').selectOption("normal");
   }
   check("browser: no JavaScript errors", errors.length === 0, errors.join("; "));
 

@@ -6,7 +6,7 @@ import { z } from "zod";
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries } from "./devices";
 import type { Env, UserProps } from "./env";
-import { DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, type McpContent, SCPI_ACTION, toMcpContent } from "./protocol";
+import { agentMayRead, agentMayReadEvent, agentMayReadSomeEvents, DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, type McpContent, SCPI_ACTION, toMcpContent } from "./protocol";
 import { MAX_BATCH, scpiBatch } from "./scpibatch";
 
 type ToolResult = { content: McpContent[]; isError?: boolean };
@@ -54,7 +54,7 @@ export function createServer(env: Env): McpServer {
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true },
     },
-    async () => json(await listDeviceSummaries(env)),
+    async () => json(await listDeviceSummaries(env, undefined, true)),
   );
 
   server.registerTool(
@@ -72,7 +72,7 @@ export function createServer(env: Env): McpServer {
       const s = await hub(env, device_id).status(device_id);
       if (!s.manifest) return text(`device '${device_id}' has never connected, so its actions are unknown`, true);
       const actions = [...s.manifest.actions];
-      if (s.manifest.supports_scpi) actions.push(SCPI_ACTION);
+      if (s.manifest.supports_scpi) actions.push(s.scpi_access === "normal" ? SCPI_ACTION : { ...SCPI_ACTION, access: s.scpi_access });
       return json({
         device_id,
         vendor: s.manifest.vendor,
@@ -88,6 +88,7 @@ export function createServer(env: Env): McpServer {
         actions,
         notes: [
           "Run actions with call(device_id, action, args). Use the scpi tool for raw SCPI.",
+          s.manifest.supports_scpi && s.scpi_access === "explicit" ? "Raw SCPI: queries are free; a command that changes the instrument needs confirm: true, only when the user explicitly asked for exactly that change." : "",
           "access (missing = normal): 'explicit' needs confirm: true in call, only when the user explicitly asked for this exact change; 'dashboard' only a person in the dashboard; 'none' nobody through benchlink.",
           s.manifest.telemetry ? "This device sends telemetry: read it with get_telemetry." : "",
           s.manifest.traits?.includes("camera/1")
@@ -146,6 +147,7 @@ export function createServer(env: Env): McpServer {
     {
       description:
         "Send raw SCPI to a device that supports SCPI. Queries (header ending in '?', e.g. *IDN?) return the answer; other commands return OK. On read-only devices only queries are allowed. " +
+        "Where the owner set the device to ask first (describe_device: scpi has access 'explicit'), commands that are not queries need confirm: true, which you may only set when the user explicitly asked for exactly this. " +
         `Several commands: pass commands (a list, at most ${MAX_BATCH}) instead of command; each is sent in turn and, with check_errors (default true), the instrument's error queue (:SYSTem:ERRor?) is read after it, because many instruments report an invalid command only there. The batch stops at the first failure unless stop_on_error is false. The result lists each command with its answer or error.`,
       inputSchema: z.object({
         device_id: deviceIdSchema,
@@ -154,16 +156,17 @@ export function createServer(env: Env): McpServer {
         check_errors: z.boolean().optional().describe("with commands: read :SYSTem:ERRor? after each command (default true)"),
         stop_on_error: z.boolean().optional().describe("with commands: stop at the first failed command (default true)"),
         timeout_ms: z.number().int().min(100).max(MAX_TIMEOUT_MS).optional(),
+        confirm: z.boolean().optional().describe("Only where scpi has access 'explicit', and only when the user explicitly asked for exactly these changes. Never set it on your own initiative."),
       }),
     },
-    async ({ device_id, command, commands, check_errors, stop_on_error, timeout_ms }) => {
+    async ({ device_id, command, commands, check_errors, stop_on_error, timeout_ms, confirm }) => {
       const err = await ensureDevice(device_id);
       if (err) return text(err, true);
       if ((command === undefined) === (commands === undefined)) return text("give either command or commands", true);
       const one = (cmd: string) => {
         const args: Record<string, unknown> = { command: cmd };
         if (timeout_ms) args.timeout_ms = timeout_ms;
-        return hub(env, device_id).call({ deviceId: device_id, action: "scpi", args, timeoutMs: timeout_ms ? timeout_ms + 1000 : undefined, caller: caller(), client: client(), tool: "scpi", source: "mcp" });
+        return hub(env, device_id).call({ deviceId: device_id, action: "scpi", args, timeoutMs: timeout_ms ? timeout_ms + 1000 : undefined, caller: caller(), client: client(), tool: "scpi", source: "mcp", confirmed: confirm === true });
       };
       if (command !== undefined) return deviceResult(await one(command));
       const r = await scpiBatch(one, commands!, check_errors !== false, stop_on_error !== false);
@@ -233,7 +236,13 @@ export function createServer(env: Env): McpServer {
       const toMs = until ? Date.parse(until) : Date.now();
       const fromMs = since ? Date.parse(since) : toMs - (minutes ?? 10) * 60_000;
       if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return text("invalid time range: use ISO times with since < until", true);
-      return json(await hub(env, device_id).telemetry({ fromMs, toMs, maxPoints: max_points ?? 100, channels }));
+      const s = await hub(env, device_id).status(device_id);
+      const t = await hub(env, device_id).telemetry({ fromMs, toMs, maxPoints: max_points ?? 100, channels });
+      const may = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).filter(([n]) => agentMayRead(s.manifest, s.category_access, n)));
+      const asked = channels ?? (s.manifest?.telemetry ?? []).map((c) => c.name);
+      const withheld = asked.filter((n) => !agentMayRead(s.manifest, s.category_access, n));
+      if (withheld.length && withheld.length === asked.length) return text("the owner does not let AI agents read these values (the device's page in the benchlink dashboard: Manage, AI agents). Ask the user.", true);
+      return json({ ...t, channels: may(t.channels), latest: t.latest ? { ...t.latest, values: may(t.latest.values) } : null, ...(withheld.length ? { withheld_by_owner: withheld } : {}) });
     },
   );
 
@@ -252,7 +261,9 @@ export function createServer(env: Env): McpServer {
     async ({ device_id, level, limit }) => {
       const err = await ensureDevice(device_id);
       if (err) return text(err, true);
-      const ev = await hub(env, device_id).events(limit ?? 20, level);
+      const s = await hub(env, device_id).status(device_id);
+      if (!agentMayReadSomeEvents(s.manifest, s.category_access)) return text("the owner does not let AI agents use this device (access: dashboard). Ask the user to look in the benchlink dashboard.", true);
+      const ev = (await hub(env, device_id).events(100, level)).filter((e) => agentMayReadEvent(s.manifest, s.category_access, e.name)).slice(0, limit ?? 20);
       return json(ev.map((e) => ({ ...e, level: e.level ?? "info" })));
     },
   );

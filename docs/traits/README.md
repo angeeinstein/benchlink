@@ -74,11 +74,9 @@ darker than automatic), and `count` (up to 10) with `interval_s` for several pic
 (an `image` item each, then `{"pictures": [{"n", "t_s", ...}]}`). Reading the display is Claude's
 part: the device only delivers small, sharp pictures and says when something changed.
 
-- **Picture mode**: `capture` is `explicit` by default, so Claude takes a picture only when you ask
-  for one in the conversation (`confirm: true`). Because the device allows `normal`
-  (`access_min`), you can switch a camera to **free** mode in the dashboard (device page →
-  *Camera*), e.g. for a debugging session that runs overnight, and back; or **off**. The setting
-  is the hub's, per device, and every change is in the audit log.
+- **AI agents**: `capture` declares `explicit` with `access_min: "normal"`, so it is free by default
+  and the owner can choose *Ask first* or *No* (the camera card's switch, or device page → *Manage* →
+  *AI agents*).
 - Default size about 1280 × 720 and JPEG quality about 80: a few hundred KB, quick to transfer
   and enough detail for Claude. Larger pictures cost time and are scaled down for Claude anyway;
   the hub accepts at most 5 MiB per image.
@@ -100,9 +98,8 @@ beeper's pattern, a relay clicking, a motor's hum, a tone it should decode.
 | `record_audio` | **explicit**, with `access_min: "normal"`; not mutating | `seconds`? (0.1–30, default 5), `sample_rate`? (8000, 16000, 22050, 44100, 48000), `audio`? (the WAV, default true), `spectrogram`? (the picture, default true) | an `audio` item (`audio/wav`, 16-bit mono), a `json` summary and an `image` item (the spectrogram, PNG) |
 | `get_info` | normal, not mutating | none | `{"backend", "sample_rates", "default_sample_rate", "max_seconds", "level_telemetry", "recording"}` |
 
-- **Same access as a camera picture**: `record_audio` is `explicit` by default, so Claude records
-  only when you ask in the conversation; you can switch it to free mode or off in the dashboard
-  (device page → *Manage* → *Who may run what*). Every recording is in the audit log, and in the
+- **Same access as a camera picture**: free for AI agents by default, or *Ask first* / *No* (device
+  page → *Manage* → *AI agents*). Every recording is in the audit log, and in the
   measurement history up to 2 MiB per result (longer recordings at 44.1 or 48 kHz are not kept there);
   the phone shows Android's microphone indicator while it records.
 - A recording takes its own length: for more than about 10 s, a caller passes `timeout_ms` of at least
@@ -155,7 +152,7 @@ consent); every action is in the category `bluetooth`.
 | `ble_read` | normal | `address`, `service`, `characteristic` | `{"bytes", "hex", "text"?}` |
 | `ble_write` | **explicit** (`access_min` normal), mutating | `address`, `service`, `characteristic`, `hex` or `text`, `with_response`? | `{"written": n}` |
 | `ble_listen` | normal | `address`, `service`, `characteristic`, `seconds`?, `max`? | `{"notifications": [{"t_s", "hex", "text"?}]}` |
-| `serial` (classic SPP) | **explicit**, mutating | `address`, `hex` or `text`?, `read_s`?, `until`? | what came back: `{"bytes", "hex", "text"?}`; the connection stays open |
+| `serial` (classic SPP) | **explicit** (`access_min` normal), mutating | `address`, `hex` or `text`?, `read_s`?, `until`? | what came back: `{"bytes", "hex", "text"?}`; the connection stays open |
 | `disconnect` | normal | `address`? (none: all) | `{"connected": [...]}` |
 
 A Bluetooth LE device added as an instrument of its own (the app's *Add as instrument*, options

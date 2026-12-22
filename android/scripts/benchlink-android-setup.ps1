@@ -13,12 +13,12 @@ Installs and configures the benchlink app on an Android instrument over ADB
                C:\platform-tools, the Android SDK, winget or scoop)
   -Apk         the APK; default: download the latest release from GitHub
   PAIRING-LINK https://<benchlink>/device/connect/pair#... from the dashboard (Devices > + Add device >
-               Phone, tablet or scope > Copy link), in quotes: this computer pairs the scope with it and
+               Phone, tablet, scope or PC > Copy link), in quotes: this computer pairs the scope with it and
                hands the result to the app (docs/DEVICE_MODEL.md)
   -Name        the scope's name in benchlink with a pairing link (default: its model, e.g. MHO934)
   -RemoteScreen  with a pairing link: its screen in the dashboard (docs/SETUP.md section 10)
   -ArbUpload     with a pairing link: upload_arb may write new waveform files (docs/ANDROID_AGENT.md)
-  benchlink-<id>.toml   instead of a link: a device file (the older way, with a device key)
+  benchlink-<id>.toml   instead of a link: a whole configuration file (for development)
   without either, the app is installed or updated and keeps its settings
 
 Other commands:  .\benchlink-android-setup.ps1 [-Serial ...] -Command status|start|stop|restart|uninstall

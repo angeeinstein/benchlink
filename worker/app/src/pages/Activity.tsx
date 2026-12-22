@@ -1,4 +1,4 @@
-// Who did what: the audit log (Claude's and the dashboard's requests) and device events.
+// Who did what: the audit log (the AI agents' and the dashboard's requests) and device events.
 // Quick filters (who, errors, device); identical requests in a row are folded into one line
 // (e.g. the dashboard reading a supply's state several times); "Show more" loads older ones.
 import { useEffect, useState } from "preact/hooks";
@@ -9,7 +9,7 @@ import { argsText, eventText, human, levelText } from "../labels";
 import { ago, errText, every } from "../util";
 
 const LIMITS = [50, 100, 200, 500];
-const WHO = [["", "Everyone"], ["claude", "Claude"], ["dashboard", "Dashboard"]] as const;
+const WHO = [["", "Everyone"], ["claude", "AI agents"], ["dashboard", "Dashboard"]] as const;
 
 export function ActivityPage({ query }: { query: URLSearchParams }) {
   const device = query.get("device") ?? "", errors = query.get("errors") === "1";
@@ -22,7 +22,7 @@ export function ActivityPage({ query }: { query: URLSearchParams }) {
   // other filters: the rows shown so far belong to the old ones (only "Show more" keeps them)
   useEffect(() => { setLimit(LIMITS[0]); setData(null); }, [device, errors, who]);
   // only the answer for the current filters is shown, even when an older one arrives later; new rows
-  // come in every 10 s while the page is visible (e.g. while Claude works)
+  // come in every 10 s while the page is visible (e.g. while an AI agent works)
   useEffect(() => {
     let current = true;
     setErr("");

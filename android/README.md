@@ -75,10 +75,9 @@ dashboard deletes its instruments too.
 The older single-feature devices (`driver = "camera"`, `"sensors"`, `"microphone"`) still run from a
 configuration that has them; a newly paired phone is one phone device instead.
 
-**Permissions per category:** the device page's *Manage* → *Permissions* has one setting each for
-the camera (pictures and light), the microphone, the sensors and the position, for what the phone
-shares, for AI agents: *Free* (the default), *Ask first*, *No (dashboard only)* or *Off*, each
-action as far as it allows. A person in the dashboard may use everything that is not off.
+**What AI agents may use:** the device page's *Manage* → *AI agents* has one choice each for the
+camera (pictures and light), the microphone, the sensors, the position and whatever else the phone
+shares: *Free* (the default), *Ask first* or *No*. A person in the dashboard may use everything.
 
 `get_info` answers with one section per feature (`camera`, `sensors`, `microphone`), and
 `emergency_stop` stops all of them at once (the light off, a recording stopped). A USB serial
@@ -133,8 +132,7 @@ The camera is opened only for a picture and closed right after.
   light one picture, and `set_light` switches the LED on or off as a torch; it stays on across
   pictures until switched off, and `emergency_stop` switches it off. In the dashboard: *with light*
   and *Light on* / *Light off* in the camera card.
-- Pictures follow the dashboard's camera rules: only on explicit request for Claude unless you
-  switch the camera to free mode (device page).
+- AI agents may take pictures freely unless you set the camera to *Ask first* or *No* (device page).
 - **Watching a display** (an old phone on a stand in front of an instrument without an interface):
   - `capture` takes `crop` (only the display, taken at a higher resolution so the digits stay sharp),
     `focus_m` (a fixed focus, e.g. 0.15) and `exposure_ev` (e.g. -1 for a bright display).
@@ -169,9 +167,8 @@ position (GPS; the dashboard's checkbox *Position*).
   `out_of_range:<channel>` when the value leaves it (the dashboard's banner, `get_events` for Claude)
   and `in_range:<channel>` when it is back, which clears only that channel's warning. Any channel
   the phone has can be watched, also without an accelerometer (light, pressure, battery).
-- **Position:** with `location = true`, `get_location` (latitude, longitude, accuracy). Like a camera
-  picture, Claude may ask for it only when you asked for it (access `explicit`; you can loosen it in
-  the dashboard). The app asks for the permission (*Allow location*); on Android 11 and later, as for
+- **Position:** with `location = true`, `get_location` (latitude, longitude, accuracy). Free for
+  AI agents unless you choose *Ask first* or *No* in the dashboard. The app asks for the permission (*Allow location*); on Android 11 and later, as for
   the camera, open the app once after a restart.
 - Nothing is recorded or sent beyond these values; sensors are read only while the agent runs.
 
@@ -190,7 +187,7 @@ is the consent (docs/DEVICE_MODEL.md section 3).
   (`driver = "bluetooth"`, `address = "<address>"`: services, read, write, subscribe). The Instruments
   tab lists them with *Stop sharing*. Everything else stays a connection through the phone.
 - Android 12+ asks for *Nearby devices*; Android 6 to 11 need the position permission for scanning.
-- Writing (`ble_write`, `serial`) is explicit by default: an AI agent asks first.
+- AI agents may use all of it freely unless you set Bluetooth to *Ask first* or *No* in the dashboard.
 - Classic devices (an HC-05 module, an older meter) are paired in Android's Bluetooth settings first.
 
 **Signal output** (the headset jack as a tone generator, Android 5 or later): the phone's feature
@@ -199,7 +196,7 @@ is the consent (docs/DEVICE_MODEL.md section 3).
   the background), `sweep` (logarithmic or linear) and `stop`; `emergency_stop` stops it too.
 - With the microphone shared as well, `frequency_response`: a tone at each frequency out of the jack
   while the jack's microphone input records, e.g. through a filter with a TRRS headset cable; it
-  uses the microphone, so the microphone's access (explicit by default) applies.
+  uses the microphone, so the choice for the microphone applies.
 - The level is a share of full scale; the phone's media volume scales it. AC only, about 1 V at
   most: for audio circuits and a scope's input, not instead of a real generator.
 
@@ -221,8 +218,7 @@ whenever the phone shares its sensors, microphone or camera, in their own catego
   frequencies, the level and loudest frequency over time, and the tones it found: start, end,
   frequency) and a spectrogram picture (docs/traits/README.md, `audio/1`). In the dashboard: the
   *Microphone* card records and plays it back.
-- Like a camera picture, Claude records only when you asked for it (access `explicit`; free mode or
-  off in the dashboard). Every recording is in the audit log (and in the history up to 2 MiB), and
+- AI agents may record freely unless you set the microphone to *Ask first* or *No* in the dashboard. Every recording is in the audit log (and in the history up to 2 MiB), and
   Android shows its microphone indicator while the app listens.
 - The app asks for the permission (*Allow microphone*). Android 9 and later give a background app
   no sound (only silence) unless its service may use the microphone: as for the camera, open the app

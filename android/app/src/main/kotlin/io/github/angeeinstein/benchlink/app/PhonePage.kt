@@ -235,7 +235,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
             if (!allowedPerm) ui.add(c, ui.button("Allow Bluetooth") { a.askForBluetooth() })
             ui.add(c, ui.note("AI agents and the dashboard may look for devices in range and connect to any of them (an ESP32, a sensor, a module); " +
                 "switching this on is the consent. Classic (serial) devices are paired in Android's Bluetooth settings first. " +
-                "Writing to a device is explicit: an AI agent asks first, unless you allow more in the dashboard. Pause or STOP disconnects everything."), 10)
+                "AI agents may use any device in range, unless you choose Ask first or No for Bluetooth in the dashboard. Pause or STOP disconnects everything."), 10)
             ui.add(c, ui.text("Connected now", 14f, bold = true), 14)
             val list = ui.column()
             btList = list
