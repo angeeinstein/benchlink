@@ -145,7 +145,7 @@ can look at a screen while it debugs something.
    module (`rpicam-still` is preinstalled).
 2. `python benchlink-agent.pyzw cameras` (from a checkout: `python -m benchlink_agent cameras`)
    lists the cameras and the `device` value for each.
-3. In the dashboard create a device (e.g. `cam1`), choose *Camera* for the device file, or add:
+3. Add it in the agent window (*Add device*, driver `camera`, then *Add to benchlink*), or add:
 
    ```toml
    [[device]]

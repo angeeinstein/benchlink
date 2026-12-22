@@ -42,8 +42,8 @@ shows its own.
 - Settings → Dashboard → *Dashboard in the app* turns it off; the tab then has a button to the browser.
   Phones with an older WebView and instruments keep that button.
 
-**A phone** (Android 5 or later) is one device with `driver = "phone"` (dashboard: device type
-*Android phone with the benchlink app*). **What it shares is chosen in the app**, in *This phone*,
+**A phone** (Android 5 or later) is one device with `driver = "phone"` (paired: dashboard,
+*+ Add device*, *Phone, tablet, scope or PC*). **What it shares is chosen in the app**, in *This phone*,
 and nothing is shared until switched on there: the camera (pictures, and the flash light separately),
 each sensor (tilt and motion, compass, light, air pressure, battery; with the value as last sent to
 benchlink), the microphone and the position. A switch that needs Android's permission asks for it.
@@ -72,23 +72,17 @@ the shared ones with a switch each, the adapter they use, their settings (baud r
 emergency stop commands) and **Stop sharing** (deletes it in benchlink). Deleting the phone in the
 dashboard deletes its instruments too.
 
-The older single-feature devices (`driver = "camera"`, `"sensors"`, `"microphone"`) still work; to
-move one to the phone device, create a new key for it in the dashboard (*Manage* → *New key*), choose
-*Android phone* and import that file: the device keeps its id, history and bench elements.
+The older single-feature devices (`driver = "camera"`, `"sensors"`, `"microphone"`) still run from a
+configuration that has them; a newly paired phone is one phone device instead.
 
 **Permissions per category:** the device page's *Manage* → *Permissions* has one setting each for
 the camera (pictures and light), the microphone, the sensors and the position, for what the phone
-shares: *Claude may use it*,
-*Claude only when you ask*, *Only in the dashboard* or *Off*, each action as far as it allows. By
-default pictures, recordings and the position need your request in the conversation.
+shares, for AI agents: *Free* (the default), *Ask first*, *No (dashboard only)* or *Off*, each
+action as far as it allows. A person in the dashboard may use everything that is not off.
 
 `get_info` answers with one section per feature (`camera`, `sensors`, `microphone`), and
 `emergency_stop` stops all of them at once (the light off, a recording stopped). A USB serial
 instrument at the phone stays a device of its own: it is an instrument, not a part of the phone.
-The older single-feature devices (`driver = "camera"`, `"sensors"`, `"microphone"`) still work; to
-move one to the phone device, create a new key for it in the dashboard (*Manage* → *New key*), choose
-*Android phone* and import that file: the device keeps its id, history and bench elements.
-
 **Remote screen** (the scope's own screen in the dashboard, operated by tapping; docs/SETUP.md
 section 10): add `remote_screen = true` to the device in the config. The app then relays the
 screen stream and taps of the scope's web control (`ws://127.0.0.1:8080/ws/display`, port 80 as a fallback, and `/ws/control`
@@ -302,14 +296,14 @@ sh benchlink-android-setup.sh -s 192.0.2.10:5555 --remote-screen "https://bench.
 benchlink-android-setup.cmd -Serial 192.0.2.10:5555 -RemoteScreen "https://bench.example.com/device/connect/pair#..."
 ```
 
-**The scope, with a device file** (the older way):
+**The scope, with a configuration file** (for development and the emulator tests; pairing above is
+the way for everyone else):
 
-1. In the benchlink dashboard, add the instrument as a device (or give it a new key) and download
-   its agent config with the device type **Rigol MHO900, benchlink app on the scope itself**
-   (`driver = "rigol_mho"`, `host = "127.0.0.1"`, `port = 5555`: the scope's own SCPI port). The
-   file is called `benchlink-<device id>.toml`. A config made for the PC agent works too: in the
-   app an empty `host` means the instrument itself. For another SCPI instrument use
-   `driver = "scpi_raw"` with its address.
+1. Write the app's `agent.toml` yourself: `[hub]` with benchlink's address and one `[[device]]`
+   with its id and key (a key from *With a device key* in the dashboard), `driver = "rigol_mho"`,
+   `host = "127.0.0.1"`, `port = 5555` (the scope's own SCPI port). In the app an empty `host`
+   means the instrument itself. For another SCPI instrument use `driver = "scpi_raw"` with its
+   address.
 2. **One agent per device.** If the PC agent runs this device as well, stop it there (or give the
    app its own device in the dashboard): two agents with the same key keep replacing each other.
    The device's events show it as `connection_replaced` (a warning when the agents differ).

@@ -24,7 +24,7 @@ export function firmwareLines(k: NewKeyInfo): string {
 }
 
 /** A QR code as one SVG path (no HTML from elsewhere): the phone's camera app opens the link in it. */
-export function Qr({ text, label = "QR code with the connect link" }: { text: string; label?: string }) {
+export function Qr({ text, label = "QR code with the pairing link" }: { text: string; label?: string }) {
   const d = useMemo(() => {
     const q = qrcode(0, "M");
     q.addData(text);

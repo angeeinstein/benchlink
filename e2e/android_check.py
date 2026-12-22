@@ -505,9 +505,9 @@ try:
 
     # an older connect link (a key in the link, benchlink://connect): the app no longer connects with
     # it and says to pair instead (docs/DEVICE_MODEL.md section 1)
-    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "'benchlink://connect?hub=ws%3A%2F%2Fx&id=old&key=k'")
+    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "'benchlink://connect?hub=ws%3A%2F%2Fx&id=old-connect-link&key=k'")
     time.sleep(3)
-    check("an older connect link connects nothing (the app runs on as before)", "old" not in script("status").stdout.split("--- log ---")[0]
+    check("an older connect link connects nothing (the app runs on as before)", "old-connect-link" not in script("status").stdout.split("--- log ---")[0]
           and call("get_info", device=CAM).get("ok") is True)
 
     # the Activity tab: what benchlink did on this phone, and who asked (here the dashboard: get_info just now)
@@ -668,6 +668,11 @@ try:
         res = call("app_update")
         check("...and nothing older or equal is installed", res.get("ok") is False and "no newer version" in json.dumps(res), json.dumps(res)[:300])
         check("identify works after the update", call("identify").get("ok") is True)
+    # the phone device again (removed above), so that pairing replaces an earlier phone device
+    r = script(cfg)
+    check("the configuration with the phone device is handed over again", r.returncode == 0 and wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 90),
+          r.stdout[-300:] + r.stderr[-300:])
+
     # pairing in the app (docs/DEVICE_MODEL.md section 1): a one-time link from the dashboard, as its QR
     # code's page hands it over; the app asks with this phone's name, pairs, and becomes that phone device
     st, pr = e2e.jpost(b, "/dashboard/api/pairings", csrf)
@@ -679,6 +684,14 @@ try:
     check("pair: the app asks first, naming the benchlink, with a name for this phone", st == 200 and asked and HOST_FROM_EMULATOR in app_ui[0]
           and any('class="android.widget.EditText"' in n and re.search(r' text="[^"]+"', n) for n in re.findall(r"<node [^>]*>", app_ui[0])),
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+    # the screen turns while the question is open: it is asked again, not lost
+    adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+    adb("shell", "settings", "put", "system", "user_rotation", "1")
+    time.sleep(3)
+    kept = wait_for(lambda: ui_has(r"Pair with benchlink", unless="Pair with benchlink"), 15)
+    adb("shell", "settings", "put", "system", "user_rotation", "0")
+    time.sleep(3)
+    check("pair: the question stays when the screen turns", kept, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
     wait_for(lambda: ui_has(r'text="Pair"', tap=True, unless="Pair with benchlink"), 30)
 
     def paired_id() -> str | None:

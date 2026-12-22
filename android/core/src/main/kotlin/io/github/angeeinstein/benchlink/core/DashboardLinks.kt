@@ -2,7 +2,7 @@ package io.github.angeeinstein.benchlink.core
 
 /**
  * Where an address goes when the app shows the dashboard (the web dashboard in the app's first tab):
- * the dashboard's own pages and its login stay inside, a connect link goes to the app itself, every
+ * the dashboard's own pages and its login stay inside, a pairing link goes to the app itself, every
  * other address opens in the browser. Kept apart from Android's WebView so it can be tested.
  */
 object DashboardLinks {
@@ -11,7 +11,7 @@ object DashboardLinks {
         object Inside : Target()
         /** Opened in the browser (or the app Android picks for it). */
         data class Outside(val url: String) : Target()
-        /** A link for the app itself (benchlink://connect?...): it asks before anything changes. */
+        /** A link for the app itself (benchlink://pair?...): it asks before anything changes. */
         data class App(val url: String) : Target()
         /** Not followed at all (javascript:, file:, an intent for another app). */
         object Blocked : Target()
@@ -25,7 +25,7 @@ object DashboardLinks {
         val scheme = url.substringBefore(':', "").lowercase()
         return when (scheme) {
             "benchlink" -> Target.App(url)
-            // the connect page's Android link: intent://connect?...#Intent;scheme=benchlink;...;end
+            // the pairing page's Android link: intent://pair?...#Intent;scheme=benchlink;...;end
             "intent" -> {
                 val fragment = url.substringAfter("#Intent;", "")
                 val parts = fragment.split(';')

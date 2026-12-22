@@ -7,9 +7,9 @@ if not exist .venv\Scripts\python.exe (
     .venv\Scripts\python.exe -m pip install -r requirements.txt
 )
 if not exist agent.toml (
-    echo agent.toml not found. Save the agent config downloaded from the dashboard here as agent.toml
+    echo agent.toml not found. Pair this PC first: benchlink-agent pair "link"
     rem no parentheses in these messages: inside the if block a ")" would end it
-    echo - in the dashboard: Devices, + Add device, Download configuration file - or copy agent.example.toml and edit it.
+    echo - the link from the dashboard: Devices, + Add device, Phone, tablet, scope or PC - or copy agent.example.toml and edit it.
     pause
     exit /b 1
 )

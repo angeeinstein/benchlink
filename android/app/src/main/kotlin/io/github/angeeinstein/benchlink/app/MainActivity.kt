@@ -85,7 +85,7 @@ class MainActivity : Activity() {
         current = savedInstanceState?.getString("tab") ?: "home"
         savedInstanceState?.getString("sub")?.split('|')?.filter { it.isNotEmpty() }?.let { subs.addAll(it) }
         buildShell()
-        // a connect link's question that was open when the screen turned: asked again
+        // a pairing link's question that was open when the screen turned: asked again
         val pending = savedInstanceState?.getString("pending_link")
         if (pending != null) handleLinkUri(android.net.Uri.parse(pending))
         else if (savedInstanceState == null) handleLink(intent)

@@ -46,7 +46,7 @@ a PC. This is the design (status at the end); `PROTOCOL.md` is the contract it i
   profiles           declarative actions from JSON, argument checks
   modules            built-in code for what a profile cannot express (e.g. Rigol waveforms)
   screen relay       the remote screen (opt-in): the web control's screen stream and taps
-  config             agent.toml (the dashboard's device file), read with tomlj
+  config             agent.toml (written by pairing or the setup script), read with tomlj
 :app   (Android)
   AgentService       foreground service holding the links (one per device)
   BootReceiver       starts the service after boot and after an app update
