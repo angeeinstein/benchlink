@@ -366,11 +366,13 @@ export function hasCategory(m: Manifest, category: string): boolean {
  * Whether AI agents may read a telemetry channel: it follows the choice for what it comes from. A
  * channel names no category itself: a phone's "sound." channels are the microphone's, its others the
  * sensors'; an instrument's follow its one choice. "Ask first" withholds a phone's (there is no
- * confirm for telemetry), while reading an instrument stays free.
+ * confirm for telemetry), while reading an instrument stays free. A choice counts also while the phone
+ * does not share the feature: what it recorded before stays withheld.
  */
 export function agentMayRead(m: Manifest | null, chosen: Record<string, Access>, channel: string): boolean {
   const cats = categoriesOf(m);
-  const cat = channel.startsWith("sound.") && cats.includes("microphone") ? "microphone" : cats.includes("sensors") ? "sensors" : cats.length === 1 ? cats[0] : REST;
+  const has = (c: string) => cats.includes(c) || c in chosen;
+  const cat = channel.startsWith("sound.") && has("microphone") ? "microphone" : has("sensors") ? "sensors" : cats.length === 1 ? cats[0] : REST;
   const a = chosen[cat] ?? "normal";
   return a === "normal" || (a === "explicit" && cat === REST);
 }
