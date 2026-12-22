@@ -519,6 +519,46 @@ def instrument_check(admin: "Browser", csrf: str, mcp: "Mcp", gw: str, gw_key: s
         delete_device(admin, csrf, iid)
 
 
+def pc_pairing_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
+    """The PC agent pairs with a link (benchlink-agent pair) and adds an instrument behind itself
+    (benchlink-agent add); both connect, the instrument with the PC as its gateway (DEVICE_MODEL.md 6)."""
+    _, r = jpost(admin, "/dashboard/api/pairings", csrf)
+    link = r.get("link", "")
+    d = tempfile.mkdtemp(prefix="benchlink-e2e-pc-")
+    cfg = os.path.join(d, "agent.toml")
+    env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, "agent"), NO_PROXY="localhost,127.0.0.1", no_proxy="localhost,127.0.0.1")
+    cli = lambda *a: subprocess.run([AGENT_PY, "-m", "benchlink_agent", "-c", cfg, *a], env=env, capture_output=True, text=True, timeout=60)  # noqa: E731
+    pc, psu = "e2e-pc", "e2e-psu"
+    try:
+        out = cli("pair", link, "--name", "E2E PC")
+        if not check("pc: benchlink-agent pair <link> makes this PC a device, no key shown", out.returncode == 0 and pc in out.stdout and "key" not in out.stdout.lower().replace("keys", ""),
+                     (out.stdout + out.stderr)[-400:]):
+            return
+        out = cli("add", "E2E PSU", "--driver", "sim_psu", "--note", "a simulated supply behind the PC", "--set", "options.noise=0")
+        check("pc: benchlink-agent add puts an instrument behind the PC", out.returncode == 0 and psu in out.stdout, (out.stdout + out.stderr)[-400:])
+        with open(cfg, "a") as f:
+            f.write(f'\n[logging]\nfile = "{d}/agent.log"\n')
+        proc = subprocess.Popen([AGENT_PY, "-m", "benchlink_agent", "-c", cfg], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            both = wait_for(lambda: all((device(mcp, x) or {}).get("online") for x in (pc, psu)), 30)
+            check("pc: the PC and its instrument come online", both is not None, open(os.path.join(d, "agent.log")).read()[-500:] if os.path.exists(os.path.join(d, "agent.log")) else "")
+            card = device(mcp, psu) or {}
+            check("pc: the instrument is behind the PC (gateway_id), the PC is a computer", card.get("gateway_id") == pc and (device(mcp, pc) or {}).get("kind") == "computer", str(card)[:300])
+            info = json.loads(text_of(mcp.tool("call", device_id=pc, action="get_info")))
+            check("pc: the PC tells which computer it is", bool(info.get("host")) and info.get("agent_version"), str(info)[:200])
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        out = cli("remove", psu)
+        check("pc: benchlink-agent remove deletes the instrument in benchlink", out.returncode == 0 and device(mcp, psu) is None, (out.stdout + out.stderr)[-300:])
+    finally:
+        delete_device(admin, csrf, psu)
+        delete_device(admin, csrf, pc)
+
+
 def pairing_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
     """Pairing (docs/DEVICE_MODEL.md section 1): a one-time link from the dashboard gives a device its id and key."""
     st, r = jpost(admin, "/dashboard/api/pairings", csrf)
@@ -1099,6 +1139,7 @@ def main() -> int:
     # simulated power supply: access levels, hard limits, events, telemetry
     psu_check(admin, csrf, mcp)
     pairing_check(admin, csrf, mcp)
+    pc_pairing_check(admin, csrf, mcp)
     camera_check(admin, csrf, mcp)
     microphone_check(admin, csrf, mcp)
     bench_check(admin, csrf)

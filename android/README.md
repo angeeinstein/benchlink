@@ -266,7 +266,7 @@ USB serial adapter and an OTG cable, Android 5 or later): a device with `driver 
 ## Install and configure
 
 **On a phone, by pairing** (the easiest way, docs/DEVICE_MODEL.md): in the dashboard, *Devices*,
-*+ Add device*, *Phone, tablet or scope*. The card shows a one-time pairing link (it works once, for
+*+ Add device*, *Phone, tablet, scope or PC*. The card shows a one-time pairing link (it works once, for
 10 minutes) and its QR code. Scan the code with the phone's camera, or open the link on the phone: the
 benchlink app opens (or the page offers its download first) and asks *Pair with benchlink?*, naming
 the benchlink and suggesting this phone's name there, which can be changed. After *Pair* benchlink
@@ -301,7 +301,7 @@ You need ADB on your computer ([Android platform-tools](https://developer.androi
 and ADB access to the instrument (USB, or over the network: on the MHO900 with ADB switched on in
 its settings).
 
-**The scope, by pairing** (no file): in the dashboard, *+ Add device*, *Phone, tablet or scope*, then
+**The scope, by pairing** (no file): in the dashboard, *+ Add device*, *Phone, tablet, scope or PC*, then
 *Copy link*, and run the setup script (step 3 below) with the link in quotes instead of a file. The
 script pairs the scope from the computer (it becomes `mho934` or what `-n` names it), writes its
 configuration (`rigol_mho` at `127.0.0.1:5555`) and hands it to the app. `--remote-screen` and

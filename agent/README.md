@@ -23,6 +23,15 @@ commit): `gh attestation verify benchlink-agent.pyzw -R angeeinstein/benchlink` 
 
 In the window:
 
+- **Pair…**: the easiest start (docs/DEVICE_MODEL.md). In the dashboard, *Devices*, *+ Add device*,
+  *Phone, tablet, scope or PC*: copy the pairing link (it works once, for 10 minutes), click
+  **Pair…** here and paste it. This PC becomes a device of its own in benchlink (driver
+  `computer`) with its key, written straight into the config file; no key is shown or copied.
+  Its instruments then are devices of their own *behind* this PC: **Add device**, choose the
+  driver and its settings (the scope's address), then **Add to benchlink**: benchlink gives it its
+  own id and key with this PC's key. **Remove** deletes such an instrument in benchlink too.
+  Pairing again with the same benchlink keeps the instruments and moves them to the new identity;
+  with another benchlink the old file is kept as `agent.toml.bak`.
 - **Hub**: the URL of your benchlink (`wss://...`).
 - **Import device file…**: when you create a device (or a new key) in the dashboard, pick its
   type and click **Download configuration file**. Importing that file adds the
@@ -47,6 +56,21 @@ file. The file holds the keys in plain text: keep it private.
 The same file is also the command-line agent: `python benchlink-agent.pyzw -c agent.toml run`
 (or `check`, `local ...`, see below). To build it yourself: `python tools/build_single_file.py`
 (writes `dist/benchlink-agent.pyzw`).
+
+## Pairing on the command line
+
+```bash
+benchlink-agent pair "https://<your benchlink>/device/connect/pair#<secret>" --name lab-pc
+benchlink-agent add MHO934 --driver rigol_mho --set host=192.0.2.10 --note "the bench scope"
+benchlink-agent run
+```
+
+`pair` writes `agent.toml` (`-c` for another file) with this PC as a device of its own (driver
+`computer`: it tells which computer the agent runs on; `get_info`). `add` creates an instrument in
+benchlink behind this PC (`--set key=value` for its settings, `options.key=value` for its driver
+options) and adds it to the file; `remove <id>` deletes it in benchlink and in the file. An
+instrument benchlink or the driver refuses is not kept anywhere. The dashboard shows each instrument
+"via" this PC; deleting the PC there deletes its instruments too (docs/PROTOCOL.md section 2.2).
 
 ## Quick start (from the source)
 
@@ -100,6 +124,7 @@ run the agent with it. All checks and options: [`docs/DEVICE_SDK.md`](../docs/DE
 | `scpi_raw` | `scpi` (reserved), `identify`, `emergency_stop` (configurable command list) |
 | `rigol_mho` | the above plus `screenshot`, `get_settings`, `get_waveform`, `measure`, `run`, `stop`, `single`; `upload_arb` when switched on (`arb_upload = true`) |
 | `sim_psu` | simulated power supply, nothing real connected: `get_status`, `set_output`, `get_limits`, `set_limits` (access `explicit`), `reset_protection` (`dashboard`), `calibrate` (`none`), `set_load`, `emergency_stop`; telemetry and events |
+| `computer` | this PC itself, the gateway for its instruments (written by `pair`): `get_info` (host, operating system, agent version), `emergency_stop` (nothing to switch off on the PC) |
 | `camera` | trait `camera/1`: `capture` (a picture; access `explicit`, the dashboard can switch it to free mode), `get_info`. Backends: `ffmpeg` (webcams on Windows, Linux, macOS), `rpicam` (Raspberry Pi camera), `command` (any program that prints a JPEG or PNG), `sim` (test picture) |
 
 A new driver is a subclass of `Driver` (or `ScpiRawDriver`) with methods decorated with

@@ -278,6 +278,69 @@ port = 5555
                 break
         self.assertIn("MHO934", app.log_text.get("1.0", "end"))
 
+    def test_pair_and_add_an_instrument_behind_this_pc(self):
+        # benchlink's pairing and instrument endpoints, faked (test_pairing.FakeHub)
+        import threading
+        from http.server import HTTPServer
+
+        from benchlink_agent import pairing
+        from test_pairing import PC_KEY, SCOPE_KEY, TOKEN, FakeHub
+
+        server = HTTPServer(("127.0.0.1", 0), FakeHub)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        FakeHub.calls = []
+        FakeHub.pair_answer = (200, {"ok": True, "device_id": "lab-pc", "label": "", "key": PC_KEY})
+        FakeHub.instrument_answer = (200, {"ok": True, "device_id": "mho934", "label": "", "key": SCOPE_KEY, "gateway_id": "lab-pc"})
+        FakeHub.delete_status = 200
+        app = self.app
+        infos, alerts = [], []
+        app.info = lambda title, msg: infos.append(msg)
+        app.alert = lambda title, msg: alerts.append(msg)
+        answers = iter([f"http://127.0.0.1:{port}/device/connect/pair#{TOKEN}", "Lab PC"])
+        orig = gui.simpledialog.askstring
+        gui.simpledialog.askstring = lambda *a, **k: next(answers)
+        self.addCleanup(lambda: setattr(gui.simpledialog, "askstring", orig))
+
+        app.pair_dialog()
+        app.level_var.set("DEBUG")  # an edit while the request runs: kept, not overwritten
+        deadline = time.monotonic() + 10
+        while not infos and not alerts and time.monotonic() < deadline:
+            self.pump(0.05)
+        self.assertEqual(alerts, [])
+        self.assertIn("lab-pc", infos[-1])
+        data = config.load_data(self.path)
+        self.assertEqual([(d["id"], d["driver"]) for d in data["device"]], [("lab-pc", "computer")])
+        self.assertEqual(data["logging"]["level"], "DEBUG")
+        self.assertEqual(app.url_var.get(), f"ws://127.0.0.1:{port}/device/connect")
+
+        # an instrument without a key: Add to benchlink gives it its id and key with this PC's key
+        app.add_device()
+        app.form_vars["id"].set("mho934")
+        self.pump()
+        app.add_to_benchlink()
+        deadline = time.monotonic() + 10
+        while len(infos) < 2 and not alerts and time.monotonic() < deadline:
+            self.pump(0.05)
+        self.assertEqual(alerts, [])
+        self.assertEqual(FakeHub.calls[-1][1:3], (pairing.INSTRUMENT_PATH, "Bearer " + PC_KEY))
+        dev = config.load_data(self.path)["device"][1]
+        self.assertEqual((dev["id"], dev["key"]), ("mho934", SCOPE_KEY))
+
+        # Remove deletes it in benchlink too
+        app.select(1)
+        orig_ask = gui.messagebox.askyesno
+        gui.messagebox.askyesno = lambda *a, **k: True
+        self.addCleanup(lambda: setattr(gui.messagebox, "askyesno", orig_ask))
+        app.remove_device()  # the request runs off the window's thread
+        deadline = time.monotonic() + 10
+        while len(app.data["device"]) > 1 and time.monotonic() < deadline:
+            self.pump(0.05)
+        self.assertEqual(FakeHub.calls[-1][:2], ("DELETE", pairing.INSTRUMENT_PATH + "/mho934"))
+        self.assertEqual([d["id"] for d in app.data["device"]], ["lab-pc"])
+
 
 if __name__ == "__main__":
     unittest.main()

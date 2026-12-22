@@ -23,10 +23,10 @@ import webbrowser
 from pathlib import Path
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 
-from . import AGENT_VERSION, config
+from . import AGENT_VERSION, config, pairing
 from . import main as agent_main
 from .drivers import DRIVERS, ActionError, create_driver
 from .protocol import DEVICE_ID_RE
@@ -212,6 +212,8 @@ class AgentApp:
         self.form_vars: dict[str, tk.Variable] = {}
         self.log_q: queue.Queue = queue.Queue()
         self.runner = AgentRunner(on_exit=lambda: self.log_q.put_nowait(None))
+        #: devices whose Add to benchlink request runs now (id of their dict)
+        self.adding: set[int] = set()
         self.log_handler = QueueHandler(self.log_q)
         self.log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%H:%M:%S"))
         self.file_handler: logging.Handler | None = None
@@ -304,6 +306,8 @@ class AgentApp:
         self.url_var.trace_add("write", self.on_hub_change)
         ttk.Entry(top, textvariable=self.url_var).grid(row=0, column=1, sticky="we", **pad)
         ttk.Button(top, text="Open dashboard", command=self.open_dashboard).grid(row=0, column=2, **pad)
+        # pairing (docs/DEVICE_MODEL.md section 1): this PC gets its id and key from a link, no key by hand
+        ttk.Button(top, text="Pair…", command=self.pair_dialog).grid(row=1, column=0, sticky="w", **pad)
         ttk.Label(top, text="Log level").grid(row=0, column=3, sticky="e", **pad)
         self.level_var = tk.StringVar(value=str(self.data["logging"].get("level", "INFO")).upper())
         self.level_var.trace_add("write", self.on_hub_change)
@@ -341,8 +345,9 @@ class AgentApp:
         self.tree.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
         # first run: say where devices come from (placed over the empty list)
         self.empty_hint = ttk.Label(left, wraplength=self.px(330), justify="left", foreground="#6b6b66",
-                                    text="No devices yet. In the benchlink dashboard: Devices → + Add device → Download configuration file, "
-                                         "then click Import device file… here.")
+                                    text="No devices yet. Pair this PC: in the benchlink dashboard, Devices → + Add device → "
+                                         "Phone, tablet, scope or PC, copy the link, then click Pair… here. Then add its instruments "
+                                         "(Add device, then Add to benchlink).")
         bar = ttk.Frame(left)
         bar.grid(row=1, column=0, sticky="we", padx=6, pady=(0, 6))
         ttk.Button(bar, text="Add device", command=self.add_device).pack(side="left")
@@ -485,9 +490,36 @@ class AgentApp:
         if self.current is None:
             return
         d = self.data["device"][self.current]
-        if not messagebox.askyesno("Remove device", f"Remove '{d.get('id')}' from this configuration?\n(The device stays in the dashboard.)"):
+        me = pairing.computer_of(self.data)
+        behind = me is not None and me is not d and any(d.get(k) for k, _ in KEY_SOURCES)
+        if not messagebox.askyesno("Remove device", f"Remove '{d.get('id')}'?\n" + (
+                "It is deleted in benchlink too (with its history)." if behind else "(The device stays in the dashboard.)")):
             return
-        del self.data["device"][self.current]
+        if not behind:
+            self.drop_device(d)
+            return
+        try:
+            hub, gw_key = config.hub_url(self.url_var.get()), config._resolve_key(me, self.config_path.parent)
+        except config.ConfigError as exc:
+            self.alert("Remove device", f"Not removed: {exc}")
+            return
+        did = str(d.get("id"))
+
+        def done(res):  # the request runs off the window's thread (it may wait for the network)
+            if isinstance(res, Exception):
+                self.alert("Remove device", f"Not removed: {res}")
+                return
+            if not res:
+                self.info("Remove device", f"'{did}' was added in the dashboard: delete it there (Devices, {did}, Manage).")
+            self.drop_device(d)
+        self.in_background(lambda: pairing.remove_instrument(hub, gw_key, did), done)
+
+    def drop_device(self, d: dict) -> None:
+        """Removes [d] from this configuration (if it is still in it)."""
+        idx = next((i for i, x in enumerate(self.data["device"]) if x is d), None)
+        if idx is None:
+            return
+        del self.data["device"][idx]
         self.current = None
         self.mark_dirty()
         self.refresh_tree()
@@ -590,8 +622,15 @@ class AgentApp:
         self.form_vars["description"] = dv
         ttk.Entry(f, textvariable=dv).grid(row=row, column=1, sticky="we", pady=4)
         row += 1
-        self._note("Optional, shown to Claude.", row)
+        self._note("Optional, shown to AI agents.", row)
         row += 1
+        me = pairing.computer_of(self.data)
+        if me is not None and me is not d and not any(d.get(k) for k, _ in KEY_SOURCES):
+            # an instrument behind this PC: benchlink gives it its own id and key (DEVICE_MODEL.md section 2)
+            ttk.Button(f, text="Add to benchlink", command=self.add_to_benchlink).grid(row=row, column=1, sticky="w", pady=4)
+            row += 1
+            self._note("Creates it in benchlink, behind this PC, with its own key (the id comes from the Device id above).", row)
+            row += 1
 
         spec = DRIVER_FORMS.get(d.get("driver", ""), {"fields": [], "options": []})
         ttk.Separator(f).grid(row=row, column=0, columnspan=2, sticky="we", pady=6)
@@ -777,6 +816,148 @@ class AgentApp:
         self.refresh_tree()
         self.select(last)
         return "; ".join(done)
+
+    # -- pairing and instruments behind this PC (docs/DEVICE_MODEL.md sections 1 and 2) -------------
+    def in_background(self, work, done) -> None:
+        """Runs work() (network) off the window's thread, then done(result or exception) on it:
+        the result comes back through a queue the window's own thread reads (Tk is not thread-safe)."""
+        results: queue.Queue = queue.Queue()
+
+        def run():
+            try:
+                res = work()
+            except Exception as exc:  # shown by done()
+                res = exc
+            results.put(res)
+
+        def check():
+            try:
+                res = results.get_nowait()
+            except queue.Empty:
+                self.root.after(100, check)
+                return
+            done(res)
+        threading.Thread(target=run, daemon=True).start()
+        self.root.after(100, check)
+
+    def pair_dialog(self):
+        link = simpledialog.askstring("Pair with benchlink", "The pairing link from the dashboard\n(Devices, + Add device, Phone, tablet, scope or PC):", parent=self.root)
+        if not link:
+            return
+        try:
+            hub, pair_url, token = pairing.parse_link(link)
+        except pairing.PairingError as exc:
+            self.alert("Pair", str(exc))
+            return
+        name = simpledialog.askstring("Pair with benchlink", "This PC's name in benchlink:", initialvalue=pairing.default_name(), parent=self.root)
+        if not name:
+            return
+        if self.dirty and not self.save():
+            return
+        # the file it pairs: the one open now, also if another is opened while the request runs
+        path = self.config_path
+        self.state_label.config(text="Pairing…")
+
+        def done(res):
+            self.state_label.config(text="Agent running" if self.runner.running else "Agent stopped")
+            if isinstance(res, Exception):
+                self.alert("Pair", f"Not paired: {res}")
+                return
+            did, key, label = res
+            # the configuration as it is now (edits made while the request ran are kept): this window's
+            # if that file is still open, else the file as it is on disk
+            try:
+                if self.config_path == path:
+                    current = self.clean_data()
+                else:
+                    current = config.load_data(path) if path.exists() else None
+                new, kept, replaced = pairing.plan(current, hub, did, key, label)
+                if replaced and path.exists():
+                    config.save_data(path.with_name(path.name + ".bak"), current)
+                config.save_data(path, new)
+            except (OSError, config.ConfigError) as exc:
+                self.alert("Pair", f"Paired as {did}, but {path} could not be written: {exc}")
+                return
+            if self.config_path == path:
+                self.load_path(path)
+            msg = f"This PC is {did} in benchlink ({path})." + (f"\n\nThe file for {replaced} is kept as {path.name}.bak." if replaced else "")
+            msg += "\n\nAdd its instruments with Add device, then Add to benchlink; then Start agent."
+            if not kept:
+                self.info("Pair", msg)
+                return
+
+            def adopt():  # the same benchlink: its instruments move to the new identity
+                problems = []
+                for dev in kept:
+                    try:
+                        pairing.adopt_instrument(hub, key, config._resolve_key(dev, path.parent))
+                    except (pairing.PairingError, config.ConfigError) as exc:
+                        problems.append(f"{dev.get('id')}: {exc}")
+                return problems
+
+            def adopted(problems):
+                extra = ("\n\nNot taken over (still behind the old identity):\n" + "\n".join(problems)) if isinstance(problems, list) and problems else \
+                    (f"\n\nTaking over the instruments failed: {problems}" if isinstance(problems, Exception) else "")
+                self.info("Pair", msg + extra)
+            self.in_background(adopt, adopted)
+
+        self.in_background(lambda: pairing.pair(pair_url, token, name.strip(), ""), done)
+
+    def undo_add(self, hub: str, gw_key: str, device_id: str) -> None:
+        """Deletes an instrument just added in benchlink again, off the window's thread (it may wait for the network)."""
+        def run():
+            try:
+                pairing.remove_instrument(hub, gw_key, device_id)
+            except pairing.PairingError as exc:
+                log.warning("%s: could not delete it in benchlink again (%s): delete it in the dashboard", device_id, exc)
+        threading.Thread(target=run, daemon=True).start()
+
+    def add_to_benchlink(self):
+        if self.current is None:
+            return
+        d = self.data["device"][self.current]
+        me = pairing.computer_of(self.data)
+        if me is None:
+            return
+        problem = self.form_problem()
+        if problem:
+            self.alert("Add to benchlink", problem)
+            return
+        try:
+            hub = config.hub_url(self.url_var.get())
+            gw_key = config._resolve_key(me, self.config_path.parent)
+        except config.ConfigError as exc:
+            self.alert("Add to benchlink", str(exc))
+            return
+        index, name, note = self.current, str(d.get("id") or d.get("driver")), str(d.get("description") or "")
+        # one request per device at a time (a double click): a second one would orphan an instrument
+        if id(d) in self.adding:
+            return
+        self.adding.add(id(d))
+
+        def done(res):
+            self.adding.discard(id(d))
+            if isinstance(res, Exception):
+                self.alert("Add to benchlink", f"Not added: {res}")
+                return
+            did, key, _ = res
+            try:
+                same_hub = config.hub_url(self.url_var.get()) == hub
+            except config.ConfigError:
+                same_hub = False
+            # the list, the device or the hub changed meanwhile: the new instrument is not kept
+            if not same_hub or index >= len(self.data["device"]) or self.data["device"][index] is not d or any(d.get(k) for k, _ in KEY_SOURCES):
+                self.undo_add(hub, gw_key, did)  # the list changed meanwhile: not kept
+                return
+            d["id"], d["key"] = did, key
+            if not self.save():
+                self.undo_add(hub, gw_key, did)  # not in the file: not in benchlink either
+                d.pop("key", None)
+                return
+            self.refresh_tree()
+            self.select(index)
+            self.info("Add to benchlink", f"{did} is in benchlink, behind this PC. Restart the agent to connect it.")
+        self.in_background(lambda: pairing.add_instrument(hub, gw_key, name, note), done)
 
     def store_key(self):
         d = self.device()
