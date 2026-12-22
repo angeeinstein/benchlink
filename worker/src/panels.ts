@@ -426,7 +426,8 @@ const BLP = (() => {
     return {
       node,
       // the device's value: shown unless the person is changing it right now
-      set(v) { if (v == null || !isFinite(v)) return; applied = round(v); if (!dirty && !busy) local = applied; show(); },
+      // (null: the device does not know it (any more); undefined: nothing new)
+      set(v) { if (v === undefined || (v !== null && !isFinite(v))) return; applied = v === null ? null : round(v); if (!dirty && !busy) local = applied; show(); },
       setLimit(l) { if (l == null || !isFinite(l)) return; o.limit = l; top = Math.min(o.max, l); for (const x of [num, range]) x.max = String(top); kn.setMax(top); show(); },
       disable(d, reason) { disabled = !!d; why = reason || ""; show(); },
       get value() { return applied; },
@@ -1054,7 +1055,8 @@ const BLP = (() => {
       const ui = s.ui || {}, isSwitch = s.type === "boolean", r = isSwitch ? null : rangeOf(s);
       const channel = channelOf(dev, s, fixed), known = !!channel;
       const msg = el("div", { class: "pmsg bad" });
-      let value = null; // what the device has, as far as it is known
+      let value = null; // what the device has, as far as it is known, else what was sent last
+      let lost = false; // the channel says that the device does not know it (null)
       let sent = null, sentUntil = 0; // just applied: samples from before it are not shown
       const same = (x, y) => (isSwitch ? !!x === !!y : Math.abs(x - y) < r.step / 2);
       async function apply(v) {
@@ -1069,19 +1071,20 @@ const BLP = (() => {
         sent = value; sentUntil = Date.now() + 5000;
       }
       let w;
-      if (isSwitch && known) {
-        const sw = onOff({ title: p.title, onChange: (v) => apply(v).catch(() => {}).finally(() => setTimeout(() => sw.set(value), 0)) });
-        w = { node: el("div", { class: "pw-top" }, sw.node), show: () => { if (!sw.busy) sw.set(value); }, disable: sw.disable };
-      } else if (isSwitch) {
-        // its state is not reported: two buttons, the last one that worked marked
+      if (isSwitch) {
+        const sw = onOff({ title: p.title, onChange: (v) => apply(v).catch(() => {}).finally(() => setTimeout(() => w.show(), 0)) });
+        const swBox = el("div", { class: "pw-top" }, sw.node);
+        // its state is not reported, or the device does not know it: two buttons, the last one that worked marked
         let busy = false, off = "";
         const btns = [["On", true], ["Off", false]].map(([t, v]) => el("button", { type: "button", "aria-pressed": "false", onclick: async () => {
           if (busy) return;
           busy = true; show();
           try { await apply(v); } catch {} finally { busy = false; show(); }
         } }, t));
-        const show = () => btns.forEach((b, i) => { const on = value === (i === 0); b.classList.toggle("primary", on); b.setAttribute("aria-pressed", String(on)); b.disabled = busy || !!off; b.title = off || (value == null ? "the device does not report its state" : ""); });
-        w = { node: el("div", { class: "row", role: "group", "aria-label": p.title }, ...btns), show, disable: (d, why) => { off = d ? why : ""; show(); } };
+        const btnBox = el("div", { class: "row", role: "group", "aria-label": p.title }, ...btns);
+        const show = () => { const asSwitch = known && !lost; if (!sw.busy) sw.set(value); swBox.style.display = asSwitch ? "" : "none"; btnBox.style.display = asSwitch ? "none" : ""; marks(); };
+        const marks = () => btns.forEach((b, i) => { const on = value === (i === 0); b.classList.toggle("primary", on); b.setAttribute("aria-pressed", String(on)); b.disabled = busy || !!off; b.title = off || (value == null ? "the device does not report its state" : ""); });
+        w = { node: el("div", {}, swBox, btnBox), show, disable: (d, why) => { sw.disable(d, why); off = d ? why : ""; show(); } };
       } else {
         const sp = setpoint({ label: p.title.replace(/ \((slider|knob)\)$/, ""), unit: ui.unit || (a.ui && a.ui.unit) || "", min: r.min, max: r.max, step: r.step, base: r.min, fixedStyle: true,
           style: (p.opts && p.opts.style) || "slider", onCommit: async (v) => { try { await apply(v); } finally { if (value != null) sp.set(value); } } });
@@ -1090,10 +1093,18 @@ const BLP = (() => {
       const box = el("div", { class: "panel ctl" + (isSwitch ? " pwsw" : " pwsp"), "data-panel": "control", "data-control": p.key }, w.node, msg);
       const lock = () => { const why = !dev.online ? "the device is offline" : a.mutating && dev.read_only ? "the device is read-only" : ""; w.disable(!!why, why); };
       const sample = (latest) => {
-        if (!known || !latest || !latest.values || latest.values[channel] == null) return;
-        const v = isSwitch ? !!latest.values[channel] : latest.values[channel];
-        if (sent != null && Date.now() < sentUntil && !same(v, sent)) return;
-        sent = null; value = v; w.show();
+        const raw = known && latest && latest.values ? latest.values[channel] : undefined;
+        if (raw === undefined) return;
+        const held = sent != null && Date.now() < sentUntil;
+        if (raw === null) {
+          // the old value is no longer true; one sent from here on is shown as sent
+          if (held || lost) return;
+          lost = true; sent = null; value = null; w.show();
+          return;
+        }
+        const v = isSwitch ? !!raw : raw;
+        if (held && !same(v, sent)) return;
+        lost = false; sent = null; value = v; w.show();
       };
       sample(dev.telemetry_latest);
       w.show();

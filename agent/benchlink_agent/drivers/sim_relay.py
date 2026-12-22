@@ -38,8 +38,11 @@ class SimRelayDriver(Driver):
         self.fan = 0
         self.buzzer = False
         self.dimmer = 5
+        self.blind = False
 
     async def read_telemetry(self) -> dict:
+        if self.blind:  # None: the box does not know (docs/PROTOCOL.md section 3.10)
+            return {c["name"]: None for c in self.telemetry_channels}
         return {**{f"relay{r}.on": v for r, v in self.on.items()}, "fan.percent": self.fan, "fan.rpm": self.fan * 24}
 
     @action("get_state", "The relays, the fan and the buzzer.", ui={"group": "Relay box", "widget": "readout", "order": 0})
@@ -117,6 +120,17 @@ class SimRelayDriver(Driver):
         if level % 2 == 0:
             raise ActionError("the dimmer has the levels 1, 3, 5, 7 and 9")
         self.dimmer = int(level)
+        return "ok"
+
+    @action(
+        "set_sensor_fault",
+        "Simulation only: the box no longer knows the state of its relays and fan and reports no values (null), until switched off.",
+        {"type": "object", "properties": {"on": {"type": "boolean", "description": "Fault on or off"}}, "required": ["on"], "additionalProperties": False},
+        mutating=True,
+        ui={"group": "Simulation", "label": "Sensor fault", "order": 5},
+    )
+    async def set_sensor_fault(self, on):
+        self.blind = bool(on)
         return "ok"
 
     @action("emergency_stop", "Every relay, the fan and the buzzer off.", mutating=True)

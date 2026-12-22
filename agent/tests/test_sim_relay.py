@@ -23,6 +23,12 @@ class SimRelayTest(unittest.IsolatedAsyncioTestCase):
                     for r in props.get("relay", {}).get("enum", [""]):
                         self.assertIn(ch.replace("{relay}", r), names, f"{a['name']}.{arg}")
 
+    async def test_sensor_fault_reports_null(self):
+        d = create_driver("sim_relay", "relay", {})
+        await d.handle("set_sensor_fault", {"on": True})
+        t = await d.read_telemetry()
+        self.assertEqual((set(t.values()), len(t)), ({None}, len(d.manifest()["telemetry"])))
+
     async def test_limits_and_emergency_stop(self):
         d = create_driver("sim_relay", "relay", {})
         with self.assertRaises(ActionError):

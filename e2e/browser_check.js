@@ -811,9 +811,21 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: a refused value shows the device's reason and goes back", await wait(async () => (await slider.textContent()).includes("limited to 90 %") && (await num.inputValue()) === "40"), await slider.textContent());
     await num.fill("5"); await num.press("Enter");
     check("browser: a value the device changed is shown as the device has it", await wait(async () => (await num.inputValue()) === "0" && !(await slider.textContent()).includes("limited")), await num.inputValue());
+    // the device stops knowing its state (null in its telemetry): no old value stays, and it can still be set
+    await num.fill("40"); await num.press("Enter");
+    await wait(async () => (await state()).fan_percent === 40 && (await knob.locator(".sp-num").inputValue()) === "40");
+    await call("set_sensor_fault", { on: true });
+    const relayBtns = ctl('set_relay|on|"2"').locator("[aria-pressed]");
+    check("browser: a value the device no longer knows is not shown or stepped from any more, and its switch becomes On and Off",
+      await wait(async () => (await num.inputValue()) === "" && await slider.locator(".sp-step").last().isDisabled() && !(await sw.isVisible()) && await relayBtns.first().isVisible()), await num.inputValue());
+    await relayBtns.first().click();
+    check("browser: ...and still works", await wait(async () => (await state()).relays["2"] === true && (await relayBtns.first().getAttribute("aria-pressed")) === "true"));
+    await call("set_sensor_fault", { on: false });
+    check("browser: ...until the device knows again", await wait(async () => (await num.inputValue()) === "40" && await sw.isVisible() && (await sw.getAttribute("aria-checked")) === "true"), await num.inputValue());
+    await call("set_relay", { relay: "2", on: false });
     const buzz = ctl("set_buzzer|on");
-    check("browser: a state the device does not report gets an On and an Off button", (await buzz.locator("button").allTextContents()).join() === "On,Off" && (await buzz.locator("[aria-pressed=true]").count()) === 0);
-    await buzz.locator("button", { hasText: "On" }).click();
+    check("browser: a state the device does not report gets an On and an Off button", (await buzz.locator("[aria-pressed]").allTextContents()).join() === "On,Off" && !(await buzz.locator("[role=switch]").isVisible()) && (await buzz.locator("[aria-pressed=true]").count()) === 0);
+    await buzz.locator("[aria-pressed]", { hasText: "On" }).click();
     check("browser: ...and marks what was sent", await wait(async () => (await buzz.locator("[aria-pressed=true]").textContent().catch(() => "")) === "On") && (await state()).buzzer === true);
     // a value nobody knows: nothing to step from until one is set; steps count from the minimum
     const dim = ctl("set_dimmer|level"), dnum = dim.locator(".sp-num"), plus = dim.locator(".sp-step").last();
@@ -834,7 +846,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
       return (await fetch(`/dashboard/api/device/${id}/readonly`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ read_only: on }) })).ok;
     }, [relay, on]);
     await readOnly(true);
-    check("browser: read-only locks the controls of a bench", await wait(async () => await sw.isDisabled() && await num.isDisabled() && await buzz.locator("button").first().isDisabled()));
+    check("browser: read-only locks the controls of a bench", await wait(async () => await sw.isDisabled() && await num.isDisabled() && await buzz.locator("[aria-pressed]").first().isDisabled()));
     await readOnly(false);
     check("browser: ...and unlocks them again", await wait(async () => await sw.isEnabled() && await num.isEnabled()));
     page.once("dialog", (d) => d.accept());
