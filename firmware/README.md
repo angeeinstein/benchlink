@@ -43,7 +43,7 @@ dependencies:
   benchlink:
     git: https://github.com/angeeinstein/benchlink.git
     path: firmware/benchlink
-    version: firmware-v0.1.0   # a tag: a newer library never changes your build unnoticed
+    version: firmware-v0.2.0   # a tag: a newer library never changes your build unnoticed
 ```
 
 Then `PRIV_REQUIRES benchlink` in your component's `CMakeLists.txt`, as below. To move to a newer

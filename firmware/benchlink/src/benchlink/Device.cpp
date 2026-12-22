@@ -181,6 +181,7 @@ ActionBuilder& ActionBuilder::choice(const char* name, std::initializer_list<con
 ActionBuilder& ActionBuilder::required() { return last().required = true, *this; }
 ActionBuilder& ActionBuilder::widget(const char* w) { return last().widget = w ? w : "", *this; }
 ActionBuilder& ActionBuilder::step(double s) { return last().step = s, *this; }
+ActionBuilder& ActionBuilder::channel(const char* c) { return last().channel = c ? c : "", *this; }
 ActionBuilder& ActionBuilder::handler(Handler h) { return spec().handler = std::move(h), *this; }
 ActionBuilder& ActionBuilder::onCancel(CancelHandler h) { return spec().onCancel = std::move(h), *this; }
 
@@ -303,11 +304,12 @@ static void buildArg(JsonObject props, const ArgSpec& a) {
     JsonArray e = p["enum"].to<JsonArray>();
     for (const std::string& c : a.choices) e.add(c);
   }
-  if (!a.widget.empty() || !a.unit.empty() || a.step > 0) {
+  if (!a.widget.empty() || !a.unit.empty() || a.step > 0 || !a.channel.empty()) {
     JsonObject ui = p["ui"].to<JsonObject>();
     if (!a.widget.empty()) ui["widget"] = a.widget;
     if (!a.unit.empty()) ui["unit"] = a.unit;
     if (a.step > 0) ui["step"] = a.step;
+    if (!a.channel.empty()) ui["channel"] = a.channel;
   }
 }
 

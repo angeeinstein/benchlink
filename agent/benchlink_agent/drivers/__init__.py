@@ -7,6 +7,7 @@ from .scpi_raw import ScpiRawDriver
 from .sim_psu import SimPsuDriver
 from .sim_microphone import SimMicrophoneDriver
 from .sim_phone import SimPhoneDriver
+from .sim_relay import SimRelayDriver
 from .sim_sensors import SimSensorsDriver
 from .computer import ComputerDriver
 
@@ -18,6 +19,7 @@ DRIVERS: dict[str, type[Driver]] = {
     "sim_sensors": SimSensorsDriver,
     "sim_microphone": SimMicrophoneDriver,
     "sim_phone": SimPhoneDriver,
+    "sim_relay": SimRelayDriver,
     "computer": ComputerDriver,
 }
 

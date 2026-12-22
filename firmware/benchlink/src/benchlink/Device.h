@@ -80,7 +80,7 @@ using Handler = std::function<void(Args&, Reply&)>;
 using CancelHandler = std::function<void(Reply&)>;
 
 struct ArgSpec {
-  std::string name, type, description, unit, widget;
+  std::string name, type, description, unit, widget, channel;
   double min = 0, max = 0, step = 0;
   bool hasMin = false, hasMax = false, required = false;
   size_t maxLength = 0;
@@ -124,6 +124,9 @@ class ActionBuilder {
   ActionBuilder& required();
   ActionBuilder& widget(const char* w);  // "slider" (numbers with min and max), "toggle", "number"
   ActionBuilder& step(double s);
+  /** The telemetry channel with the argument's current value, so a control on a bench shows it; "{relay}"
+   *  in the name stands for the action's argument "relay" ("relay{relay}.on"). */
+  ActionBuilder& channel(const char* c);
 
   ActionBuilder& handler(Handler h);
   /** Called when the hub cancels a deferred request of this action (timeout). */
@@ -248,7 +251,7 @@ class Device : private WebSocket::Listener {
   Platform& p_;
   WebSocket ws_;
   Url url_;
-  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = "benchlink-esp32/0.1.0";
+  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = "benchlink-esp32/0.2.0";
   bool keyInHello_ = false;
   std::vector<std::string> traits_;
   std::vector<ActionSpec> actions_;

@@ -33,6 +33,10 @@ cfg += f'\n[[device]]\nid = "mic-browser"\ndriver = "sim_microphone"\nkey = "{mk
 e2e.delete_device(b, csrf, "phone-browser")
 pkey = e2e.add_device(b, csrf, "phone-browser")
 cfg += f'\n[[device]]\nid = "phone-browser"\ndriver = "sim_phone"\nkey = "{pkey}"\n[device.options.sensors]\ntelemetry_period_s = 0.5\n'
+# a simulated relay box in the same agent: controls on a bench built from what a device declares
+e2e.delete_device(b, csrf, "relay-browser")
+rkey = e2e.add_device(b, csrf, "relay-browser")
+cfg += f'\n[[device]]\nid = "relay-browser"\ndriver = "sim_relay"\nkey = "{rkey}"\n'
 with open(agent.cfg, "w") as f:
     f.write(cfg)
 agent.start()
@@ -53,7 +57,13 @@ with open(os.path.join(udir, "agent.toml"), "w") as f:
 updater = subprocess.Popen([e2e.AGENT_PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "update_standin.py"), os.path.join(udir, "agent.toml")],
                            env=dict(os.environ, NO_PROXY="localhost,127.0.0.1"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
-    env = dict(os.environ, BENCHLINK_PSU_DEVICE="psu-browser", BENCHLINK_LEVEL_DEVICE="level-browser", BENCHLINK_MIC_DEVICE="mic-browser", BENCHLINK_PHONE_DEVICE="phone-browser", BENCHLINK_SCREEN_DEVICE="scope-screen", BENCHLINK_UPDATE_DEVICE="app-update")
+    parts = {"PSU": "psu-browser", "LEVEL": "level-browser", "MIC": "mic-browser", "PHONE": "phone-browser", "SCREEN": "scope-screen", "UPDATE": "app-update", "RELAY": "relay-browser"}
+    # BENCHLINK_PARTS="PSU" or "LEVEL,MIC,...": only these parts, e.g. to run two halves side by side, each
+    # on a hub of its own (default: all)
+    only = [x for x in os.environ.get("BENCHLINK_PARTS", "").split(",") if x]
+    if unknown := set(only) - set(parts):
+        sys.exit(f"BENCHLINK_PARTS: unknown {sorted(unknown)}, known {sorted(parts)}")
+    env = dict(os.environ, **{f"BENCHLINK_{k}_DEVICE": v for k, v in parts.items() if not only or k in only})
     rc = subprocess.run(["node", os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser_check.js")], env=env).returncode
 finally:
     agent.stop()
@@ -67,5 +77,7 @@ finally:
     e2e.delete_device(b, csrf, "psu-browser")
     e2e.delete_device(b, csrf, "level-browser")
     e2e.delete_device(b, csrf, "mic-browser")
+    e2e.delete_device(b, csrf, "phone-browser")
+    e2e.delete_device(b, csrf, "relay-browser")
     e2e.delete_device(b, csrf, "app-update")
 sys.exit(rc)

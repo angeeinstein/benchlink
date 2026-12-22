@@ -8,7 +8,8 @@ import { api, HttpError, imageUrl, type Access, type ActionSpec, type CallResult
 import { ContentItems, Result, Zoomable } from "../components/Content";
 import { AlertBanner } from "../components/AlertBanner";
 import { PanelMount } from "../components/PanelMount";
-import { TeleChart, type Pt } from "../components/TeleChart";
+import { TeleChart } from "../components/TeleChart";
+import { useTelemetryWindow } from "../telemetryWindow";
 import { ago, errText, every, fmtChannel, isOnOff } from "../util";
 import { ACCESS_HELP, ACCESS_LABEL, argsText, callerText, eventText, human, levelText } from "../labels";
 
@@ -277,24 +278,7 @@ function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKep
 function Telemetry({ id, channels, latest }: { id: string; channels: { name: string; unit?: string; label?: string }[]; latest: DeviceSummary["telemetry_latest"] }) {
   const [win, setWin] = useState(15);
   const [chartsOpen, setChartsOpen] = useState(() => window.matchMedia("(min-width:900px)").matches);
-  const [pts, setPts] = useState<Record<string, Pt[]>>({});
-  const [range, setRange] = useState<[number, number]>([Date.now() - 15 * 60000, Date.now()]);
-  useEffect(() => {
-    let current = true;
-    const stopper = every(win <= 60 ? 5000 : 60000, async () => {
-      try {
-        const data = await api.telemetry(id, win, 600);
-        if (!current) return;
-        const from = Date.parse(data.from), out: Record<string, Pt[]> = {};
-        for (const [name, s] of Object.entries(data.channels)) {
-          if (s.t_s && s.v) out[name] = s.t_s.map((t, i) => ({ t: from + t * 1000, v: s.v![i] }));
-          else if (s.v_mean && s.t0_s != null && s.bucket_s) out[name] = s.v_mean.map((v, i) => ({ t: from + (s.t0_s! + (i + 0.5) * s.bucket_s!) * 1000, v, lo: s.v_min?.[i], hi: s.v_max?.[i] }));
-        }
-        setPts(out); setRange([Date.now() - win * 60000, Date.now()]);
-      } catch {}
-    });
-    return () => { current = false; stopper(); };
-  }, [id, win]);
+  const { series: pts, range } = useTelemetryWindow(id, win);
   const names = [...new Set([...channels.map((c) => c.name), ...Object.keys(pts)])];
   const byName = Object.fromEntries(channels.map((c) => [c.name, c]));
   return (

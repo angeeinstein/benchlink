@@ -118,7 +118,7 @@ int main() {
     bl.hub("ws://127.0.0.1:1").device("dev1", "key").onEmergencyStop([] {});
     bl.describe("power_supply", "test").vendor("v").model("m").trait("power_output/1");
     bl.action("set", "Set it").mutating().access(Access::Explicit).confirm().ui("Output").order(2)
-        .number("volts", 0, 30, "V", "Voltage").required().widget("slider").step(0.1)
+        .number("volts", 0, 30, "V", "Voltage").required().widget("slider").step(0.1).channel("out1.v_set")
         .choice("mode", {"CV", "CC"})
         .handler([](Args&, Reply&) {});
     bl.telemetry("out1.v", "V", "Voltage").every(1000, [] { return 1.0; });
@@ -135,6 +135,7 @@ int main() {
     JsonObject schema = set["input_schema"];
     CHECK(schema["additionalProperties"] == false && std::string(schema["required"][0] | "") == "volts");
     CHECK(schema["properties"]["volts"]["maximum"] == 30 && std::string(schema["properties"]["volts"]["ui"]["widget"] | "") == "slider");
+    CHECK(std::string(schema["properties"]["volts"]["ui"]["channel"] | "") == "out1.v_set");
     CHECK(std::string(schema["properties"]["mode"]["enum"][1] | "") == "CC");
     CHECK(std::string(m["traits"][0] | "") == "power_output/1" && std::string(m["telemetry"][0]["unit"] | "") == "V");
     CHECK(bl.status() == "offline: connecting; retry in 0 s");

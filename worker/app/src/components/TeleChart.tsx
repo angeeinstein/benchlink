@@ -1,8 +1,7 @@
 // One telemetry channel over a time window: a line, and for long windows the min/max band.
 import { fmtNum } from "../util";
+import type { Pt } from "../series";
 import { gapFor, runs } from "./runs";
-
-export interface Pt { t: number; v: number | null; lo?: number | null; hi?: number | null }
 
 const clock = (ms: number, secs: boolean) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: secs ? "2-digit" : undefined });
 

@@ -69,6 +69,7 @@ export const PANELS_CSS = `
 .sp-set{display:none;padding:2px 10px}.sp.pending .sp-set{display:inline-block}
 .sp-ctl{display:flex;align-items:center;gap:6px}
 .sp-ctl .sp-range{flex:1;min-width:0;height:28px;accent-color:var(--accent);cursor:pointer}
+.sp.unknown .sp-range,.sp.unknown .knob{opacity:.35}
 .sp-step{width:34px;height:34px;padding:0;font-size:18px;line-height:1;flex:none}
 .sp-scale{display:flex;justify-content:space-between;font-size:11px;color:var(--mut);margin-top:2px}
 .sp .knob{display:none;flex:1;justify-content:center}
@@ -90,6 +91,7 @@ export const PANELS_CSS = `
 .pv svg{width:100%;height:100%;display:block}
 .pv-img img{width:100%;height:100%;object-fit:cover;display:block;background:#000}
 .pv .pv-dark{fill:#111}.pv .pv-trace{fill:none;stroke:#f5d000;stroke-width:2}.pv .pv-line{fill:none;stroke:#ddd;stroke-width:2.5}
+.pv .pv-axis{fill:none;stroke:var(--line);stroke-width:1.5}.pv .pv-curve{fill:none;stroke:var(--accent);stroke-width:2}
 .pv .pv-on{fill:var(--ok)}.pv .pv-knob{fill:#fff}.pv .pv-ontext{fill:#fff;font:700 13px system-ui,sans-serif}
 .pv .pv-track{fill:var(--line)}.pv .pv-fill{fill:var(--accent)}
 .pv .pv-num,.pv .pv-big,.pv .pv-mid{fill:var(--fg);font:600 18px ui-monospace,Menlo,Consolas,monospace}.pv .pv-big{font-size:22px}.pv .pv-mid{font-size:15px}.pv .pv-unit{font-size:13px;fill:var(--mut)}
@@ -330,10 +332,11 @@ const BLP = (() => {
   // A slider is applied when released, the value field with Enter (Esc reverts), buttons, wheel and
   // knob after a short pause. While a value is being sent, newer changes wait and follow it.
   function setpoint(o) {
-    const step = o.step || 1, dec = decimals(step), unit = o.unit || "";
+    // base: where the steps start (1, 3, 5, ... from a minimum of 1), as the range input counts; default 0
+    const step = o.step || 1, base = o.base || 0, dec = Math.max(decimals(step), decimals(base)), unit = o.unit || "";
     let applied = o.value ?? null, local = applied, top = o.limit != null ? Math.min(o.max, o.limit) : o.max;
     let dirty = false, busy = false, again = false, timer = null, disabled = false, why = "";
-    const round = (x) => snap(x, o.min, top, step);
+    const round = (x) => Number((base + snap(x - base, o.min - base, top - base, step)).toFixed(dec));
     const num = el("input", { type: "number", class: "sp-num", step, min: o.min, max: top, inputmode: "decimal", "aria-label": o.label + (unit ? " (" + unit + ")" : "") });
     const range = el("input", { type: "range", class: "sp-range", min: o.min, max: top, step, "aria-label": o.label });
     const minus = el("button", { type: "button", class: "sp-step", title: "−" + step + " " + unit + " (Shift: ×10)" }, "−");
@@ -343,7 +346,7 @@ const BLP = (() => {
     const styleKey = o.styleKey ? "blp.style." + o.styleKey : null;
     const styleBtn = el("button", { type: "button", class: "sp-style", title: "Show this setpoint as a knob or as a slider" }, "Knob");
     const hiLbl = el("span");
-    const kn = knob({ min: o.min, max: top, label: o.label, disabled: () => disabled, onInput: (x) => change(x, -1), onCommit: () => schedule(0), onStep: (n) => change((local ?? o.min) + n * step, 500) });
+    const kn = knob({ min: o.min, max: top, label: o.label, disabled: () => disabled || local == null, onInput: (x) => change(x, -1), onCommit: () => schedule(0), onStep: (n) => by(n * step, 500) });
     const node = el("div", { class: "sp" },
       el("div", { class: "sp-head" }, el("span", { class: "sp-label" }, o.label), state, el("span", { class: "grow" }), styleBtn),
       el("div", { class: "sp-value" }, num, el("span", { class: "sp-unit" }, unit), setBtn),
@@ -351,13 +354,19 @@ const BLP = (() => {
       el("div", { class: "sp-scale" }, el("span", {}, fmt(o.min, dec) + " " + unit), hiLbl));
     function show() {
       if (document.activeElement !== num || !dirty) num.value = local == null ? "" : fmt(local, dec);
-      if (local != null) { range.value = String(local); kn.set(local); }
+      // not known (yet): no position to show, and nothing to step from; a value can be typed or dragged to
+      const unknown = local == null;
+      range.value = String(unknown ? o.min : local); kn.set(unknown ? o.min : local);
+      node.classList.toggle("unknown", unknown);
       node.classList.toggle("pending", dirty && local !== applied);
-      for (const x of [num, range, minus, plus, setBtn]) x.disabled = disabled;
-      node.title = disabled ? why : "";
+      for (const x of [num, range, setBtn]) x.disabled = disabled;
+      for (const x of [minus, plus]) x.disabled = disabled || unknown;
+      node.title = disabled ? why : unknown ? "the current value is not known: type a value, or drag the slider to one" : "";
       hiLbl.textContent = fmt(top, dec) + " " + unit + (o.limit != null && o.limit < o.max ? " (limit)" : "");
       hiLbl.title = o.limit != null && o.limit < o.max ? "hard limit set in the device; the device refuses anything above it" : "";
     }
+    // a step from the current value; without one there is nothing to step from
+    function by(d, delay) { if (local != null) change(local + d, delay); }
     // value changed by the person: send after "delay" ms, or with -1 only on release, Enter or Set
     function change(x, delay) {
       if (disabled || x == null || !isFinite(x)) return;
@@ -392,15 +401,15 @@ const BLP = (() => {
     num.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") { ev.preventDefault(); if (num.value !== "") { change(Number(num.value), 0); num.value = fmt(local, dec); } }
       else if (ev.key === "Escape") { local = applied; dirty = false; num.blur(); show(); }
-      else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") { ev.preventDefault(); change((local ?? o.min) + (ev.key === "ArrowUp" ? 1 : -1) * step * (ev.shiftKey ? 10 : 1), 600); num.value = fmt(local, dec); }
+      else if (ev.key === "ArrowUp" || ev.key === "ArrowDown") { ev.preventDefault(); if (local != null) { by((ev.key === "ArrowUp" ? 1 : -1) * step * (ev.shiftKey ? 10 : 1), 600); num.value = fmt(local, dec); } }
     });
     num.addEventListener("blur", () => { if (!busy) show(); });
     setBtn.addEventListener("click", () => schedule(0));
-    for (const [b, s] of [[minus, -1], [plus, 1]]) b.addEventListener("click", (ev) => change((local ?? o.min) + s * step * (ev.shiftKey ? 10 : 1), 500));
+    for (const [b, s] of [[minus, -1], [plus, 1]]) b.addEventListener("click", (ev) => by(s * step * (ev.shiftKey ? 10 : 1), 500));
     node.addEventListener("wheel", (ev) => {
       if (disabled || !(ev.target === num || ev.target.closest(".knob") || ev.target === range)) return;
       ev.preventDefault();
-      change((local ?? o.min) + (ev.deltaY < 0 ? 1 : -1) * step * (ev.shiftKey ? 10 : 1), 600);
+      by((ev.deltaY < 0 ? 1 : -1) * step * (ev.shiftKey ? 10 : 1), 600);
     }, { passive: false });
     // slider or knob: o.style (a bench element, saved with the bench through o.onStyle) or, on the
     // device page, the person's last choice in this browser
@@ -417,7 +426,8 @@ const BLP = (() => {
     return {
       node,
       // the device's value: shown unless the person is changing it right now
-      set(v) { if (v == null || !isFinite(v)) return; applied = round(v); if (!dirty && !busy) local = applied; show(); },
+      // (null: the device does not know it (any more); undefined: nothing new)
+      set(v) { if (v === undefined || (v !== null && !isFinite(v))) return; applied = v === null ? null : round(v); if (!dirty && !busy) local = applied; show(); },
       setLimit(l) { if (l == null || !isFinite(l)) return; o.limit = l; top = Math.min(o.max, l); for (const x of [num, range]) x.max = String(top); kn.setMax(top); show(); },
       disable(d, reason) { disabled = !!d; why = reason || ""; show(); },
       get value() { return applied; },
@@ -443,6 +453,7 @@ const BLP = (() => {
     knob: () => svgPv(120, 72, '<path d="M 38 56 A 26 26 0 1 1 82 56" class="pv-arc"/><path d="M 38 56 A 26 26 0 0 1 64 13" class="pv-arcfill"/><circle cx="60" cy="38" r="17" class="pv-body"/><line x1="60" y1="38" x2="66" y2="24" class="pv-ptr"/>'),
     value: (unit) => svgPv(120, 72, '<text x="60" y="44" text-anchor="middle" class="pv-big">12.34' + (unit ? '<tspan class="pv-unit"> ' + unit.replace(/[<&]/g, "") + "</tspan>" : "") + "</text>"),
     values: () => svgPv(120, 72, '<text x="10" y="30" class="pv-mid">12.0</text><text x="66" y="30" class="pv-mid">0.50</text><text x="10" y="58" class="pv-mid">6.02</text><text x="66" y="58" class="pv-mid">1</text>'),
+    chart: () => svgPv(120, 72, '<polyline points="10,8 10,62 112,62" class="pv-axis"/><polyline points="14,50 26,46 38,48 50,30 62,34 74,18 86,24 98,16 110,20" class="pv-curve"/>'),
     psu: () => svgPv(120, 72, '<rect x="8" y="10" width="30" height="16" rx="8" class="pv-on"/><circle cx="30" cy="18" r="6" class="pv-knob"/><text x="46" y="24" class="pv-mid">12.00 V</text><rect x="8" y="40" width="104" height="4" rx="2" class="pv-track"/><rect x="8" y="40" width="58" height="4" rx="2" class="pv-fill"/><rect x="8" y="56" width="104" height="4" rx="2" class="pv-track"/><rect x="8" y="56" width="30" height="4" rx="2" class="pv-fill"/>'),
     level: () => svgPv(120, 72, '<circle cx="36" cy="36" r="28" class="pv-line"/><circle cx="36" cy="36" r="6" class="pv-line"/><circle cx="44" cy="30" r="6" class="pv-fill"/><text x="74" y="30" class="pv-mid">0.4°</text><text x="74" y="54" class="pv-mid">1.2°</text>'),
     microphone: () => svgPv(120, 72, '<rect x="50" y="10" width="20" height="34" rx="10" class="pv-line"/><path d="M 40 36 A 20 20 0 0 0 80 36" class="pv-line"/><line x1="60" y1="56" x2="60" y2="64" class="pv-line"/><polyline points="88,36 94,24 100,46 106,30 112,36" class="pv-trace"/>'),
@@ -968,8 +979,142 @@ const BLP = (() => {
     },
   });
 
-  // -- action: one action of any device as a small form or a single button, bench only ---------------
   const human = (name) => name.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+  // -- chart: one telemetry channel over time, bench only. Drawn by the app (components/BenchChart.tsx,
+  // through PanelMount); here it only says what there is to add.
+  register({
+    type: "chart",
+    title: "Chart",
+    where: ["bench"],
+    preview: () => pv.chart(),
+    match(dev) { return (dev.telemetry || []).map((c) => ({ key: c.name, title: (c.label || c.name) + " over time" })); },
+    render: () => el("div", { class: "panel" }),
+  });
+
+  // -- control: one argument of one action as a switch, slider or knob, for any device, bench only ------
+  // Built from what the device declares: a boolean is a switch; a number with minimum and maximum a
+  // slider or a knob. A second, required argument with a few choices (which relay?) gives one control
+  // per choice. The hint "channel" on the argument names the telemetry channel with its current value.
+  const MAX_CHOICES = 16;
+  function controlsOf(dev) {
+    const out = [];
+    for (const a of dev.actions || []) {
+      // only what sets something: a reading action's arguments (a picture's width) are no control. An
+      // action that asks first (confirm) is a form with a button, not something to drag
+      if (!a.mutating || a.name === "emergency_stop" || (a.access || "normal") === "none" || a.confirm || (a.name === "set_output" && isPower(dev))) continue;
+      const props = (a.input_schema && a.input_schema.properties) || {}, req = (a.input_schema && a.input_schema.required) || [];
+      const fits = Object.entries(props).filter(([, s]) => s && (s.type === "boolean" || rangeOf(s)));
+      for (const [arg, s] of fits) {
+        const others = req.filter((n) => n !== arg);
+        const sel = others.length === 1 ? props[others[0]] : null;
+        if (others.length > 1 || (sel && !(Array.isArray(sel.enum) && sel.enum.length && sel.enum.length <= MAX_CHOICES))) continue;
+        const name = ((a.ui && a.ui.label) || human(a.name)) + (fits.length > 1 ? " · " + human(arg) : "");
+        for (const v of sel ? sel.enum : [undefined]) {
+          const key = a.name + "|" + arg + (sel ? "|" + JSON.stringify(v) : "");
+          if (key.length > 100) continue;
+          const base = { key, title: name + (sel ? " " + v : ""), params: { action: a.name, arg, fixed: sel ? { [others[0]]: v } : {} } };
+          if (s.type === "boolean") out.push(base);
+          // a knob turns from where it is: only where the current value is known
+          else for (const style of channelOf(dev, s, base.params.fixed) ? ["slider", "knob"] : ["slider"]) out.push({ ...base, title: base.title + " (" + style + ")", opts: { style } });
+        }
+      }
+    }
+    return out;
+  }
+  // the declared telemetry channel an argument's hint names, "relay{relay}.on" with the chosen relay; "" without one
+  function channelOf(dev, s, fixed) {
+    const c = s.ui && s.ui.channel;
+    if (typeof c !== "string") return "";
+    const name = c.replace(/\{([^{}]+)\}/g, (m, n) => (fixed && n in fixed ? String(fixed[n]) : m));
+    return (dev.telemetry || []).some((x) => x.name === name) ? name : "";
+  }
+  // { min, max, step } of a number that makes sense to drag, else null: the device marks it as a slider
+  // or gives whole numbers or a step, in at most 10000 steps
+  function rangeOf(s) {
+    if ((s.type !== "number" && s.type !== "integer") || Array.isArray(s.enum)) return null;
+    const min = s.minimum, max = s.maximum, ui = s.ui || {};
+    if (typeof min !== "number" || typeof max !== "number" || !(max > min) || ui.widget === "number") return null;
+    const given = typeof ui.step === "number" && ui.step > 0 ? ui.step : s.type === "integer" ? 1 : 0;
+    if (!given && ui.widget !== "slider") return null;
+    // without a step: about 200 steps, rounded to 1, 2 or 5 of a decade
+    const raw = (max - min) / 200, dec = 10 ** Math.floor(Math.log10(raw)), f = raw / dec;
+    const step = given || Number(((f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * dec).toPrecision(1));
+    return (max - min) / step > 10000 ? null : { min, max, step };
+  }
+  register({
+    type: "control",
+    title: "Control",
+    where: ["bench"],
+    match: controlsOf,
+    preview: (dev, p) => (!p.opts || !p.opts.style ? pv.toggle() : p.opts.style === "knob" ? pv.knob() : pv.slider()),
+    render(dev, p, ctx = {}) {
+      const { action, arg, fixed } = p.params || {};
+      const a = byName(dev)[action], s = a && a.input_schema && a.input_schema.properties && a.input_schema.properties[arg];
+      if (!s) return el("div", { class: "panel" }, "the device no longer has this control");
+      const ui = s.ui || {}, isSwitch = s.type === "boolean", r = isSwitch ? null : rangeOf(s);
+      const channel = channelOf(dev, s, fixed), known = !!channel;
+      const msg = el("div", { class: "pmsg bad" });
+      let value = null; // what the device has, as far as it is known, else what was sent last
+      let lost = false; // the channel says that the device does not know it (null)
+      let sent = null, sentUntil = 0; // just applied: samples from before it are not shown
+      const same = (x, y) => (isSwitch ? !!x === !!y : Math.abs(x - y) < r.step / 2);
+      async function apply(v) {
+        const args = { ...fixed, [arg]: v };
+        const res = await run(dev, action, args, { what: p.title });
+        if (res.cancelled) throw new Error("cancelled");
+        if (!res.ok) { msg.textContent = res.error || "error"; if (ctx.log) ctx.log(action, args, res); throw new Error(res.error); }
+        msg.textContent = "";
+        // the device may answer with what it made of the value (a limit, a rounding)
+        const j = jsonOf(res), back = j && typeof j === "object" ? j[arg] : undefined;
+        value = typeof back === typeof v ? back : v;
+        sent = value; sentUntil = Date.now() + 5000;
+      }
+      let w;
+      if (isSwitch) {
+        const sw = onOff({ title: p.title, onChange: (v) => apply(v).catch(() => {}).finally(() => setTimeout(() => w.show(), 0)) });
+        const swBox = el("div", { class: "pw-top" }, sw.node);
+        // its state is not reported, or the device does not know it: two buttons, the last one that worked marked
+        let busy = false, off = "";
+        const btns = [["On", true], ["Off", false]].map(([t, v]) => el("button", { type: "button", "aria-pressed": "false", onclick: async () => {
+          if (busy) return;
+          busy = true; show();
+          try { await apply(v); } catch {} finally { busy = false; show(); }
+        } }, t));
+        const btnBox = el("div", { class: "row", role: "group", "aria-label": p.title }, ...btns);
+        const show = () => { const asSwitch = known && !lost; if (!sw.busy) sw.set(value); swBox.style.display = asSwitch ? "" : "none"; btnBox.style.display = asSwitch ? "none" : ""; marks(); };
+        const marks = () => btns.forEach((b, i) => { const on = value === (i === 0); b.classList.toggle("primary", on); b.setAttribute("aria-pressed", String(on)); b.disabled = busy || !!off; b.title = off || (value == null ? "the device does not report its state" : ""); });
+        w = { node: el("div", {}, swBox, btnBox), show, disable: (d, why) => { sw.disable(d, why); off = d ? why : ""; show(); } };
+      } else {
+        const sp = setpoint({ label: p.title.replace(/ \((slider|knob)\)$/, ""), unit: ui.unit || (a.ui && a.ui.unit) || "", min: r.min, max: r.max, step: r.step, base: r.min, fixedStyle: true,
+          style: (p.opts && p.opts.style) || "slider", onCommit: async (v) => { try { await apply(v); } finally { if (value != null) sp.set(value); } } });
+        w = { node: sp.node, show: () => sp.set(value), disable: sp.disable };
+      }
+      const box = el("div", { class: "panel ctl" + (isSwitch ? " pwsw" : " pwsp"), "data-panel": "control", "data-control": p.key }, w.node, msg);
+      const lock = () => { const why = !dev.online ? "the device is offline" : a.mutating && dev.read_only ? "the device is read-only" : ""; w.disable(!!why, why); };
+      const sample = (latest) => {
+        const raw = known && latest && latest.values ? latest.values[channel] : undefined;
+        if (raw === undefined) return;
+        const held = sent != null && Date.now() < sentUntil;
+        if (raw === null) {
+          // the old value is no longer true; one sent from here on is shown as sent
+          if (held || lost) return;
+          lost = true; sent = null; value = null; w.show();
+          return;
+        }
+        const v = isSwitch ? !!raw : raw;
+        if (held && !same(v, sent)) return;
+        lost = false; sent = null; value = v; w.show();
+      };
+      sample(dev.telemetry_latest);
+      w.show();
+      live(dev.id, (d) => { dev.online = d.online; if (typeof d.read_only === "boolean") dev.read_only = d.read_only; lock(); sample(d.telemetry_latest); }, box, known ? dev : undefined);
+      lock();
+      return box;
+    },
+  });
+
+  // -- action: one action of any device as a small form or a single button, bench only ---------------
   function field(name, spec, required) {
     const ui = spec.ui || {}, unit = ui.unit || "";
     const short = unit && name.toLowerCase().endsWith("_" + unit.toLowerCase()) ? name.slice(0, -unit.length - 1) : name;
@@ -1054,6 +1199,6 @@ const BLP = (() => {
     },
   });
 
-  return { register, panelsFor, render, preview, covers, call, run, live, stream, powerModel, isPower, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap };
+  return { register, panelsFor, render, preview, covers, call, run, live, stream, powerModel, isPower, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap, controlsOf };
 })();
 `;
