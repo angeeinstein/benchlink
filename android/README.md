@@ -36,9 +36,8 @@ any phone with updates since 2021): the first tab shows the web dashboard, as th
 shows its own.
 - You sign in once with GitHub inside the app; the login stays as in a browser.
 - Back goes to the page before, and tapping the tab again opens the dashboard's start page.
-- Connect links from it (Add device → Android phone) open the app's own question at once.
-- A device's configuration file it offers can be imported right away, or saved; other files (CSV)
-  are saved where you choose.
+- Pairing links from it (Add device → Phone, tablet, scope or PC) open the app's own question at once.
+- Files it offers (CSV) are saved where you choose.
 - Other websites open in the browser.
 - Settings → Dashboard → *Dashboard in the app* turns it off; the tab then has a button to the browser.
   Phones with an older WebView and instruments keep that button.
@@ -275,26 +274,13 @@ is one device: pairing it again replaces its earlier phone device (what it share
 pairing with another benchlink starts anew. Without a camera at hand: *Copy link* in the dashboard,
 then *Paste a pairing link* in the app (first screen, or *Settings*).
 
-**On a phone, with a connect link** (the older way, with a device key): in the dashboard, *Add device*,
-*With a device key*, choose *Android phone* (or *Serial instrument on a phone's USB port*). The new key's card shows a link and its QR code. Open
-the link on the phone, or scan the code with the phone's camera: the benchlink app opens (or, if it is
-missing, the page offers its download first) and asks before it connects, naming the benchlink and
-the device. A second device (a USB instrument) is added next to the phone; a link for another
-benchlink replaces the configuration after saying so. The key is in the part of the link after `#`,
-which browsers never send to a server; keep the link private like the key. The configuration file
-stays available as a backup.
-
-**On a phone, with the file:** download `benchlink-agent.apk` from the
-[android-latest release](https://github.com/angeeinstein/benchlink/releases/tag/android-latest) in the
-phone's browser and install it (Android asks once to allow installs from the browser). Download the
-device's agent config from the dashboard on the phone too, open the benchlink app and tap
-**Import configuration…**: the app checks it like the setup script does, shows what it connects
-before it replaces a configuration, and starts. The steps below (ADB) are for instruments without a
-browser, such as the scope; the import works there too, on the scope's screen.
+Older connect links (a device key in the link) and configuration files from the dashboard are gone:
+the app says to pair instead. On an instrument without a camera or browser, such as the scope, the
+setup script below pairs from a PC.
 
 **Removing a device from the app:** *Settings*, the device, *Remove* (the app asks first).
 The other devices run on; what it shared and its settings in *This phone* are forgotten. The last
-device removed leaves the app unconfigured until a new import or link. Its key stays valid in
+device removed leaves the app unconfigured until it is paired again. Its key stays valid in
 benchlink: delete the device in the dashboard (or give it a new key) to revoke it.
 
 You need ADB on your computer ([Android platform-tools](https://developer.android.com/tools/releases/platform-tools))
@@ -366,11 +352,10 @@ Other commands (same `-s` / `-Serial`):
 
 Updates: run the script again without a config file; the app keeps its settings.
 
-The configuration comes either through ADB (the setup script; the app's receiver accepts it only from
-the ADB shell, through a permission ordinary apps cannot get) or from the file itself with **Import
-configuration…** on the app's screen (a phone, or an instrument with a touchscreen). It is kept in
-the app's private storage. The app's own screen (in the app list) shows the state and the log, with
-Start, Import configuration… and Stop, and on phones the Camera section.
+The configuration comes from pairing, either in the app or through ADB (the setup script; the app's
+receiver accepts it only from the ADB shell, through a permission ordinary apps cannot get). It is
+kept in the app's private storage. The script also takes a whole configuration file, for development
+and the emulator tests.
 
 If the app ever crashes, it notes why and shows it once in its own log at the next start; the
 devices of the app also report it to the dashboard as a warning event `app_crashed` (with the

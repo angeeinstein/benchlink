@@ -163,8 +163,7 @@ button.danger{border-color:var(--bad);color:var(--bad)}
 .accrow .badge{margin-left:6px}
 .accrow select{width:100%;min-width:0}
 .newkey{border:2px solid var(--accent)}
-.keybox{display:flex;gap:8px;align-items:stretch;margin:8px 0}
-.keybox .key{flex:1;min-width:0;overflow-wrap:anywhere;padding:8px 10px;border:1px dashed var(--line);border-radius:8px;font-size:13px;user-select:all}
+.newkey .keylines{margin:8px 0;padding:8px 10px;border:1px dashed var(--line);border-radius:8px;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;user-select:all}
 .agentcfg{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
 .agentcfg label{display:flex;flex-direction:column;gap:4px;flex:1 1 220px;min-width:0}
 .agentcfg select{width:100%;min-width:0}
@@ -220,13 +219,10 @@ button.danger{border-color:var(--bad);color:var(--bad)}
 @media (pointer:coarse){.alert .adismiss,.stopmsg .x{min-height:40px;padding:4px 14px}}
 .stopmsg{display:flex;align-items:center;justify-content:space-between;gap:8px}.stopmsg .x{min-height:32px;padding:2px 10px;flex:none}
 .headbtns .stopstate{display:block;max-width:14em;text-align:right;margin-top:4px}
-.newkey ol.steps{padding-left:22px;margin:8px 0}.newkey ol.steps li{margin:8px 0}.newkey ol.steps select{max-width:100%}
-.newkey details.adv{margin:8px 0}.newkey details.adv .keybox{margin-top:6px}
 .firstrun ol{text-align:left;max-width:40em;margin:10px auto;padding-left:22px}.firstrun li{margin:6px 0}.firstrun code{word-break:break-all}
 .accname{min-width:0}
 table.kv{border-collapse:collapse;margin:6px 0;font-size:14px;max-width:100%}table.kv th{text-align:left;font-weight:500;color:var(--mut);padding:3px 14px 3px 0;vertical-align:top;white-space:nowrap}table.kv td{padding:3px 0;word-break:break-word}
 .log .args{font-family:inherit;font-size:13px}
-.newkey ol.steps .hint{display:block;margin-top:4px}
 .newkey .connect{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}.newkey .connect-text{flex:1 1 240px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}.newkey .connect-text p{margin:0}.newkey .qr{width:168px;height:168px;border:1px solid var(--line);border-radius:10px;background:#fff;flex:none}
 
 /* Add device: what kind (pairing or a device key) */

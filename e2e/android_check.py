@@ -30,7 +30,6 @@ UPDATE_CODE, UPDATE_NAME = 2, "0.1.0-update"
 SCRIPT = os.path.join(e2e.ROOT, "android", "scripts", "benchlink-android-setup.sh")
 DEVICE = "android-scope"
 CAM = "android-cam"  # the same app also runs a phone device (driver phone: the emulator's cameras and sensors)
-LINK = "android-link"  # connected with a link from the dashboard (benchlink://connect)
 SIM_PORT = 5599
 HOST_FROM_EMULATOR = "10.0.2.2"  # the computer running the emulator, as seen from inside it
 
@@ -504,27 +503,12 @@ try:
     crashes = adb("logcat", "-d", "-b", "crash")
     check("no crash of the app in the whole run so far", "io.github.angeeinstein.benchlink" not in crashes, crashes[-800:])
 
-    # connecting with a link from the dashboard (its /connect page hands it to the app): the app opens,
-    # asks which benchlink and which device, and adds the device next to the others
-    e2e.delete_device(b, csrf, LINK)
-    link_key = e2e.add_device(b, csrf, LINK)
-    q = urllib.parse.urlencode({"hub": hub_ws, "id": LINK, "key": link_key, "type": "phone"})
-    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", f"'benchlink://connect?{q}'")
-    asked = wait_for(lambda: ui_has(r"Connect to benchlink", unless="Connect to benchlink"), 30)
-    check("link: the app opens and asks before it connects (naming the device)", asked and LINK in app_ui[0],
-          " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
-    # the screen turns while the question is open: it is asked again, not lost
-    adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
-    adb("shell", "settings", "put", "system", "user_rotation", "1")
+    # an older connect link (a key in the link, benchlink://connect): the app no longer connects with
+    # it and says to pair instead (docs/DEVICE_MODEL.md section 1)
+    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "'benchlink://connect?hub=ws%3A%2F%2Fx&id=old&key=k'")
     time.sleep(3)
-    kept = wait_for(lambda: ui_has(r"Connect to benchlink", unless="Connect to benchlink"), 15) and LINK in app_ui[0]
-    adb("shell", "settings", "put", "system", "user_rotation", "0")
-    time.sleep(3)
-    check("link: the question stays when the screen turns", kept, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
-    wait_for(lambda: ui_has(r'text="Connect"', tap=True, unless="Connect to benchlink"), 30)
-    check("link: after Connect the new phone device comes online, next to the others",
-          wait_for(lambda: call("get_info", device=LINK).get("ok") is True, 90), json.dumps(call("get_info", device=LINK))[:300])
-    check("link: the scope keeps working", wait_for(lambda: call("identify").get("ok") is True, 60))
+    check("an older connect link connects nothing (the app runs on as before)", "old" not in script("status").stdout.split("--- log ---")[0]
+          and call("get_info", device=CAM).get("ok") is True)
 
     # the Activity tab: what benchlink did on this phone, and who asked (here the dashboard: get_info just now)
     listed = wait_for(lambda: ui_has(r'content-desc="Activity"', tap=True) and wait_for(lambda: ui_has(r'text="get_info'), 10), 60)
@@ -532,24 +516,23 @@ try:
           listed and re.search(r'text="Dashboard \(', app_ui[0]) is not None, " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
 
     # removing one device in the app's Settings (after asking): it goes offline, the others run on
-    def link_online() -> bool:
-        st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/devices?id={LINK}")
+    def cam_online() -> bool:
+        st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/devices?id={CAM}")
         return st == 200 and bool(json.loads(body)) and bool(json.loads(body)[0].get("online"))
     wait_for(lambda: ui_has(r'content-desc="Settings"', tap=True), 20)  # the gear in the top bar
     # Settings lists the devices; each opens its own page, which has Remove
-    opened = wait_for(lambda: ui_has(f'content-desc="{LINK}"', tap=True) and wait_for(lambda: ui_has(f'content-desc="Remove {LINK}"'), 30), 60)
+    opened = wait_for(lambda: ui_has(f'content-desc="{CAM}"', tap=True) and wait_for(lambda: ui_has(f'content-desc="Remove {CAM}"'), 30), 60)
     check("remove: Settings lists the devices, each opens its page", opened,
           "described: " + " | ".join(re.findall(r'content-desc="([^"]+)"', app_ui[0])) + " · texts: " + " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:500])
-    asked = wait_for(lambda: ui_has(f'content-desc="Remove {LINK}"', tap=True) and
-                     wait_for(lambda: ui_has(f"Remove {LINK}\\?", unless=f"Remove {LINK}"), 10), 30)
+    asked = wait_for(lambda: ui_has(f'content-desc="Remove {CAM}"', tap=True) and
+                     wait_for(lambda: ui_has(f"Remove {CAM}\\?", unless=f"Remove {CAM}"), 10), 30)
     check("remove: the device's page has Remove, and it asks first", asked,
           " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
-    wait_for(lambda: ui_has(r'text="Remove"', tap=True, unless=f"Remove {LINK}"), 20)
-    check("remove: the removed device goes offline", wait_for(lambda: not link_online(), 60))
-    check("remove: the other devices run on (scope, phone)", wait_for(lambda: call("identify").get("ok") is True, 60)
-          and wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
+    wait_for(lambda: ui_has(r'text="Remove"', tap=True, unless=f"Remove {CAM}"), 20)
+    check("remove: the removed device goes offline", wait_for(lambda: not cam_online(), 60))
+    check("remove: the other device runs on (the scope)", wait_for(lambda: call("identify").get("ok") is True, 60))
     status = script("status").stdout.split("--- log ---")[0]  # the devices it runs (the log still names it)
-    check("remove: it is gone from the app's configuration", LINK not in status and DEVICE in status, status[:500])
+    check("remove: it is gone from the app's configuration", CAM not in status and DEVICE in status, status[:500])
     adb("shell", "input", "keyevent", "3")
 
     st, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/device/{DEVICE}")

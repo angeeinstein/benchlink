@@ -203,59 +203,6 @@ class GuiTest(unittest.TestCase):
         config.save_data(other, {"hub": {"url": "wss://x.test"}, "device": [{"id": "x", "driver": "sim_psu", "key": "k"}]})
         app.load_path(other)
         self.assertNotEqual(app.change_gen, app.run_gen)
-    def test_import_device_file(self):
-        app = self.app
-        app.add_device()
-        app.form_vars["id"].set("mho934")
-        app.form_vars["key_value"].set("old-key")
-        app.form_vars[".simulate"].set(False)
-        self.pump(0.1)
-        app.form_vars[".host"].set("192.0.2.10")
-        f = Path(self.tmp.name) / "benchlink-psu.toml"
-        # as the dashboard writes it (comments, empty host for a real scope)
-        f.write_text('''# benchlink agent config for device "psu-sim"
-[hub]
-url = "wss://hub.example.test"
-
-[[device]]
-id = "psu-sim"
-driver = "sim_psu"
-key = "psu-key"
-description = "Simulated PSU"
-
-[device.options]
-v_limit = 25
-i_limit = 5
-
-[[device]]
-id = "mho934"
-driver = "rigol_mho"
-key = "new-key"
-host = ""
-port = 5555
-''', encoding="utf-8")
-        summary = app.import_devices(config.load_data(f))
-        self.assertIn("'psu-sim' added", summary)
-        self.assertIn("'mho934': new key", summary)
-        self.assertEqual(app.url_var.get(), "wss://hub.example.test")  # the window had none
-        devs = {d["id"]: d for d in app.data["device"]}
-        self.assertEqual(devs["psu-sim"]["options"], {"v_limit": 25, "i_limit": 5})
-        self.assertEqual((devs["mho934"]["key"], devs["mho934"]["host"]), ("new-key", "192.0.2.10"))  # address kept
-        self.assertTrue(app.dirty)
-        self.assertTrue(app.save())
-        gui.validate_data(config.load_data(self.path), self.path.parent)
-
-    def test_import_asks_before_changing_the_hub(self):
-        app = self.app
-        app.url_var.set("wss://mine.test")
-        asked = []
-        app.ask = lambda title, msg: asked.append(msg) or False
-        app.import_devices({"hub": {"url": "wss://other.test"}, "device": [{"id": "x", "driver": "sim_psu", "key": "k"}]})
-        self.assertTrue(asked)
-        self.assertEqual(app.url_var.get(), "wss://mine.test")
-        with self.assertRaises(config.ConfigError):
-            app.import_devices({"device": [{"id": "Bad Id", "driver": "sim_psu"}]})
-
     def test_open_keeps_the_settings_of_the_opened_file(self):
         other = Path(self.tmp.name) / "other.toml"
         config.save_data(other, {"hub": {"url": "wss://other.test", "key_in_hello": True}, "logging": {"level": "DEBUG"},

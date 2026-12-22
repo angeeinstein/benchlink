@@ -139,8 +139,8 @@ void loop() { bl.loop(); }                                 // non-blocking
 ### Provisioning
 
 Hub URL, device id and key can be compiled in (examples), or stored in NVS and set once over USB
-serial: the firmware accepts the device file from the dashboard (`Download configuration file`) pasted
-into the serial console. A key in NVS is not part of the firmware image, so the same binary works
+serial: the firmware accepts the lines the dashboard shows for a new key (*With a device key*)
+pasted into the serial console. A key in NVS is not part of the firmware image, so the same binary works
 for several devices.
 
 ### Examples

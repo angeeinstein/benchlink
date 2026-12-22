@@ -52,7 +52,7 @@ a PC. This is the design (status at the end); `PROTOCOL.md` is the contract it i
   BootReceiver       starts the service after boot and after an app update
   WatchdogJob        periodic job (every 15 min) that restarts the service if it is not running
   ConfigReceiver     receives settings and start/stop/status from ADB (protected, see below)
-  MainActivity       status, log, start/stop, Import configuration…, the Camera section on phones
+  MainActivity       the tabs, pairing links, start/stop and Pause, STOP
                      (optional on an instrument: nothing needs the touchscreen)
 ```
 
@@ -118,7 +118,7 @@ A script for Windows (PowerShell) and Linux/macOS (shell) does everything over A
 2. Hand over the configuration: with a pairing link from the dashboard, the script pairs the scope
    from the computer (`POST /device/connect/pair`, docs/PROTOCOL.md section 2.1) and writes its
    configuration (`rigol_mho` at `127.0.0.1`; `--remote-screen` and `--arb-upload` switch those on);
-   or the device file downloaded from the dashboard (`Download configuration file`, the older way).
+   or a whole configuration file, for development and the emulator tests.
 3. Start the app once (Android does not deliver the boot broadcast to an app that was never
    started).
 4. Check the state (the app's status, or the device card in the dashboard).

@@ -153,13 +153,16 @@ OAuth app together.
 
 ## 6. Add the device in the dashboard
 
-Open `https://<host>/` and sign in with GitHub. On **Devices**, tap **+ Add device**, choose what
-it is (e.g. *Rigol MHO900 oscilloscope, through a PC*), enter `mho934` and tap **Add device**. The
-card that opens shows the steps: **Download configuration file** gives a small file with the hub
-URL, the device, the driver for the chosen type and the device's key. It is offered only now (the
-hub stores only the key's SHA-256 hash); the key itself is under *Advanced* if you need it. In the agent window, **Import device file…** adds
-it in one step (or open it as `agent.toml`). The file is built in your browser; delete it after
-importing, since it holds the key.
+Open `https://<host>/` and sign in with GitHub. On **Devices**, tap **+ Add device**:
+
+- **Phone, tablet, scope or PC**: benchlink shows a pairing link and its QR code (once, for 10
+  minutes). Scan it with the phone, or *Copy link* and paste it into the benchlink app, the PC
+  agent's window (**Pair…**) or the scope's setup script (docs/DEVICE_MODEL.md section 1). The
+  device gets its id and key itself; neither is ever shown. A PC's instruments are added in its
+  window (**Add to benchlink**).
+- **With a device key** (an ESP32 or your own firmware): enter an id such as `psu-esp32`; the card
+  shows the three lines the firmware needs (address, id, key), offered only now (the hub stores
+  only the key's SHA-256 hash).
 
 Tap a device card (**Open**) for its device page:
 

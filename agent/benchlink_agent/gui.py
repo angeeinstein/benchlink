@@ -351,7 +351,6 @@ class AgentApp:
         bar = ttk.Frame(left)
         bar.grid(row=1, column=0, sticky="we", padx=6, pady=(0, 6))
         ttk.Button(bar, text="Add device", command=self.add_device).pack(side="left")
-        ttk.Button(bar, text="Import device file…", command=self.import_device_file).pack(side="left", padx=(4, 0))
         ttk.Button(bar, text="Remove", command=self.remove_device).pack(side="left", padx=4)
         ttk.Button(bar, text="Test instrument", command=self.test_instrument).pack(side="right")
 
@@ -762,60 +761,6 @@ class AgentApp:
 
     def ask(self, title: str, message: str) -> bool:
         return messagebox.askyesno(title, message)
-
-    # -- import a device file downloaded from the dashboard ----------------------------------
-    def import_device_file(self):
-        p = filedialog.askopenfilename(title="Import device file (from the dashboard)", initialdir=str(Path.home() / "Downloads"),
-                                       filetypes=[("benchlink device file", "*.toml"), ("All files", "*.*")])
-        if not p:
-            return
-        try:
-            summary = self.import_devices(config.load_data(p))
-        except (OSError, config.ConfigError) as exc:
-            self.alert("Import device file", f"Cannot import {p}:\n{exc}")
-            return
-        log.info("imported %s: %s", p, summary)
-        no_host = [str(d.get("id")) for d in self.data["device"] if d.get("driver") in agent_main.SIMULATED_DRIVERS and not d.get("simulate") and not str(d.get("host") or "").strip()]
-        nxt = (f"Enter the instrument's IP address for {', '.join(no_host)} (Instrument IP address), then click Start agent." if no_host
-               else "Click Start agent to connect (it also saves).")
-        self.info("Import device file", f"{summary}.\n\n{nxt} The downloaded file holds the key: you can delete it now.")
-
-    def import_devices(self, data: dict) -> str:
-        """Merge the devices of a downloaded file into this configuration: new ids are added,
-        for known ids only the key is replaced (the other settings stay). The hub URL is taken
-        when this window has none, or after asking when it differs."""
-        devs = data.get("device")
-        if not isinstance(devs, list) or not devs:
-            raise config.ConfigError("the file has no [[device]] section")
-        url = str((data.get("hub") or {}).get("url") or "").strip()
-        cur = self.url_var.get().strip()
-        if url and url != cur and (cur in ("", "wss://", "ws://") or self.ask("Hub URL", f"The file is for {url}\nbut this window uses {cur}.\n\nUse the file's hub URL?")):
-            self.url_var.set(url)
-        done, last = [], None
-        for nd in devs:
-            did = str(nd.get("id", ""))
-            if not DEVICE_ID_RE.match(did) or not nd.get("driver"):
-                raise config.ConfigError(f"invalid device entry {did!r} (id and driver are required)")
-            idx = next((i for i, d in enumerate(self.data["device"]) if d.get("id") == did), None)
-            if idx is None:
-                self.data["device"].append({k: v for k, v in nd.items() if v not in ("", None)})
-                last = len(self.data["device"]) - 1
-                done.append(f"'{did}' added")
-            else:
-                d = self.data["device"][idx]
-                for k, _ in KEY_SOURCES:
-                    d.pop(k, None)
-                for k, _ in KEY_SOURCES:
-                    if nd.get(k):
-                        d[k] = nd[k]
-                if nd.get("description") and not d.get("description"):
-                    d["description"] = nd["description"]
-                last = idx
-                done.append(f"'{did}': new key (other settings kept)")
-        self.mark_dirty()
-        self.refresh_tree()
-        self.select(last)
-        return "; ".join(done)
 
     # -- pairing and instruments behind this PC (docs/DEVICE_MODEL.md sections 1 and 2) -------------
     def in_background(self, work, done) -> None:

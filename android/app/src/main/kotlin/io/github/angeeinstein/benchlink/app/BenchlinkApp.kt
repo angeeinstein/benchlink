@@ -207,7 +207,7 @@ object Settings {
      */
     @Synchronized
     fun removeDevice(ctx: Context, id: String) {
-        val rest = io.github.angeeinstein.benchlink.core.ConnectLink.without(configFile(ctx).readText(), id)
+        val rest = io.github.angeeinstein.benchlink.core.ConfigEdit.without(configFile(ctx).readText(), id)
         if (rest != null) {
             // switched off (Stop): it stays off, only the configuration changes
             if (enabled(ctx)) install(ctx, rest) { forgetChoices(ctx, listOf(id)) }
