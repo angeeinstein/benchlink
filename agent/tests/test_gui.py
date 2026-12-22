@@ -305,6 +305,7 @@ port = 5555
         self.addCleanup(lambda: setattr(gui.simpledialog, "askstring", orig))
 
         app.pair_dialog()
+        app.level_var.set("DEBUG")  # an edit while the request runs: kept, not overwritten
         deadline = time.monotonic() + 10
         while not infos and not alerts and time.monotonic() < deadline:
             self.pump(0.05)
@@ -312,6 +313,7 @@ port = 5555
         self.assertIn("lab-pc", infos[-1])
         data = config.load_data(self.path)
         self.assertEqual([(d["id"], d["driver"]) for d in data["device"]], [("lab-pc", "computer")])
+        self.assertEqual(data["logging"]["level"], "DEBUG")
         self.assertEqual(app.url_var.get(), f"ws://127.0.0.1:{port}/device/connect")
 
         # an instrument without a key: Add to benchlink gives it its id and key with this PC's key

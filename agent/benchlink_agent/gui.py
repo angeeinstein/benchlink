@@ -491,7 +491,7 @@ class AgentApp:
             return
         d = self.data["device"][self.current]
         me = pairing.computer_of(self.data)
-        behind = me is not None and me is not d and d.get("key")
+        behind = me is not None and me is not d and any(d.get(k) for k, _ in KEY_SOURCES)
         if not messagebox.askyesno("Remove device", f"Remove '{d.get('id')}'?\n" + (
                 "It is deleted in benchlink too (with its history)." if behind else "(The device stays in the dashboard.)")):
             return
@@ -838,38 +838,54 @@ class AgentApp:
             return
         if self.dirty and not self.save():
             return
-        current = self.clean_data() if self.data["device"] or self.url_var.get().strip() not in ("", "wss://", "ws://") else None
         # the file it pairs: the one open now, also if another is opened while the request runs
         path = self.config_path
         self.state_label.config(text="Pairing…")
-
-        def work():
-            did, key, label = pairing.pair(pair_url, token, name.strip(), "")
-            new, kept, replaced = pairing.plan(current, hub, did, key, label)
-            if replaced and path.exists():
-                config.save_data(path.with_name(path.name + ".bak"), current)
-            config.save_data(path, new)
-            problems = []
-            for dev in kept:  # the same benchlink: its instruments move to the new identity
-                try:
-                    pairing.adopt_instrument(hub, key, config._resolve_key(dev, path.parent))
-                except (pairing.PairingError, config.ConfigError) as exc:
-                    problems.append(f"{dev.get('id')}: {exc}")
-            return did, replaced, problems
 
         def done(res):
             self.state_label.config(text="Agent running" if self.runner.running else "Agent stopped")
             if isinstance(res, Exception):
                 self.alert("Pair", f"Not paired: {res}")
                 return
-            did, replaced, problems = res
+            did, key, label = res
+            # the configuration as it is now (edits made while the request ran are kept): this window's
+            # if that file is still open, else the file as it is on disk
+            try:
+                if self.config_path == path:
+                    current = self.clean_data()
+                else:
+                    current = config.load_data(path) if path.exists() else None
+                new, kept, replaced = pairing.plan(current, hub, did, key, label)
+                if replaced and path.exists():
+                    config.save_data(path.with_name(path.name + ".bak"), current)
+                config.save_data(path, new)
+            except (OSError, config.ConfigError) as exc:
+                self.alert("Pair", f"Paired as {did}, but {path} could not be written: {exc}")
+                return
             if self.config_path == path:
                 self.load_path(path)
             msg = f"This PC is {did} in benchlink ({path})." + (f"\n\nThe file for {replaced} is kept as {path.name}.bak." if replaced else "")
-            if problems:
-                msg += "\n\nNot taken over (still behind the old identity):\n" + "\n".join(problems)
-            self.info("Pair", msg + "\n\nAdd its instruments with Add device, then Add to benchlink; then Start agent.")
-        self.in_background(work, done)
+            msg += "\n\nAdd its instruments with Add device, then Add to benchlink; then Start agent."
+            if not kept:
+                self.info("Pair", msg)
+                return
+
+            def adopt():  # the same benchlink: its instruments move to the new identity
+                problems = []
+                for dev in kept:
+                    try:
+                        pairing.adopt_instrument(hub, key, config._resolve_key(dev, path.parent))
+                    except (pairing.PairingError, config.ConfigError) as exc:
+                        problems.append(f"{dev.get('id')}: {exc}")
+                return problems
+
+            def adopted(problems):
+                extra = ("\n\nNot taken over (still behind the old identity):\n" + "\n".join(problems)) if isinstance(problems, list) and problems else \
+                    (f"\n\nTaking over the instruments failed: {problems}" if isinstance(problems, Exception) else "")
+                self.info("Pair", msg + extra)
+            self.in_background(adopt, adopted)
+
+        self.in_background(lambda: pairing.pair(pair_url, token, name.strip(), ""), done)
 
     def add_to_benchlink(self):
         if self.current is None:
