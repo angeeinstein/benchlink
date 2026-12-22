@@ -21,6 +21,8 @@ export interface DeviceSummary {
   last_alert: Alert | null;
   /** The phone or PC an instrument is plugged into; null for a device of its own. */
   gateway_id: string | null;
+  /** It can switch something: only then it gets a STOP button (docs/DEVICE_MODEL.md section 5). */
+  outputs: boolean;
 }
 export interface AuditRow { id: number; ts: string; caller: string; device_id: string; tool: string; action: string; args: string; ok: boolean | number; error: string | null; duration_ms: number }
 export interface EventRow { device_id: string; ts: string; name: string; level?: string; data: unknown }
@@ -30,7 +32,7 @@ export interface CallResult { ok: boolean; error?: string; content?: ContentItem
 export type Access = "normal" | "explicit" | "dashboard" | "none";
 export interface JsonSchema { type?: string; properties?: Record<string, JsonSchema & { ui?: Record<string, unknown> }>; required?: string[]; enum?: unknown[]; minimum?: number; maximum?: number; default?: unknown; description?: string; ui?: Record<string, unknown> }
 export interface ActionSpec { name: string; description: string; input_schema: JsonSchema; mutating: boolean; access?: Access; access_min?: Access; access_default?: Access; confirm?: boolean; category?: string; ui?: { group?: string; widget?: string; unit?: string; label?: string; order?: number } }
-export interface Manifest { vendor: string; model: string; kind: string; description?: string; actions: ActionSpec[]; traits?: string[]; telemetry?: Channel[]; supports_scpi?: boolean; remote_screen?: { codec: string; width: number; height: number } }
+export interface Manifest { vendor: string; model: string; kind: string; description?: string; actions: ActionSpec[]; traits?: string[]; telemetry?: Channel[]; supports_scpi?: boolean; remote_screen?: { codec: string; width: number; height: number }; outputs?: false }
 export interface ContentItem { type: string; text?: string; data?: unknown; mime_type?: string }
 export interface DeviceDetail {
   device: { id: string; label: string; online: boolean; last_seen: string | null; connected_since: string | null; read_only: boolean; agent_version: string | null; gateway_id?: string | null };

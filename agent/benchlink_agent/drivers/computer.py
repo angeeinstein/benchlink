@@ -21,6 +21,8 @@ from .base import Driver, action
 
 
 class ComputerDriver(Driver):
+    #: the computer itself switches nothing: each instrument behind it has its own STOP
+    outputs = False
     vendor = "benchlink"
     kind = "computer"
     description = ("The computer the benchlink agent runs on: the gateway for the instruments it reaches "

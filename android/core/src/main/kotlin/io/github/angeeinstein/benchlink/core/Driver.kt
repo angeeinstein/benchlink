@@ -99,6 +99,12 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
     open val supportsScpi: Boolean = false
     /** Shared conventions this driver follows (ROADMAP.md), e.g. "telemetry/1". */
     open val traits: List<String> = emptyList()
+    /**
+     * Whether the device can switch something (an output, a light, a speaker, a connection): only
+     * then the dashboard and the app show its STOP (docs/DEVICE_MODEL.md section 5). Sent as
+     * `"outputs": false` in the manifest for devices that switch nothing.
+     */
+    open val outputs: Boolean get() = true
     /** The category of this driver's actions (camera, microphone, sensors, ...), unless an action names its own. */
     open val category: String? get() = null
     /** Telemetry channels; a driver that declares some implements [readTelemetry]. */
@@ -173,6 +179,7 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
             put("supports_scpi", supportsScpi)
             put("actions", JsonArray(actions.values.filter { it.spec.name != "scpi" }.map { it.spec.manifestEntry() }))
             if (traits.isNotEmpty()) put("traits", JsonArray(traits.map { JsonPrimitive(it) }))
+            if (!outputs) put("outputs", false)
             if (telemetryChannels.isNotEmpty()) put("telemetry", JsonArray(telemetryChannels))
             val size = remoteScreenSize
             if (remoteScreenUrl != null && size != null) {

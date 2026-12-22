@@ -118,6 +118,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     override val category: String get() = "camera"
     override val description: String get() = config.str("description")?.takeIf { it.isNotEmpty() } ?: DESCRIPTION
     override val traits = listOf("camera/1")
+    /** Only a camera with a light switches something (the flash as a torch). */
+    override val outputs: Boolean get() = "set_light" in actionSpecs()
 
     private val sim = source.backend == "sim"
     val width = options.num("width")?.toInt() ?: if (sim) 320 else 1280

@@ -458,6 +458,7 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         card = next((d for d in json.loads(admin.request("GET", HUB + "/dashboard/api/devices")[2]) if d["id"] == "psu-sim"), {})
         check("psu: the device list (home cards) has the alarm and live values",
               (card.get("last_alert") or {}).get("level") == "alarm" and "out1.v" in ((card.get("telemetry_latest") or {}).get("values") or {}), str(card)[:200])
+        check("psu: a power supply has outputs, so its card gets a STOP", card.get("outputs") is True, str(card.get("outputs")))
         det = device_detail(admin, "psu-sim")
         acc = {a["name"]: a.get("access", "normal") for a in (det.get("manifest") or {}).get("actions", [])}
         check("psu: the device API (device page) has live values, traits and access levels",
@@ -843,6 +844,8 @@ def microphone_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
     agent.start()
     try:
         check("microphone: simulated microphone connects", wait_for(lambda: (device(mcp, "mic-sim") or {}).get("online"), 20) is not None, agent.log()[-500:])
+        card = next((d for d in json.loads(admin.request("GET", HUB + "/dashboard/api/devices")[2]) if d["id"] == "mic-sim"), {})
+        check("microphone: switches nothing (outputs: false), so no STOP; Pause in the app is its off switch", card.get("outputs") is False, str(card.get("outputs")))
         desc = json.loads(text_of(mcp.tool("describe_device", device_id="mic-sim")))
         rec = next(a for a in desc["actions"] if a["name"] == "record_audio")
         check("microphone: record_audio is free by default (like a camera picture) and the note says so",

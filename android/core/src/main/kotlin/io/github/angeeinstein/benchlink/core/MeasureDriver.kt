@@ -52,6 +52,8 @@ class MeasureDriver(
     override val kind = "measure"
     override val category: String get() = "measure"
     override val traits = listOf("measure/1")
+    /** A measurement switches something only where it may blink the flashlight; otherwise it only reads. */
+    override val outputs: Boolean get() = camera?.lightOffered == true
 
     // a failure inside a run is caught there; this handler only keeps any other from ending the app
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->

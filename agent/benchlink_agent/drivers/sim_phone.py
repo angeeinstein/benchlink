@@ -52,6 +52,7 @@ class SimPhoneDriver(Driver):
             part.emit_event = self.emit_event  # type: ignore[method-assign]  # its events are the phone's
             self.parts[f] = part
         self.traits = list(dict.fromkeys(t for p in self.parts.values() for t in p.traits))
+        self.outputs = any(p.outputs for p in self.parts.values())
         self.telemetry_channels = [c for p in self.parts.values() for c in p.telemetry_channels]
         if not config.get("description"):
             self.description = "A simulated phone: " + ", ".join(self.parts) + "."

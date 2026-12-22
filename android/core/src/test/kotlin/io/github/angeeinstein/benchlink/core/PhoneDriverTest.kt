@@ -83,6 +83,18 @@ class PhoneDriverTest {
         d.close()
     }
 
+    /** STOP only where a shared feature switches something (docs/DEVICE_MODEL.md section 5). */
+    @Test fun stopOnlyWithOutputs() = runBlocking<Unit> {
+        val quiet = Drivers.create(phone(listOf("sensors", "microphone")))
+        assertEquals(JsonPrimitive(false), quiet.manifest()["outputs"], "sensors and a microphone switch nothing")
+        assertEquals(false, quiet.outputs)
+        quiet.close()
+        val loud = Drivers.create(phone(listOf("sensors", "generator")))
+        assertEquals(null, loud.manifest()["outputs"], "the sound output switches something: no outputs key, STOP shown")
+        assertTrue(loud.outputs)
+        loud.close()
+    }
+
     /** A feature whose telemetry fails (here: a microphone without permission). */
     private class Failing(cfg: DeviceConfig) : Driver("phone", cfg) {
         override val vendor = "t"; override val model = "t"; override val kind = "microphone"

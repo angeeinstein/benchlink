@@ -61,6 +61,8 @@ class MainActivity : Activity() {
     private lateinit var logo: View
     private lateinit var gear: View
     private lateinit var stopButton: View
+    /** The page shown is one with the top bar's STOP (the tabs, a feature's details). */
+    private var stopPlace = false
     /** "In use now": an AI agent uses the camera or the microphone (docs/DEVICE_MODEL.md section 6). */
     private lateinit var inUse: TextView
     private val nav = mutableMapOf<String, Pair<ImageView, TextView>>()
@@ -545,7 +547,8 @@ class MainActivity : Activity() {
         logo.visibility = if (sub != null) View.GONE else View.VISIBLE
         title.text = titleOf(sub, key)
         gear.visibility = if (sub == null) View.VISIBLE else View.GONE
-        stopButton.visibility = if (Settings.hasConfig(this) && (sub == null || sub!!.startsWith("feature:")) && key != "home") View.VISIBLE else View.GONE
+        stopPlace = Settings.hasConfig(this) && (sub == null || sub!!.startsWith("feature:")) && key != "home"
+        refreshStop()
         content.removeAllViews()
         content.addView(page!!.view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         if (keepY > 0) (page!!.view as? android.widget.ScrollView)?.let { v ->
@@ -593,7 +596,17 @@ class MainActivity : Activity() {
         inUse.visibility = if (t == null) View.GONE else View.VISIBLE
     }
 
+    /**
+     * STOP only while one of this app's devices can switch something (docs/DEVICE_MODEL.md section 5):
+     * the flash, the sound output, Bluetooth, an instrument. Sensors and the microphone alone get Pause.
+     */
+    private fun refreshStop() {
+        val v = if (stopPlace && AgentState.links.any { it.driver.outputs }) View.VISIBLE else View.GONE
+        if (stopButton.visibility != v) stopButton.visibility = v
+    }
+
     private fun refreshChip() {
+        refreshStop()
         val links = AgentState.links
         val (t, bg, fg) = when {
             !Settings.hasConfig(this) -> Triple("Not set up", Ui.GREY_BG, Ui.MUT)

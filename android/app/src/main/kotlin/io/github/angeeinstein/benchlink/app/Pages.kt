@@ -40,6 +40,8 @@ fun describeDevice(d: DeviceConfig, effective: DeviceConfig?): String = when (d.
 /** Tab 1: on a phone the place of the web dashboard (later); now this app's devices, a link to the dashboard and one STOP. */
 class HomePage(a: MainActivity) : TabPage(a) {
     private val rows = mutableMapOf<String, Pair<TextView, TextView>>()
+    /** The page's STOP, shown while a device of the app can switch something (checked each refresh). */
+    private var stopButton: View? = null
     override val view: View = build()
 
     private fun build(): View {
@@ -84,12 +86,17 @@ class HomePage(a: MainActivity) : TabPage(a) {
             try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (e: Exception) { toast(a, "No browser on this device: open $url elsewhere.") }
         })
         ui.add(col, dash)
-        ui.add(col, ui.button(if (file.size == 1) "STOP" else "STOP all of this app's devices", danger = true) { a.stopAll() })
+        stopButton = ui.button(if (file.size == 1) "STOP" else "STOP all of this app's devices", danger = true) { a.stopAll() }.also { ui.add(col, it) }
         refresh()
         return ui.page(col)
     }
 
     override fun refresh() {
+        stopButton?.let { b ->
+            // after a restart the same devices may switch something now (the flash, the sound output)
+            val v = if (AgentState.links.any { it.driver.outputs }) View.VISIBLE else View.GONE
+            if (b.visibility != v) b.visibility = v
+        }
         val links = AgentState.links.associateBy { it.deviceId }
         for ((id, v) in rows) {
             val l = links[id]

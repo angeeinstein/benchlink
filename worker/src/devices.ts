@@ -52,6 +52,8 @@ export interface DeviceSummary {
   last_alert: DeviceStatus["last_alert"];
   /** The device it is reached through (a phone or PC agent that added it), null for one of its own. */
   gateway_id: string | null;
+  /** It can switch something, so it gets a STOP button; false only where the manifest says so. */
+  outputs: boolean;
 }
 
 /** All devices, or only `onlyId` (an empty list if it does not exist). */
@@ -83,6 +85,7 @@ export async function listDeviceSummaries(env: Env, onlyId?: string): Promise<De
       telemetry_channels: s?.manifest?.telemetry ?? [],
       last_alert: s?.last_alert ?? null,
       gateway_id: r.gateway_id ?? null,
+      outputs: s?.manifest?.outputs !== false,
     };
   });
 }

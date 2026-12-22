@@ -30,6 +30,7 @@ class SimSensorsDriver(Driver):
         "heading, light, air pressure. Nothing real is connected."
     )
     traits = ["telemetry/1"]
+    outputs = False
     telemetry_period_s = 1
     telemetry_channels = [
         {"name": "tilt.pitch", "unit": "°", "label": "Pitch"},

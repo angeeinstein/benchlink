@@ -207,6 +207,7 @@ before.
 | `actions[].ui` | object | dashboard hints: `group` (section name), `widget` (`readout`: show the result inside the action), `unit`, `label`, `order` |
 | `input_schema.properties.<arg>.ui` | object | per-argument hints: `widget` (`slider` for numbers with `minimum` and `maximum`, `toggle` for booleans), `unit`, `step` |
 | `remote_screen` | object | the device can show its screen in the dashboard and take taps (section 3.11): `{"codec": "h264", "width": 1024, "height": 600}`. Only when the device's owner switched it on. |
+| `outputs` | boolean | `false` when the device switches nothing (sensors, a microphone, a webcam): the dashboard and the app then show no STOP button for it (docs/DEVICE_MODEL.md section 5). Leave it out otherwise; any other value counts as a device with outputs. `emergency_stop` is still required and still sent by STOP ALL. |
 
 **Access levels** (`actions[].access`):
 

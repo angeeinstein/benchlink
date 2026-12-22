@@ -742,6 +742,8 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: a phone device shows its camera, its spirit level and its microphone on one page",
       await wait(async () => (await take.count()) === 1 && (await lvl.count()) === 1 && (await micCard.count()) === 1, 20000),
       `${await take.count()} cameras, ${await lvl.count()} levels, ${await micCard.count()} microphones`);
+    // camera without a light, sensors and a microphone switch nothing: no STOP (DEVICE_MODEL.md section 5)
+    check("browser: a phone that switches nothing has no STOP on its page", (await page.locator(".headbtns button.stop").count()) === 0);
     // a recording keeps a spectrogram image in the history: it is not the camera's picture
     page.once("dialog", (dl) => dl.accept());
     await micCard.locator("button", { hasText: "Record" }).click();
