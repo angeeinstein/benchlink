@@ -425,6 +425,20 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         import websockets.sync.client as wsc
         live_url = HUB.replace("http", "ws") + f"/dashboard/api/device/psu-sim/live?csrf={csrf}"
         cookie = "; ".join(f"{k}={v}" for k, v in admin.cookies[urllib.parse.urlparse(HUB).netloc].items())
+
+        def next_state(w, want, first=None, timeout: float = 6) -> dict | None:
+            """The next state message that fits (or `first`, read already)."""
+            if first is not None and want(first):
+                return first
+            end = time.time() + timeout
+            while time.time() < end:
+                try:
+                    m = json.loads(w.recv(timeout=0.5))
+                except TimeoutError:
+                    continue
+                if m.get("type") == "state" and want(m):
+                    return m
+            return None
         refused = []
         for hdrs in ({"Origin": HUB}, {"Cookie": cookie, "Origin": "https://evil.example"}):
             try:
@@ -434,7 +448,7 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
                 refused.append(True)
         check("live: the live socket needs a session and the dashboard's origin", all(refused), str(refused))
         with wsc.connect(live_url, additional_headers={"Cookie": cookie, "Origin": HUB}, proxy=None) as w:
-            got, t0 = [], time.time()
+            got, got_state, t0 = [], None, time.time()
             while time.time() - t0 < 6:
                 try:
                     m = json.loads(w.recv(timeout=1))
@@ -442,9 +456,40 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
                     continue
                 if m.get("type") == "telemetry":
                     got.append((time.time() - t0, m))
+                elif m.get("type") == "state" and got_state is None:
+                    got_state = m
             late = [g for g in got if g[0] > 3]  # after the agent switched to the live rate
             check("live: a watching page gets the newest sample right away and then about 4 per second",
                   bool(got) and got[0][0] < 1.5 and len(late) >= 8 and "out1.v" in got[-1][1]["values"], f"{len(got)} samples, {len(late)} in the last 3 s")
+            check("live: ...and the device's state when it opens", isinstance(state := next_state(w, lambda m: True, first=got_state), dict) and state["online"] is True and state["read_only"] is False and len(state["manifest_rev"]) == 8, str(state)[:200])
+        time.sleep(1.5)
+        # a page that shows no values (values=0): only the state, when it changes; the agent stays at its rate
+        ons = agent.log().count("live values on")
+        with wsc.connect(live_url + "&values=0", additional_headers={"Cookie": cookie, "Origin": HUB}, proxy=None) as w:
+            first = next_state(w, lambda m: True)
+            jpost(admin, "/dashboard/api/device/psu-sim/readonly", csrf, {"read_only": True})
+            t0 = time.time()
+            ro = next_state(w, lambda m: m["read_only"])
+            took = time.time() - t0
+            jpost(admin, "/dashboard/api/device/psu-sim/readonly", csrf, {"read_only": False})
+            next_state(w, lambda m: not m["read_only"])
+            check("live: a change reaches the page at once, without asking for it", bool(first) and bool(ro) and took < 1.5, f"{took:.2f} s")
+            jpost(admin, "/dashboard/api/device/psu-sim/access", csrf, {"category": "*", "access": "explicit"})
+            acc = next_state(w, lambda m: m["manifest_rev"] != first["manifest_rev"])
+            jpost(admin, "/dashboard/api/device/psu-sim/access", csrf, {"category": "*", "access": None})
+            back = next_state(w, lambda m: m["manifest_rev"] == first["manifest_rev"])
+            check("live: the page learns that the device's actions changed (another choice for AI agents)", bool(acc) and bool(back))
+            other = []
+            t0 = time.time()
+            while time.time() - t0 < 2:
+                try:
+                    other.append(json.loads(w.recv(timeout=0.5)).get("type"))
+                except TimeoutError:
+                    pass
+            check("live: a page without values gets no samples and leaves the device at its rate", "telemetry" not in other and agent.log().count("live values on") == ons, str(other)[:200])
+            w.send(json.dumps({"type": "watch", "values": True}))
+            seen = [json.loads(w.recv(timeout=5)).get("type") for _ in range(3)]
+            check("live: ...until it says that it shows them", "telemetry" in seen, str(seen))
         time.sleep(1.5)
         log = agent.log()
         check("live: the agent goes back to its normal rate when the page closes", "live values on" in log and "live values off" in log, log[-400:])

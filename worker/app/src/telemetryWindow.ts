@@ -1,6 +1,6 @@
 // The values of a device's telemetry channels over a time window, shared by every chart on the page
 // that shows the same window: read once, then continued with the live samples (PROTOCOL.md section
-// 3.12). Without live samples (offline, no socket) the window is read again every few seconds.
+// 3.12). Without the live socket the window is read again every few seconds.
 import { useEffect, useState } from "preact/hooks";
 import BLP from "virtual:panels";
 import { api } from "./api";
@@ -14,10 +14,13 @@ function open(id: string, minutes: number): Shared {
   const windowMs = minutes * 60_000;
   const s: Shared = { series: {}, subs: new Set(), stop: () => {} };
   const tell = () => { for (const f of [...s.subs]) f(); };
-  let lastLive = 0, lastRead = 0, reading = false;
+  let wasLive = false, lastRead = 0, reading = false;
   const read = async () => {
-    // live samples keep it current: the whole window is read again only now and then
-    const wait = Date.now() - lastLive < 10_000 || minutes > 60 ? 60_000 : 5_000;
+    // with the live socket open new samples come by themselves (and an offline device has none): the whole
+    // window is read again only now and then. Once more when the socket opens, for what came before it
+    const isLive = BLP.isLive(id), opened = isLive && !wasLive;
+    wasLive = isLive;
+    const wait = opened ? 0 : isLive || minutes > 60 ? 60_000 : 5_000;
     if (reading || Date.now() - lastRead < wait - 500) return;
     reading = true;
     try {
@@ -32,7 +35,6 @@ function open(id: string, minutes: number): Shared {
   };
   const stopRead = every(5000, read);
   const stopLive = BLP.stream({ id, csrf: api.csrf() }, (x) => {
-    lastLive = Date.now();
     s.series = addSample(s.series, Date.parse(x.t), x.values, windowMs);
     tell();
   });

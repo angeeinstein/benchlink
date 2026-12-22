@@ -347,8 +347,8 @@ Ideas, roughly in order:
 4. ~~UI hints~~ (done: groups, sliders, toggles, units, readouts) and a telemetry panel.
    **Panels per trait** on the device page (power output, limits, sequence, telemetry charts),
    generic forms for everything else, grouped by `ui.group`.
-5. **Live updates** through a WebSocket/SSE from the Durable Object instead of page reloads.
-   (First step done: the device page polls the device state every 2 s while it is visible.)
+5. ~~**Live updates**~~ (done: one WebSocket per device on a bench or device page brings its state
+   when it changes and its values as they come, PROTOCOL.md section 3.12; polling only without it).
 6. **Panels** (done, first types): reusable controls built from what a device declares, in
    `worker/src/panels.ts`. Each panel type says which devices it fits (traits, actions, UI hints)
    and draws itself for one device. Actions apply directly (switch, slider, knob, Enter); the
@@ -381,7 +381,7 @@ Ideas, roughly in order:
      the elements inside it.
    - Phones (done for benches): one column in reading order, frames as headings, small elements
      two per row.
-   - Later: live updates instead of the 2 s poll, a bench as the start page, sharing a bench
+   - Later: a bench as the start page, sharing a bench
      read-only.
 8. **Frontend app** (done): the dashboard moved from server-rendered pages with inline scripts
    to a TypeScript app (`worker/app`: Preact, built with Vite into `worker/public/app`, served by

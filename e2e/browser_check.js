@@ -841,6 +841,16 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.reload();
     check("browser: the chart's time window is remembered", await wait(async () => (await chart.locator("select").inputValue().catch(() => "")) === "15"));
     if (process.env.BENCHLINK_SCREENSHOTS) await page.screenshot({ path: process.env.BENCHLINK_SCREENSHOTS + "/bench-controls.png", fullPage: true });
+    // live (PROTOCOL.md 3.12): an open bench does not keep asking; it has one socket per device
+    await page.waitForTimeout(2500);
+    const asked = [];
+    const onRequest = (r) => { if (/\/dashboard\/api\/(devices|device|telemetry)/.test(r.url())) asked.push(r.url().split("/api/")[1]); };
+    page.on("request", onRequest);
+    await call("set_relay", { relay: "2", on: true });
+    const followed = await wait(async () => (await sw.getAttribute("aria-checked")) === "true", 3000);
+    await page.waitForTimeout(6000);
+    page.off("request", onRequest);
+    check("browser: a bench stays current through its live socket, without polling", followed && asked.length <= 1, asked.join(" "));
     const readOnly = (on) => page.evaluate(async ([id, on]) => {
       const { csrf } = await (await fetch("/dashboard/api/me")).json();
       return (await fetch(`/dashboard/api/device/${id}/readonly`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ read_only: on }) })).ok;

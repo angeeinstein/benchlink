@@ -536,12 +536,22 @@ offers it lists `"telemetry_live"` in `welcome.features`.
   is still watching.
 
 The hub stores telemetry as before, one row per `telemetry_interval_s` (with the faster samples in it
-while a page watches), and forwards the newest
-sample of each message to the watching pages. Pages connect to `/dashboard/api/device/<id>/live`
-(a signed-in session, the dashboard's own origin and the CSRF token as the query parameter `csrf`,
-as for the remote screen); they only receive `{"type": "telemetry", "t": "<ISO time>", "values": {...}}`
-and send nothing. A page in a hidden browser tab closes its socket. At most 20 pages watch one device;
-the oldest is closed with code 4000 for a newer one and polls for a minute before it tries again.
+while a page watches), and forwards the newest sample of each message to the pages that show values.
+
+Pages (the dashboard's side, not a device's) connect to `/dashboard/api/device/<id>/live` (a signed-in
+session, the dashboard's own origin and the CSRF token as the query parameter `csrf`, as for the remote
+screen) and receive
+
+- `{"type": "state", "online", "last_seen", "read_only", "outputs", "last_image_id", "last_alert",
+  "telemetry_latest", "manifest_rev"}` when they open and whenever one of these changes, so an open
+  bench or device page does not poll. `manifest_rev` changes with the device's actions or their access;
+- `{"type": "telemetry", "t": "<ISO time>", "values": {...}}` for each sample, unless they opened with
+  `values=0`. A page that starts or stops showing values says `{"type": "watch", "values": true}` or
+  `false`; the device samples faster only while some page shows its values.
+
+A page in a hidden browser tab closes its socket. At most 20 pages watch one device; the oldest is
+closed with code 4000 for a newer one. A page without a socket polls every 2 s and tries again. The hub
+uses no timers for this, and messages to pages are not billed, so it suits Cloudflare's free plan.
 
 ## 4. The reserved action `scpi`
 

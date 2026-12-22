@@ -52,6 +52,7 @@ import {
   categoryOverrides,
   hasCategory,
   REST,
+  textHash,
   scpiAccessError,
   ACCESS_LEVELS,
   withAccessOverride,
@@ -91,7 +92,8 @@ interface Attachment {
   /** Set on a dashboard viewer's socket (remote screen, PROTOCOL.md section 3.11), not a device's. */
   viewer?: { login: string; sid: number; openedAt: number };
   /** Set on a dashboard page's live-values socket (PROTOCOL.md section 3.12), not a device's. */
-  live?: { login: string; openedAt: number };
+  /** values: it shows the device's telemetry, so it gets each sample (and the device sends them faster). */
+  live?: { login: string; openedAt: number; values: boolean };
   /** The device's hello listed "telemetry_live": it can sample faster while someone watches. */
   liveOk?: boolean;
 }
@@ -207,7 +209,7 @@ export class DeviceHub extends DurableObject<Env> {
     const viewerLogin = request.headers.get("X-Benchlink-Viewer");
     if (viewerLogin) return this.screenOp(() => this.openViewer(deviceId, viewerLogin));
     const liveLogin = request.headers.get("X-Benchlink-Live");
-    if (liveLogin) return this.openLive(deviceId, liveLogin);
+    if (liveLogin) return this.openLive(deviceId, liveLogin, request.headers.get("X-Benchlink-Live-Values") !== "0");
     const keyId = request.headers.get("X-Benchlink-Key-Id") || null;
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
@@ -226,7 +228,10 @@ export class DeviceHub extends DurableObject<Env> {
       await this.handleViewerMessage(ws, att, message);
       return;
     }
-    if (att.live) return; // a live-values page only listens
+    if (att.live) {
+      this.handleLiveMessage(ws, att, message);
+      return;
+    }
     if (typeof message !== "string") {
       // binary frames carry remote-screen data, only from a welcomed device that offers it
       if (!att.welcomed || !(await this.remoteScreen())) {
@@ -347,10 +352,9 @@ export class DeviceHub extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment | null;
       if (!att) continue;
-      if (att.live) {
-        live++;
-        continue;
-      }
+      // a page that watches needs no alarm of its own: with the device offline the object can sleep, and a
+      // connected device keeps the alarm going (its live rate is renewed below)
+      if (att.live) continue;
       if (att.viewer) {
         if (now - att.viewer.openedAt > SCREEN_MAX_SESSION_MS) {
           this.sendJson(ws, { type: "closed", reason: `sessions end after ${SCREEN_MAX_SESSION_MS / 60_000} min: open it again to continue` });
@@ -459,7 +463,8 @@ export class DeviceHub extends DurableObject<Env> {
       telemetry_interval_s: this.telemetryIntervalS(),
     });
     // a page watches already (e.g. the device reconnected): live rate from the start
-    if (att.liveOk && this.liveSockets().length) this.sendJson(ws, { type: "telemetry_live", on: true, period_s: LIVE_PERIOD_S, for_s: LIVE_LEASE_S });
+    if (att.liveOk && this.liveSockets(true).length) this.sendJson(ws, { type: "telemetry_live", on: true, period_s: LIVE_PERIOD_S, for_s: LIVE_LEASE_S });
+    this.pushState(); // online, perhaps with other actions
     await this.scheduleAlarm(Date.now() + ALARM_INTERVAL_MS);
     try {
       await db.updateDeviceInfo(this.env.DB, att.deviceId, manifest.kind, manifest.model);
@@ -527,12 +532,14 @@ export class DeviceHub extends DurableObject<Env> {
     const events = ((await this.ctx.storage.get<StoredEvent[]>("events")) ?? []).slice(-(MAX_EVENTS - 1));
     events.push({ ts: new Date().toISOString(), name, data, level, ...(clears ? { clears } : {}) });
     await this.ctx.storage.put("events", events);
+    if (level !== "info" || clears) this.pushState(); // the device's alert may have changed
   }
 
   /** A person dismissed the device's alerts in the dashboard: everything up to now is no longer shown
    *  as the device's alert (the events themselves stay). */
   async acknowledgeAlerts(): Promise<void> {
     await this.ctx.storage.put("alerts_ack", new Date().toISOString());
+    this.pushState();
   }
 
   private handleTelemetry(msg: Record<string, unknown>): void {
@@ -544,7 +551,7 @@ export class DeviceHub extends DurableObject<Env> {
     if (!this.telemetryLatest || last.t >= this.telemetryLatest.t) this.telemetryLatest = last;
     this.flushTelemetry(now, this.telemetryBuf.length >= TELEMETRY_MAX_BUFFER);
     // the newest sample to the pages that watch (stored rows stay one per interval)
-    const sockets = this.liveSockets();
+    const sockets = this.liveSockets(true);
     if (sockets.length && this.telemetryLatest === last) {
       const frame = JSON.stringify({ type: "telemetry", t: new Date(last.t).toISOString(), values: last.v });
       for (const s of sockets) {
@@ -557,13 +564,71 @@ export class DeviceHub extends DurableObject<Env> {
     }
   }
 
-  // -- live values (PROTOCOL.md section 3.12): dashboard pages that watch the telemetry ---------------
+  // -- live pages (PROTOCOL.md section 3.12): dashboard pages that watch the device's state, and those
+  // that also show its values. Everything is sent when it changes: no timers, so the object can sleep
+  // (hibernate) between two messages, and messages to pages cost nothing on Cloudflare's plans.
 
-  private liveSockets(): WebSocket[] {
-    return this.ctx.getWebSockets("live").filter((ws) => ws.readyState === WebSocket.OPEN && !!(ws.deserializeAttachment() as Attachment | null)?.live);
+  /** The pages that watch this device; valuesOnly: those that show its telemetry. */
+  private liveSockets(valuesOnly = false): WebSocket[] {
+    return this.ctx.getWebSockets("live").filter((ws) => {
+      const live = ws.readyState === WebSocket.OPEN ? (ws.deserializeAttachment() as Attachment | null)?.live : undefined;
+      return !!live && (!valuesOnly || live.values);
+    });
   }
 
-  private async openLive(deviceId: string, login: string): Promise<Response> {
+  private statePending = false;
+  private stateChain: Promise<void> = Promise.resolve();
+
+  /**
+   * Sends the device's state to the pages that watch it (after a change, and to a page that opens).
+   * One after the other, so an older state never follows a newer one; changes close together share one.
+   */
+  private pushState(): void {
+    if (this.statePending || !this.liveSockets().length) return;
+    this.statePending = true;
+    this.stateChain = this.stateChain
+      .then(async () => {
+        this.statePending = false; // a change from here on needs another push
+        const sockets = this.liveSockets();
+        if (!sockets.length) return;
+        const deviceId = (sockets[0].deserializeAttachment() as Attachment).deviceId;
+        const [s, row] = await Promise.all([this.status(deviceId), db.getDevice(this.env.DB, deviceId)]);
+        if (!row) return; // deleted meanwhile
+        const frame = {
+          type: "state",
+          online: s.online,
+          last_seen: s.last_seen,
+          read_only: !!row.read_only,
+          outputs: s.manifest?.outputs !== false,
+          last_image_id: s.last_image_id,
+          last_alert: s.last_alert,
+          telemetry_latest: s.telemetry_latest,
+          manifest_rev: textHash(JSON.stringify(s.manifest)),
+        };
+        for (const ws of this.liveSockets()) this.sendJson(ws, frame);
+      })
+      .catch((e) => console.error("state push failed", e));
+    this.ctx.waitUntil(this.stateChain);
+  }
+
+  /** A page says whether it shows the device's values: {"type": "watch", "values": true}. Anything else is ignored. */
+  private handleLiveMessage(ws: WebSocket, att: Attachment, message: string | ArrayBuffer): void {
+    if (typeof message !== "string" || message.length > 200) return;
+    let m: { type?: unknown; values?: unknown } | null = null;
+    try {
+      m = JSON.parse(message);
+    } catch {
+      return;
+    }
+    if (m?.type !== "watch" || typeof m.values !== "boolean" || m.values === att.live!.values) return;
+    const before = this.liveSockets(true).length;
+    att.live!.values = m.values;
+    ws.serializeAttachment(att);
+    const after = this.liveSockets(true).length;
+    if (!before !== !after) this.sendLiveToDevice(after > 0);
+  }
+
+  private async openLive(deviceId: string, login: string, values: boolean): Promise<Response> {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     const others = this.liveSockets();
@@ -573,12 +638,12 @@ export class DeviceHub extends DurableObject<Env> {
     }
     this.ctx.acceptWebSocket(server, ["live"]);
     const now = Date.now();
-    const att: Attachment = { deviceId, keyId: null, welcomed: false, connectedAt: now, lastRx: now, live: { login, openedAt: now } };
+    const att: Attachment = { deviceId, keyId: null, welcomed: false, connectedAt: now, lastRx: now, live: { login, openedAt: now, values } };
     server.serializeAttachment(att);
     const last = this.telemetryLatest;
-    if (last) this.sendJson(server, { type: "telemetry", t: new Date(last.t).toISOString(), values: last.v });
-    if (!others.length) this.sendLiveToDevice(true);
-    await this.scheduleAlarm(now + ALARM_INTERVAL_MS);
+    if (last && values) this.sendJson(server, { type: "telemetry", t: new Date(last.t).toISOString(), values: last.v });
+    if (values && this.liveSockets(true).length === 1) this.sendLiveToDevice(true);
+    this.pushState();
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -588,11 +653,11 @@ export class DeviceHub extends DurableObject<Env> {
     } catch {
       /* already closed */
     }
-    if (!this.liveSockets().some((o) => o !== ws)) this.sendLiveToDevice(false);
+    if ((ws.deserializeAttachment() as Attachment).live?.values && !this.liveSockets(true).some((o) => o !== ws)) this.sendLiveToDevice(false);
   }
 
   private renewLive(): void {
-    if (this.liveSockets().length) this.sendLiveToDevice(true);
+    if (this.liveSockets(true).length) this.sendLiveToDevice(true);
   }
 
   /** Asks the device for live values (or its normal rate again), if it offers them. */
@@ -785,6 +850,7 @@ export class DeviceHub extends DurableObject<Env> {
       if (access === null) delete cats[category];
       else cats[category] = access;
       await this.ctx.storage.put("category_access", cats);
+      this.pushState(); // the manifest as pages see it carries the choice
     }
     try {
       await db.writeAudit(this.env.DB, {
@@ -834,6 +900,7 @@ export class DeviceHub extends DurableObject<Env> {
       const cat = spec!.category ?? REST;
       const cats = await this.categoryAccess();
       if (cat in cats) { delete cats[cat]; await this.ctx.storage.put("category_access", cats); }
+      this.pushState();
     }
     const effective = spec ? (effectiveAction(spec, access ?? undefined).access ?? "normal") : undefined;
     try {
@@ -898,6 +965,7 @@ export class DeviceHub extends DurableObject<Env> {
       "DELETE FROM history WHERE id <= (SELECT id FROM history ORDER BY id DESC LIMIT 1 OFFSET ?)",
       HISTORY_MAX_ENTRIES,
     );
+    if (image) this.pushState();
   }
 
   private lastImageId(): number | null {
@@ -1155,6 +1223,7 @@ export class DeviceHub extends DurableObject<Env> {
       } catch {
         /* socket already gone */
       }
+      this.pushState(); // offline
     }
   }
 
@@ -1237,6 +1306,7 @@ export class DeviceHub extends DurableObject<Env> {
   async setReadOnly(readOnly: boolean): Promise<void> {
     this.readOnlyCache = { value: readOnly, at: Date.now() };
     for (const v of this.viewerSockets()) this.sendJson(v, { type: "read_only", read_only: readOnly });
+    this.pushState();
   }
 
   // Opening a viewer and a viewer's messages run one after the other, in order: a release must
