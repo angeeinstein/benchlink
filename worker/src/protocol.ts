@@ -390,6 +390,11 @@ export function agentMayReadEvent(m: Manifest | null, chosen: Record<string, Acc
   return !no(REST) && ![...cats, ...(rest ? [REST] : [])].every(no);
 }
 
+/** Whether AI agents may read anything of the device's events: its general ones, or those about a channel left to them. */
+export function agentMayReadSomeEvents(m: Manifest | null, chosen: Record<string, Access>): boolean {
+  return agentMayReadEvent(m, chosen, "") || (m?.telemetry ?? []).some((c) => agentMayRead(m, chosen, c.name));
+}
+
 /** Null if the caller may send this raw SCPI, else why not. [access]: the owner's choice for the instrument. */
 export function scpiAccessError(access: Access | undefined, query: boolean, source: CallSource, confirmed: boolean): string | null {
   if (!access || access === "normal") return null;

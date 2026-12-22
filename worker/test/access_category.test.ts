@@ -1,7 +1,7 @@
 // Access per category (camera, microphone, sensors, location): one setting for all actions of a
 // category, each as far as the action allows.
 import { describe, expect, it } from "vitest";
-import { agentMayRead, agentMayReadEvent, categoriesOf, categoryOverrides, hasCategory, manifestWithOverrides, REST, scpiAccessError, validateManifest, type Access } from "../src/protocol";
+import { agentMayRead, agentMayReadEvent, agentMayReadSomeEvents, categoriesOf, categoryOverrides, hasCategory, manifestWithOverrides, REST, scpiAccessError, validateManifest, type Access } from "../src/protocol";
 
 const act = (name: string, extra: Record<string, unknown> = {}) => ({ name, description: name, input_schema: { type: "object" }, mutating: false, ...extra });
 const m = validateManifest({
@@ -112,6 +112,9 @@ const ev = (man: typeof m, c: Record<string, Access>, name = "protection_tripped
     expect([ev(scope, {}), ev(scope, { [REST]: "explicit" }), ev(scope, { [REST]: "dashboard" }), ev(phone, { microphone: "dashboard" })]).toEqual([true, true, false, true]);
     // everything a phone's owner can choose set to No (get_info alone has no choice of its own)
     expect(ev(phone, { microphone: "dashboard", sensors: "none" })).toBe(false);
+    // "Everything else" set to No leaves the sensors' own alerts readable
+    const withChannels = { ...phone, telemetry: [{ name: "tilt.pitch" }] };
+    expect([agentMayReadSomeEvents(withChannels, { [REST]: "dashboard" }), agentMayReadSomeEvents(withChannels, { [REST]: "dashboard", sensors: "dashboard" }), agentMayReadSomeEvents(scope, { [REST]: "dashboard" }), agentMayReadSomeEvents(scope, {})]).toEqual([true, false, false, true]);
     // an event about a channel carries its value: it follows the channel
     expect([ev(phone, { sensors: "dashboard" }, "out_of_range:tilt.pitch"), ev(phone, { sensors: "explicit" }, "in_range:tilt.pitch"), ev(phone, { sensors: "dashboard" }, "out_of_range:sound.level"), ev(phone, {}, "out_of_range:tilt.pitch")]).toEqual([false, false, true, true]);
   });
