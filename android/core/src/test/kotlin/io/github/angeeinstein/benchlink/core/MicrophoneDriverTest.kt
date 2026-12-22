@@ -70,6 +70,27 @@ class MicrophoneDriverTest {
         assertFailsWith<ActionException> { drv.handle("record_audio", args("""{"sample_rate": 12345}""")) }
     }
 
+    @Test fun digitalSilenceIsReportedWithItsTimes() = runBlocking<Unit> {
+        val rate = 16000
+        fun noise(i: Int) = (1 + i % 50).toShort()
+        // zeros from 1 to 2.5 s, and 0.1 s at the start, which some phones give and does not count
+        val s = ShortArray(3 * rate) { i -> if (i < rate / 10 || i in rate until rate * 5 / 2) 0 else noise(i) }
+        val r = MicrophoneDriver.analyze(s, rate)
+        assertEquals("[[1.0,2.5]]", r["silent_ranges_s"].toString())
+        assertTrue("silenced" !in MicrophoneDriver.analyze(ShortArray(rate) { noise(it) }, rate))
+        // Android says so itself, also where the recording is not zeros throughout
+        val call = object : AudioSource {
+            override val backend = "android"
+            override val silenced = true
+            override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean) = ShortArray((seconds * rate).toInt())
+        }
+        val drv = MicrophoneDriver("mic", cfg("level" to true), call)
+        val got = drv.handle("record_audio", args("""{"seconds": 1, "audio": false, "spectrogram": false}"""))[0]["data"]!!.jsonObject
+        assertTrue("phone call" in got["silenced_note"]!!.jsonPrimitive.content)
+        // the level is unknown then, not -120 dBFS
+        assertTrue(drv.readTelemetry()!!.values.all { it is kotlinx.serialization.json.JsonNull })
+    }
+
     @Test fun spectrumFindsASine() {
         val rate = 16000
         val s = ShortArray(rate) { (16000 * sin(2 * PI * 440.0 * it / rate)).toInt().toShort() }

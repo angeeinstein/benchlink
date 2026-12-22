@@ -2,6 +2,10 @@
 // The same rules as the Python agent (agent/benchlink_agent/protocol.py); the tests compare both.
 package io.github.angeeinstein.benchlink.core
 
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -22,6 +26,10 @@ import okio.ByteString.Companion.toByteString
 import kotlin.random.Random
 
 object Protocol {
+    /** Now, by this device's clock, as text (UTC). */
+    fun isoNow(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT)
+        .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
+
     const val VERSION = 1
     const val PING_FRAME = """{"type":"ping"}"""
     const val PONG_FRAME = """{"type":"pong"}"""

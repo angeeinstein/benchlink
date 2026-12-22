@@ -1,5 +1,6 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -43,10 +45,12 @@ interface AudioSink {
     /**
      * Plays [seconds] at [rate] Hz: [fill] puts the next frames into a buffer (left, right, left, ...)
      * and returns how many frames it filled (fewer: the end). Ends early once [shouldStop] says so.
+     * [output]: "default" (where the phone sends media) or "speaker" (the phone's own, where it can).
+     * [onRoute] is told where the sound really goes, once it plays and whenever that changes.
      */
-    suspend fun play(rate: Int, seconds: Double, fill: (ShortArray) -> Int, shouldStop: () -> Boolean)
+    suspend fun play(rate: Int, seconds: Double, output: String, onRoute: (String) -> Unit, fill: (ShortArray) -> Int, shouldStop: () -> Boolean)
 
-    /** Where the sound goes now ("headset", "usb", "speaker"), where known. */
+    /** Where a sound would go now ("headset", "usb", "bluetooth", "speaker", ...), where known. */
     fun route(): String? = null
 
     /** The phone's media volume in %, which scales every level (the owner sets it). */
@@ -181,22 +185,28 @@ class GeneratorDriver(
     private var job: Job? = null
     @Volatile private var stopFlag = AtomicBoolean(false)
     @Volatile private var playing: JsonObject? = null
-    @Volatile private var playingUntil = 0L
+    /** Where the sound that plays goes (or went, the last one). */
+    @Volatile private var routed: String? = null
 
     init {
         val levelP = buildJsonObject { put("type", "number"); put("minimum", 0); put("maximum", 1); put("description", "share of full scale (default 0.5); the phone's media volume scales it too") }
         val channelP = buildJsonObject { put("type", "string"); put("enum", JsonArray(Tone.CHANNELS.map { JsonPrimitive(it) })); put("description", "default both") }
+        val outputP = buildJsonObject {
+            put("type", "string"); put("enum", JsonArray(OUTPUTS.map { JsonPrimitive(it) }))
+            put("description", "default: where the phone sends media now (headset jack, USB, Bluetooth, the car, else its speaker); speaker: the phone's own speaker (Android 6 or newer)")
+        }
         val secondsP = buildJsonObject { put("type", "number"); put("minimum", 0.1); put("maximum", MAX_S); put("description", "how long (default 10); plays on in the background, stop ends it") }
         action(ActionSpec(
             "play",
             "Play a tone (sine, square, triangle) or noise from the phone's headset jack (or speaker) in the background " +
-                "for seconds, e.g. into an audio circuit; a new play or sweep replaces it, stop ends it. AC only.",
+                "for seconds, e.g. into an audio circuit; a new play or sweep replaces it, stop ends it. AC only. route in the " +
+                "answer says where the sound really goes (Bluetooth or a car take it over), and a warning if the volume is 0.",
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
                     putJsonObject("waveform") { put("type", "string"); put("enum", JsonArray(Tone.WAVES.map { JsonPrimitive(it) })); put("description", "default sine") }
                     putJsonObject("frequency_hz") { put("type", "number"); put("minimum", 10); put("maximum", 22000); put("description", "default 1000 (not for noise)") }
-                    put("level", levelP); put("channel", channelP); put("seconds", secondsP)
+                    put("level", levelP); put("channel", channelP); put("seconds", secondsP); put("output", outputP)
                 }
                 put("additionalProperties", false)
             },
@@ -208,7 +218,7 @@ class GeneratorDriver(
             if (wave !in Tone.WAVES) throw ActionException("waveform must be one of ${Tone.WAVES}")
             val f = (a.num("frequency_hz") ?: 1000.0).coerceIn(10.0, 22000.0)
             val (level, channel, seconds) = common(a)
-            start(Tone(wave, level, channel, RATE, seconds, { f }), seconds, buildJsonObject {
+            start(Tone(wave, level, channel, RATE, seconds, { f }), seconds, output(a), buildJsonObject {
                 put("waveform", wave); if (wave != "noise") put("frequency_hz", f); put("level", level); put("channel", channel)
             })
         }
@@ -221,7 +231,7 @@ class GeneratorDriver(
                     putJsonObject("from_hz") { put("type", "number"); put("minimum", 10); put("maximum", 22000); put("description", "default 20") }
                     putJsonObject("to_hz") { put("type", "number"); put("minimum", 10); put("maximum", 22000); put("description", "default 20000") }
                     putJsonObject("log") { put("type", "boolean"); put("description", "logarithmic (default true) or linear") }
-                    put("level", levelP); put("channel", channelP); put("seconds", secondsP)
+                    put("level", levelP); put("channel", channelP); put("seconds", secondsP); put("output", outputP)
                 }
                 put("additionalProperties", false)
             },
@@ -233,7 +243,7 @@ class GeneratorDriver(
             val f2 = (a.num("to_hz") ?: 20000.0).coerceIn(10.0, 22000.0)
             val log = (a["log"] as? JsonPrimitive)?.content != "false"
             val (level, channel, seconds) = common(a)
-            start(Tone("sine", level, channel, RATE, seconds, Tone.sweep(f1, f2, seconds, log)), seconds, buildJsonObject {
+            start(Tone("sine", level, channel, RATE, seconds, Tone.sweep(f1, f2, seconds, log)), seconds, output(a), buildJsonObject {
                 put("sweep", true); put("from_hz", f1); put("to_hz", f2); put("log", log); put("level", level); put("channel", channel)
             })
         }
@@ -253,7 +263,7 @@ class GeneratorDriver(
                     putJsonObject("from_hz") { put("type", "number"); put("minimum", 20); put("maximum", 20000); put("description", "default 50") }
                     putJsonObject("to_hz") { put("type", "number"); put("minimum", 20); put("maximum", 20000); put("description", "default 15000") }
                     putJsonObject("points") { put("type", "integer"); put("minimum", 3); put("maximum", 60); put("description", "default 24") }
-                    put("level", levelP); put("channel", channelP)
+                    put("level", levelP); put("channel", channelP); put("output", outputP)
                 }
                 put("additionalProperties", false)
             },
@@ -269,7 +279,7 @@ class GeneratorDriver(
                 put("backend", sink.backend)
                 put("sample_rate", RATE)
                 put("playing", if (job?.isActive == true) playing ?: JsonNull else JsonNull)
-                put("route", sink.route())
+                put("route", (if (job?.isActive == true) routed else null) ?: sink.route())
                 put("media_volume_percent", sink.volumePercent())
                 put("frequency_response", input != null)
             }
@@ -298,24 +308,54 @@ class GeneratorDriver(
         return Triple(level, channel, seconds)
     }
 
-    private suspend fun start(tone: Tone, seconds: Double, desc: JsonObject): JsonObject = control.withLock {
+    private fun output(a: JsonObject): String {
+        val o = a.strOrNull("output") ?: "default"
+        if (o !in OUTPUTS) throw ActionException("output must be one of $OUTPUTS")
+        return o
+    }
+
+    /** Why nobody (and no microphone) may hear what plays: the volume at 0, or another output than asked for; null: nothing known. */
+    private fun outputWarning(output: String, route: String?, volume: Int?): String? = listOfNotNull(
+        if (volume == 0) "the phone's media volume is 0: nothing can be heard (the owner sets it on the phone)" else null,
+        if (output == "speaker" && route != null && route != "speaker") "the sound goes to '$route', not to the phone's speaker: Android did not follow the request" else null,
+        if (route == "remote") "another app takes the phone's sound (Android Auto in a car, screen casting or recording): it may not be heard here" else null,
+    ).joinToString("; ").ifEmpty { null }
+
+    private suspend fun start(tone: Tone, seconds: Double, output: String, desc: JsonObject): JsonObject = control.withLock {
         stopLocked()
         val flag = AtomicBoolean(false)
         stopFlag = flag
         playing = desc
-        playingUntil = System.currentTimeMillis() + (seconds * 1000).toLong()
+        routed = null
+        // the answer waits for the sound to begin: where it goes, or why it does not play
+        val began = CompletableDeferred<String?>()
         job = scope.launch {
             try {
-                sink.play(RATE, seconds, tone::fill) { flag.get() }
+                sink.play(RATE, seconds, output, { r -> if (stopFlag === flag) routed = r; began.complete(r) }, tone::fill) { flag.get() }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                began.completeExceptionally(e)
                 Log.w("benchlink.$deviceId", "signal output: ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 if (stopFlag === flag) playing = null
+                began.complete(null)
             }
         }
-        JsonObject(desc + mapOf("playing" to JsonPrimitive(true), "seconds" to JsonPrimitive(seconds)))
+        val route = try {
+            withTimeoutOrNull(ROUTE_WAIT_MS) { began.await() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw ActionException("signal output: ${e.message ?: e.javaClass.simpleName}")
+        }
+        val volume = sink.volumePercent()
+        val warning = outputWarning(output, route, volume)
+        JsonObject(desc + buildJsonObject {
+            put("playing", true); put("seconds", seconds)
+            put("route", route); put("media_volume_percent", volume)
+            if (warning != null) put("warning", warning)
+        })
     }
 
     private suspend fun stopOutput() {
@@ -332,6 +372,9 @@ class GeneratorDriver(
 
     private suspend fun frequencyResponse(a: JsonObject): JsonObject {
         val mic = input ?: throw ActionException("frequency_response needs the microphone shared too")
+        val output = output(a)
+        var silenced = false
+        var route: String? = null
         val f1 = (a.num("from_hz") ?: 50.0).coerceIn(20.0, 20000.0)
         val f2 = (a.num("to_hz") ?: 15000.0).coerceIn(20.0, 20000.0)
         val points = (a.num("points")?.toInt() ?: 24).coerceIn(3, 60)
@@ -362,9 +405,9 @@ class GeneratorDriver(
             micLock.use("a frequency response") {
                 if (flag.get()) throw ActionException("the frequency response was stopped (an emergency stop or stop)")
                 coroutineScope {
-                    val r = async(Dispatchers.Default) { mic.recordRaw(total, recRate) { flag.get() } }
+                    val r = async(Dispatchers.Default) { mic.recordRaw(total, recRate) { flag.get() }.also { silenced = mic.silenced == true } }
                     delay(50)
-                    launch(Dispatchers.Default) { sink.play(RATE, total - TAIL, tone::fill) { flag.get() } }
+                    launch(Dispatchers.Default) { sink.play(RATE, total - TAIL, output, { route = it }, tone::fill) { flag.get() } }
                     r.await()
                 }
             }
@@ -401,6 +444,11 @@ class GeneratorDriver(
             put("channel", channel)
             put("sample_rate", RATE)
             if (recRate != RATE) put("input_sample_rate", recRate)
+            put("route", route)
+            val volume = sink.volumePercent()
+            put("media_volume_percent", volume)
+            for ((k, v) in SilenceFinder().apply { add(0.0, 1.0 / recRate, rec) }.json(silenced)) put(k, v)
+            outputWarning(output, route, volume)?.let { put("output_warning", it) }
             if (latency == null) put("warning", "the marker tone (${marker.roundToInt()} Hz) was not found in the input: is the cable in, the media volume up and the circuit passing it? The levels assume no latency and may be wrong.")
             put("note", "relative_db: against the loudest frequency. The phone's own output and input are part of what is measured: use a headset cable for a circuit; noise_dbfs is the input without the tone.")
         }
@@ -443,6 +491,9 @@ class GeneratorDriver(
     companion object {
         const val RATE = 48000
         const val MAX_S = 600.0
+        val OUTPUTS = listOf("default", "speaker")
+        /** How long play waits to hear where the sound goes. */
+        private const val ROUTE_WAIT_MS = 1500L
         private const val LEAD = 0.4
         /** The marker tone after LEAD, then silence until the steps begin (longer than any latency searched). */
         private const val MARK = 0.05
@@ -458,12 +509,18 @@ class GeneratorDriver(
 class SimAudioSink : AudioSink {
     override val backend = "sim"
     @Volatile var played: ShortArray = ShortArray(0)
+    /** What the simulated phone is connected to, and its media volume. */
+    @Volatile var connected = "headset"
+    @Volatile var volume = 100
+    override fun route() = connected
+    override fun volumePercent() = volume
 
-    override suspend fun play(rate: Int, seconds: Double, fill: (ShortArray) -> Int, shouldStop: () -> Boolean) {
+    override suspend fun play(rate: Int, seconds: Double, output: String, onRoute: (String) -> Unit, fill: (ShortArray) -> Int, shouldStop: () -> Boolean) {
         val out = java.io.ByteArrayOutputStream()
         val buf = ShortArray(2 * 1024)
         var frames = 0L
         val total = (seconds * rate).toLong()
+        onRoute(if (output == "speaker") "speaker" else connected)
         try {
             while (frames < total && !shouldStop()) {
                 val n = fill(buf)

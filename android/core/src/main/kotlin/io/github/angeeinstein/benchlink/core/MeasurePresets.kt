@@ -57,9 +57,9 @@ object MeasurePresets {
             "Time between two loud sounds (claps, a ball hitting the floor twice, a starting shot and the finish), to about 1 ms. " +
                 "Ends after the second sound; lap is the time.",
             listOf("mic"),
-            mapOf("threshold_db" to "how loud a sound must be, dBFS (quiet room about -60, a clap near the phone about -10)", "min_gap_s" to "sounds closer together count once (an echo)", "max_wait_s" to "give up after"),
+            mapOf("threshold_db" to "how loud a sound must be, dBFS (quiet room about -60, a clap near the phone about -10)", "min_gap_s" to "sounds closer together count once (a clap's echo in a room comes back for 0.1 to 0.2 s); lower it to time something shorter", "max_wait_s" to "give up after"),
             """{
-              "params": {"threshold_db": -20, "min_gap_s": 0.1, "max_wait_s": 120},
+              "params": {"threshold_db": -20, "min_gap_s": 0.3, "max_wait_s": 120},
               "mic": {"window_ms": 1},
               "steps": [
                 {"id": "sound", "type": "events", "input": "mic.level", "above": "threshold_db", "below": "threshold_db", "min_gap_s": "min_gap_s"},
@@ -107,20 +107,22 @@ object MeasurePresets {
         Preset(
             "stopwatch_camera",
             "Light barrier with the camera: time between two moments something passes a part of the picture (camera.crop), " +
-                "e.g. a cart through a gap; about 1/30 s per frame. Pairs: 1st to 2nd passing, 3rd to 4th, ...",
+                "e.g. a cart through a gap; about 1/30 s per frame. Pairs: 1st to 2nd passing, 3rd to 4th, ... Keep the area " +
+                "still for the first 2 s: its brightness then is the reference.",
             listOf("cam"),
-            mapOf("change" to "how much the area's brightness must change against the start (0..1)", "laps" to "how many times to measure", "max_wait_s" to "give up after"),
+            mapOf("change" to "how much the area's brightness must change, as a share of its brightness at the start (0.06: 6 %); never less than 6 times its noise then", "laps" to "how many times to measure", "max_wait_s" to "give up after"),
             """{
-              "params": {"change": 0.15, "laps": 1, "max_wait_s": 120},
+              "params": {"change": 0.06, "laps": 1, "max_wait_s": 120},
               "camera": {},
               "steps": [
                 {"id": "ref", "type": "baseline", "input": "cam.bright", "seconds": 0.5},
-                {"id": "diff", "formula": "abs(cam.bright - ref)"},
-                {"id": "pass", "type": "events", "input": "diff", "above": "change", "below": 0.05, "min_gap_s": 0.1},
+                {"id": "diff", "formula": "ref.ready ? abs(cam.bright - ref) / max(change * ref, 6 * ref.std, 0.004) : 0"},
+                {"id": "pass", "type": "events", "input": "diff", "above": 1, "below": 0.5, "min_gap_s": 0.1},
                 {"id": "lap", "type": "timer", "start": "pass", "stop": "pass"}
               ],
               "stop": "lap.count >= laps", "timeout_s": "max_wait_s",
-              "results": {"seconds": "lap.last"}
+              "record": ["cam.bright"],
+              "results": {"seconds": "lap.last", "brightness_at_start": "ref", "noise_at_start": "ref.std", "change_needed": "max(change * ref, 6 * ref.std, 0.004)"}
             }""",
         ),
         Preset(
@@ -197,7 +199,8 @@ object MeasurePresets {
         Preset(
             "elevator",
             "An elevator ride (or stairs): height from the air pressure against the start, the speed from its slope; " +
-                "about 10 cm resolution, slow changes of the weather aside.",
+                "about 10 cm resolution. Only for a ride of up to a minute or so: a phone's pressure sensor drifts, by several " +
+                "hPa within minutes on some (1 hPa is about 8 m), apparently as the phone warms or cools (battery_temp_c shows by how much).",
             listOf("pressure"),
             mapOf("seconds" to "how long to measure"),
             """{

@@ -15,10 +15,6 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 
 /** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it. */
 data class CameraInfo(val id: String, val name: String, val details: JsonObject = JsonObject(emptyMap()))
@@ -433,7 +429,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             out += Protocol.image(data, mime(data))
             meta += buildJsonObject { put("n", i + 1); put("t_s", (System.currentTimeMillis() - t0) / 1000.0); put("width", size?.first); put("height", size?.second); put("bytes", data.size) }
         }
-        out += Protocol.jsonContent(buildJsonObject { put("camera", name); put("taken_at", isoNow()); put("pictures", JsonArray(meta)) })
+        out += Protocol.jsonContent(buildJsonObject { put("camera", name); put("taken_at", Protocol.isoNow()); put("pictures", JsonArray(meta)) })
         return out
     }
 
@@ -485,7 +481,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 put("after_s", Math.round(after * 10) / 10.0)
                 if (changed) put("changed_percent", Math.round(share * 10) / 10.0)
                 if (changed && seen.moment != null) put("picture", "the frame of the change, at the watching resolution: capture again for a sharper one")
-                put("width", size?.first); put("height", size?.second); put("camera", name); put("taken_at", isoNow())
+                put("width", size?.first); put("height", size?.second); put("camera", name); put("taken_at", Protocol.isoNow())
             }),
         )
     }
@@ -499,7 +495,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             Protocol.image(data, mime(data)),
             Protocol.jsonContent(buildJsonObject {
                 put("width", size?.first); put("height", size?.second)
-                put("taken_at", isoNow()); put("camera", name); put("bytes", data.size)
+                put("taken_at", Protocol.isoNow()); put("camera", name); put("bytes", data.size)
             }),
         )
     }
@@ -555,8 +551,6 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val ROTATIONS = listOf(0, 90, 180, 270)
         const val DESCRIPTION = "A camera for single pictures, e.g. to look at a screen or a board while debugging."
 
-        private fun isoNow(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT)
-            .apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date())
 
         /** Width and height of a PNG or JPEG, or null. */
         fun imageSize(d: ByteArray): Pair<Int, Int>? {

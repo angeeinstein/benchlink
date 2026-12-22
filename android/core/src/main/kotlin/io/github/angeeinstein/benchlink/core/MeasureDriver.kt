@@ -87,11 +87,20 @@ class MeasureDriver(
             put("type", "object")
             put("description", "camera options, also for a preset: crop {x, y, w, h} (fractions of the picture as capture shows it), focus_m, exposure_ev")
         }
-        fun runSchema() = buildJsonObject {
+        val pointsP = buildJsonObject {
+            put("type", "integer"); put("minimum", 10); put("maximum", MeasureEngine.MAX_POINTS)
+            put("description", "points per curve (default 400, or the pipeline's max_points); a curve with more samples is averaged, its averaged_over says how many per point. 5000 is long: about 85,000 characters per curve, and an answer over 200,000 is cut off")
+        }
+        fun runSchema(waits: Boolean) = buildJsonObject {
             put("type", "object")
-            putJsonObject("properties") { put("pipeline", pipelineP); put("preset", presetP); put("params", paramsP); put("camera", cameraP) }
+            putJsonObject("properties") {
+                put("pipeline", pipelineP); put("preset", presetP); put("params", paramsP); put("camera", cameraP)
+                putJsonObject("light") { put("type", "boolean"); put("description", "with a camera preset: the flashlight on while it measures (dim light)") }
+                if (waits) put("max_points", pointsP)
+            }
             put("additionalProperties", false)
         }
+        val runP = buildJsonObject { put("type", "integer"); put("description", "the run measure_start answered with: another one is an error instead of its numbers (default: the latest)") }
         action(ActionSpec(
             "measure",
             "Run a measurement on the phone and wait for its result (at most ${MAX_WAIT_S.toInt()} s; longer ones: " +
@@ -99,7 +108,7 @@ class MeasureDriver(
                 "to the millisecond, frequencies, periods, events, statistics, curves. Give a preset (with params) or a " +
                 "pipeline of steps and formulas; get_info lists the inputs. Pass timeout_ms of the measurement's " +
                 "duration × 1000 + 20000 in the call.",
-            runSchema(),
+            runSchema(true),
             mutating = true, // it may switch the flashlight
             ui = group(),
         )) { a -> runAndWait(a) }
@@ -107,13 +116,14 @@ class MeasureDriver(
             "measure_start",
             "Start a measurement in the background (up to ${MAX_RUN_S.toInt() / 60} min): as measure, but answers at once. " +
                 "measure_status shows what it found so far, measure_result its result, measure_stop ends it.",
-            runSchema(),
+            runSchema(false),
             mutating = true,
             ui = group(),
         )) { a ->
             val r = startRun(a, MAX_RUN_S)
             buildJsonObject {
                 put("run", r.id); put("state", "started"); r.preset?.let { put("preset", it) }
+                put("started", r.startedIso)
                 putJsonArray("inputs") { r.engine.clocks.forEach { add(JsonPrimitive(it)) } }
                 put("ends_after_s", MeasureEngine.r4(r.engine.timeoutS))
             }
@@ -124,33 +134,49 @@ class MeasureDriver(
                 "step's values so far (curves: with the recorded curves so far).",
             buildJsonObject {
                 put("type", "object")
-                putJsonObject("properties") { putJsonObject("curves") { put("type", "boolean"); put("description", "include the recorded curves (default false)") } }
+                putJsonObject("properties") {
+                    putJsonObject("curves") { put("type", "boolean"); put("description", "include the recorded curves (default false)") }
+                    put("run", runP); put("max_points", pointsP)
+                }
                 put("additionalProperties", false)
             },
             ui = group(),
         )) { a ->
-            val r = current ?: throw ActionException("no measurement yet (measure_start first)")
-            r.report((a["curves"] as? JsonPrimitive)?.booleanOrNull == true)
+            run(a).report((a["curves"] as? JsonPrimitive)?.booleanOrNull == true, points(a))
         }
         action(ActionSpec(
             "measure_result",
-            "The result of the latest measurement with its curves; waits up to wait_s for one still running (else answers with its status).",
+            "The result of the latest measurement with its curves; waits up to wait_s for one still running (else answers with its " +
+                "status). run, started and age_s say which measurement it is; pass run to be sure.",
             buildJsonObject {
                 put("type", "object")
-                putJsonObject("properties") { putJsonObject("wait_s") { put("type", "number"); put("minimum", 0); put("maximum", MAX_WAIT_S); put("description", "how long to wait for the end (default 0)") } }
+                putJsonObject("properties") {
+                    putJsonObject("wait_s") { put("type", "number"); put("minimum", 0); put("maximum", MAX_WAIT_S); put("description", "how long to wait for the end (default 0)") }
+                    put("run", runP); put("max_points", pointsP)
+                }
                 put("additionalProperties", false)
             },
             ui = group(),
         )) { a ->
-            val r = current ?: throw ActionException("no measurement yet (measure_start first)")
+            val r = run(a)
             val wait = (a.num("wait_s") ?: 0.0).coerceIn(0.0, MAX_WAIT_S)
             withTimeoutOrNull((wait * 1000).toLong()) { r.job.join() }
-            r.report(true)
+            r.report(true, points(a))
         }
-        action(ActionSpec("measure_stop", "End the measurement now; answers with what it found.", mutating = true, ui = group())) {
-            val r = current ?: throw ActionException("no measurement yet")
+        action(ActionSpec(
+            "measure_stop",
+            "End the measurement now; answers with what it found.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") { put("run", runP); put("max_points", pointsP) }
+                put("additionalProperties", false)
+            },
+            mutating = true,
+            ui = group(),
+        )) { a ->
+            val r = run(a)
             r.stop("stopped")
-            r.report(true)
+            r.report(true, points(a))
         }
         action(ActionSpec(
             "measure_presets",
@@ -197,6 +223,16 @@ class MeasureDriver(
 
     private fun group() = buildJsonObject { put("group", "Measure") }
 
+    /** The measurement a request means: the latest, which must be [a]'s run where it names one. */
+    private fun run(a: JsonObject): Run {
+        val wanted = a.num("run")?.toInt()
+        val r = current ?: throw ActionException("no measurement yet (measure_start first)" + (rejected?.let { "; the last start was refused: $it" } ?: ""))
+        if (wanted != null && wanted != r.id) throw ActionException("run $wanted is not there: only the latest one is kept (run ${r.id}, started ${r.startedIso})")
+        return r
+    }
+
+    private fun points(a: JsonObject): Int? = a.num("max_points")?.toInt()
+
     /** What a preset needs that this phone does not share now: its inputs, and the flashlight if it switches it. */
     private fun missing(p: MeasurePresets.Preset): List<String> =
         p.needs.filter { it !in inputs } + if ("light" in p.pipeline && "flash" !in inputs && "flash" !in p.needs) listOf("flash") else emptyList()
@@ -212,10 +248,20 @@ class MeasureDriver(
             withContext(NonCancellable) { r.stop("the request was cancelled") }
             throw e
         }
-        return r.report(true)
+        return r.report(true, points(a))
     }
 
-    private suspend fun startRun(a: JsonObject, maxS: Double): Run {
+    /** Why the last start was refused, until one succeeds: a result asked for after it is an older measurement's. */
+    @Volatile private var rejected: String? = null
+
+    private suspend fun startRun(a: JsonObject, maxS: Double): Run = try {
+        prepareRun(a, maxS).also { rejected = null }
+    } catch (e: ActionException) {
+        rejected = e.message
+        throw e
+    }
+
+    private suspend fun prepareRun(a: JsonObject, maxS: Double): Run {
         val presetName = a.strOrNull("preset")
         val given = a["pipeline"] as? JsonObject
         if ((presetName == null) == (given == null)) throw ActionException("give either preset or pipeline")
@@ -229,9 +275,14 @@ class MeasureDriver(
             given!!
         }
         // the camera's area (and focus, exposure) also for a preset
-        val spec = (a["camera"] as? JsonObject)?.let { cam ->
+        val withCamera = (a["camera"] as? JsonObject)?.let { cam ->
             JsonObject(base + ("camera" to JsonObject(((base["camera"] as? JsonObject) ?: JsonObject(emptyMap())) + cam)))
         } ?: base
+        val spec = if ((a["light"] as? JsonPrimitive)?.booleanOrNull != true) withCamera else {
+            if (presetName == null) throw ActionException("light goes into the pipeline's own light ({\"mode\": \"on\"})")
+            if ("cam" !in MeasurePresets.get(presetName)!!.needs) throw ActionException("light is for the camera presets; $presetName does not use the camera")
+            JsonObject(withCamera + ("light" to buildJsonObject { put("mode", "on") }))
+        }
         val engine = try {
             MeasureEngine(spec, inputs, privateClocks = PRIVATE_CLOCKS)
         } catch (e: MeasureException) {
@@ -316,16 +367,33 @@ class MeasureDriver(
         lateinit var job: Job
         private val lock = Any()
         private val t0 = System.nanoTime()
+        /** When it was started, by the phone's clock. */
+        val startedIso: String = Protocol.isoNow()
+        /** The battery's temperature then: a pressure sensor drifts with the phone's. */
+        private val tempAtStart: Double? = if ("pressure" in engine.clocks) sensors?.batteryTemp() else null
+        private var tempAtEnd: Double? = null
+        private val silence = SilenceFinder()
+        /** True once Android said that another app has the microphone. */
+        private var silenced = false
         private val ended = AtomicBoolean(false)
         @Volatile private var error: String? = null
         private val notes = mutableListOf<String>()
 
-        fun report(curves: Boolean): JsonObject {
-            val base = synchronized(lock) { engine.report(curves) }
+        fun report(curves: Boolean, points: Int? = null): JsonObject {
+            val base = synchronized(lock) { engine.report(curves, points ?: engine.maxPoints) }
+            val quiet = synchronized(lock) { silence.json(silenced) }
+            val temp = tempAtEnd ?: if (tempAtStart != null) sensors?.batteryTemp() else null
             return buildJsonObject {
                 put("run", id)
                 preset?.let { put("preset", it) }
+                put("started", startedIso)
+                put("age_s", MeasureEngine.r1(nowS()))
+                rejected?.let { put("note", "this is the measurement before the last start, which was refused: $it") }
                 for ((k, v) in base) put(k, v)
+                for ((k, v) in quiet) put(k, v)
+                if (tempAtStart != null && temp != null) putJsonObject("battery_temp_c") {
+                    put("start", tempAtStart); put("end", temp); put("change", MeasureEngine.r1(temp - tempAtStart))
+                }
                 error?.let { put("error", it) }
                 if (notes.isNotEmpty()) putJsonArray("notes") { synchronized(lock) { notes.toList() }.forEach { add(JsonPrimitive(it)) } }
             }
@@ -349,6 +417,7 @@ class MeasureDriver(
                 ended.set(true)
                 taps.forEach { runCatching { it.close() } }
                 synchronized(lock) { engine.finish(nowS(), "stopped") }
+                if (tempAtStart != null) tempAtEnd = sensors?.batteryTemp()
                 if (light != null) withContext(NonCancellable) { runCatching { camera?.switchLight(false) } }
             }
         }
@@ -455,6 +524,8 @@ class MeasureDriver(
                         // the clock of the sound: its sample count, placed once where the first piece arrived
                         if (aligner == null) { aligner = Aligner(t0); startStamp = System.nanoTime() - n * 1_000_000_000L / rate }
                         val tFirst = aligner!!.at(startStamp + total * 1_000_000_000L / rate)
+                        silence.add(tFirst, 1.0 / rate, buf, n)
+                        if (src.silenced == true) silenced = true
                         if (wantAudio) {
                             var off = 0
                             while (off < n) {

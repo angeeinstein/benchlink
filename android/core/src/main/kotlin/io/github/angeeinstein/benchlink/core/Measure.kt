@@ -108,9 +108,7 @@ class MeasureEngine(
         for ((i, e) in stepList.withIndex()) {
             val o = e as? JsonObject ?: throw MeasureException("steps[$i] must be an object")
             val id = o.strOrNull("id") ?: throw MeasureException("steps[$i] needs an id")
-            if (!NAME_RE.matches(id) || id in RESERVED || id in params || id in stepsById || isInputName(id)) {
-                throw MeasureException("steps[$i]: id '$id' is not usable (letters, digits, _; unique; not an input, a param, t or elapsed)")
-            }
+            idProblem(id)?.let { throw MeasureException("steps[$i]: id '$id' is not usable: $it") }
             val type = o.strOrNull("type") ?: if ("formula" in o) "formula" else throw MeasureException("step $id needs a type (${StepTypes.names().joinToString(", ")}) or a formula")
             val make = StepTypes.get(type) ?: throw MeasureException("step $id: unknown type '$type' (there are ${StepTypes.names().joinToString(", ")})")
             tainted = false
@@ -165,6 +163,18 @@ class MeasureEngine(
     fun paramOrNum(k: String): Double? {
         val p = spec[k] as? JsonPrimitive ?: return null
         return p.doubleOrNull ?: (if (p.isString) params[p.content] else null) ?: throw MeasureException("$k must be a number or a param")
+    }
+
+    /** Why [id] cannot name a step, or null. */
+    private fun idProblem(id: String): String? = when {
+        !NAME_RE.matches(id) -> "only letters, digits and _, not starting with a digit, at most 32"
+        id in Formula.FUNCTIONS.keys -> "it is the name of a formula function; call the step e.g. ${id}_1"
+        id in Formula.CONSTANTS.keys -> "it is the name of a constant"
+        id in RESERVED -> "it is the name of a time (t, elapsed)"
+        id in params -> "a param has this name"
+        id in stepsById -> "another step has this id"
+        isInputName(id) -> "an input has this name"
+        else -> null
     }
 
     private fun isInputName(n: String) = n in channelSlot || channelSlot.keys.any { it.startsWith("$n.") }
@@ -236,7 +246,7 @@ class MeasureEngine(
             val running = state == State.RUNNING
             for (s in list) if (running || !s.gated) s.tick(t)
         }
-        if (state == State.RUNNING) for (c in curves.values) if (c.clock == clock) c.add(t, maxPoints)
+        if (state == State.RUNNING) for (c in curves.values) if (c.clock == clock) c.add(t)
     }
 
     private fun conditions(t: Double) {
@@ -271,8 +281,8 @@ class MeasureEngine(
 
     // -- reports -------------------------------------------------------------------------------
 
-    /** What the measurement found so far ([curves]: with the recorded curves). */
-    fun report(withCurves: Boolean): JsonObject = buildJsonObject {
+    /** What the measurement found so far ([withCurves]: with the recorded curves, of at most [points] points each). */
+    fun report(withCurves: Boolean, points: Int = maxPoints): JsonObject = buildJsonObject {
         put("state", state.name.lowercase())
         reason?.let { put("ended_by", it) }
         put("t_s", r4(if (state == State.DONE) endedAt else now))
@@ -288,34 +298,58 @@ class MeasureEngine(
                 if (n > 1 && f != null && now > f) put("rate_hz", r4((n - 1) / (now - f)))
             }
         }
-        if (withCurves && curves.isNotEmpty()) putJsonObject("curves") { for ((k, c) in curves) put(k, c.json(maxPoints)) }
+        if (withCurves && curves.isNotEmpty()) putJsonObject("curves") { for ((k, c) in curves) put(k, c.json(points.coerceIn(10, MAX_POINTS))) }
         if (warnings.isNotEmpty()) putJsonArray("warnings") { warnings.forEach { add(JsonPrimitive(it)) } }
     }
 
-    /** A recorded value over time (only while running), thinned to at most ~4 × max points by keeping pairs of buckets. */
+    /**
+     * A recorded value over time (only while running). It keeps up to [KEEP] points; when they are full,
+     * each two become their mean, and from then on a point is the mean of twice as many samples.
+     */
     private class Curve(val clock: String, val get: () -> Double) {
-        var t = DoubleArray(256); var v = DoubleArray(256); var n = 0
-        var stride = 1; var skip = 0
+        private var t = DoubleArray(256)
+        private var v = DoubleArray(256)
+        private var n = 0
+        /** Samples per kept point. */
+        private var stride = 1
+        private var samples = 0L
+        // the point being filled: its first time, the sum and count of its values, and how many samples it saw
+        private var pt = 0.0
+        private var sum = 0.0
+        private var count = 0
+        private var seen = 0
 
-        fun add(time: Double, maxPoints: Int) {
-            if (skip++ % stride != 0) return
+        fun add(time: Double) {
+            samples++
+            if (seen == 0) { pt = time; sum = 0.0; count = 0 }
+            val x = get()
+            if (!x.isNaN()) { sum += x; count++ }
+            if (++seen < stride) return
+            seen = 0
             if (n == t.size) {
-                if (n >= 4 * maxPoints.coerceAtLeast(64)) {
-                    // full: every second point, and from now on half as many
-                    var k = 0
-                    for (i in 0 until n step 2) { t[k] = t[i]; v[k] = v[i]; k++ }
-                    n = k
+                if (n >= KEEP) {
+                    for (i in 0 until n / 2) { t[i] = t[2 * i]; v[i] = mean(v[2 * i], v[2 * i + 1]) }
+                    n /= 2
                     stride *= 2
-                } else {
-                    t = t.copyOf(n * 2); v = v.copyOf(n * 2)
+                    // this point is only the first half of one of the new width
+                    seen = stride / 2
+                    return
                 }
+                t = t.copyOf(n * 2); v = v.copyOf(n * 2)
             }
-            t[n] = time; v[n] = get(); n++
+            t[n] = pt; v[n] = if (count == 0) Double.NaN else sum / count; n++
         }
+
+        private fun mean(a: Double, b: Double) = if (a.isNaN()) b else if (b.isNaN()) a else (a + b) / 2
 
         fun json(maxPoints: Int): JsonObject {
             val step = max(1, (n + maxPoints - 1) / maxPoints)
             return buildJsonObject {
+                // thinned: say so, or a short event looks as if it had not happened
+                if (step * stride > 1) {
+                    put("averaged_over", step * stride)
+                    put("samples", samples)
+                }
                 putJsonArray("t") { var i = 0; while (i < n) { add(r4(t[i])); i += step } }
                 putJsonArray("v") {
                     var i = 0
@@ -337,8 +371,11 @@ class MeasureEngine(
         const val MAX_STEPS = 40
         const val MAX_CURVES = 8
         const val MAX_POINTS = 5000
+        /** Points a curve keeps on the phone (a power of two times 256): more than a report gives, so max_points can ask for them. */
+        const val KEEP = 16384
 
         fun truth(v: Double) = v != 0.0 && !v.isNaN()
+        fun r1(v: Double): Double = Math.round(v * 10) / 10.0
         fun r4(v: Double): Double = if (v.isNaN() || v.isInfinite()) v else Math.round(v * 10000) / 10000.0
         /** A number for JSON, with 6 significant digits; NaN and infinity as null. */
         fun num(v: Double): JsonElement {
@@ -530,8 +567,9 @@ class BaselineStep(id: String, clock: String, private val f: Formula, private va
     private var sum = 0.0
     private var n = 0
     private var v = Double.NaN
+    private var m2 = 0.0
     private var last = Double.NaN
-    override fun begin(t: Double) { from = Double.NaN; sum = 0.0; n = 0; v = Double.NaN }
+    override fun begin(t: Double) { from = Double.NaN; sum = 0.0; n = 0; v = Double.NaN; m2 = 0.0 }
 
     override fun tick(t: Double) {
         last = t
@@ -539,14 +577,20 @@ class BaselineStep(id: String, clock: String, private val f: Formula, private va
         val x = f.eval()
         if (x.isNaN()) return
         if (from.isNaN()) from = t
+        val before = v
         sum += x; n++
         // the running mean until the time is over (so there is a value from the first sample on)
         v = sum / n
+        if (n > 1) m2 += (x - before) * (x - v)
     }
 
     override fun value() = v
-    override fun output(name: String): (() -> Double)? = if (name == "ready") ({ if (n > 0 && last >= from + seconds) 1.0 else 0.0 }) else null
-    override fun outputNames() = listOf("ready")
+    override fun output(name: String): (() -> Double)? = when (name) {
+        "ready" -> ({ if (n > 0 && last >= from + seconds) 1.0 else 0.0 })
+        "std" -> ({ if (n > 1) sqrt(m2 / (n - 1)) else 0.0 })
+        else -> null
+    }
+    override fun outputNames() = listOf("ready", "std")
 }
 
 /** min, max, mean, std, rms, pp (max - min), count, first, last of its input since the start. */

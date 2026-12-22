@@ -24,6 +24,17 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
     override val backend = "android"
     override val model: String = "${Build.MANUFACTURER} ${Build.MODEL} microphone"
 
+    /** Null before Android 10, which does not tell. */
+    @Volatile override var silenced: Boolean? = null
+        private set
+
+    /** Asks Android whether it gives [rec] silence now (another app has the microphone); [once]: true stays true for this recording. */
+    private fun checkSilenced(rec: AudioRecord, once: Boolean) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val now = rec.activeRecordingConfiguration?.isClientSilenced ?: return
+        silenced = now || (once && silenced == true)
+    }
+
     override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray =
         io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("microphone") { record(seconds, rate, shouldStop, MediaRecorder.AudioSource.MIC) }
 
@@ -56,8 +67,11 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
             if (rec.state != AudioRecord.STATE_INITIALIZED) throw ActionException("the microphone is not available (another app may be using it)")
             rec.startRecording()
             if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw ActionException("the microphone did not start (another app may be using it)")
+            silenced = null
+            var pieces = 0
             val buf = ShortArray(maxOf(16, rate / 100))
             while (!shouldStop()) {
+                if (pieces++ % 25 == 0) checkSilenced(rec, once = false) // four times a second
                 coroutineContext.ensureActive()
                 val r = rec.read(buf, 0, buf.size)
                 if (r < 0) throw ActionException("the microphone stopped (error $r)")
@@ -90,14 +104,17 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
             if (rec.state != AudioRecord.STATE_INITIALIZED) throw ActionException("the microphone is not available (another app may be using it)")
             rec.startRecording()
             if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw ActionException("the microphone did not start (another app may be using it)")
+            silenced = null
             val out = ShortArray(total)
             var n = 0
+            var blocks = 0
             val block = maxOf(256, rate / 20)
             while (n < total && !shouldStop()) {
                 coroutineContext.ensureActive()
                 val r = rec.read(out, n, minOf(block, total - n))
                 if (r < 0) throw ActionException("the microphone stopped (error $r)")
                 n += r
+                if (blocks++ % 5 == 0 || n >= total) checkSilenced(rec, once = true)
             }
             if (n < total) out.copyOf(n) else out
         } finally {
