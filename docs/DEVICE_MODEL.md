@@ -10,7 +10,7 @@ without them, they are deleted.
 
 A device that can talk to the dashboard's user (the benchlink app, the PC agent) is **paired**:
 
-1. In the dashboard: **Devices › + Add device › Phone, tablet or scope**. benchlink makes a
+1. In the dashboard: **Devices › + Add device › Phone, tablet, scope or PC**. benchlink makes a
    **pairing link** and shows it as a QR code. The link works once and for 10 minutes; its secret
    is 128 random bits, so it cannot be guessed. benchlink stores only its SHA-256 hash.
 2. On the device: scan the code, or open or paste the link. The app asks

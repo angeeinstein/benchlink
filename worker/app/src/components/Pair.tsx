@@ -71,7 +71,7 @@ export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => vo
   const android = /Android/i.test(navigator.userAgent);
   return (
     <section class="card newkey pair" data-pair>
-      <h2>Pair a phone, tablet or scope</h2>
+      <h2>Pair a phone, tablet, scope or PC</h2>
       {err && <div class="bad" role="alert">{err}</div>}
       {st === "paired" ? (
         <div role="status" data-paired={deviceId}>
@@ -94,6 +94,14 @@ export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => vo
           <Qr text={p.link} label="QR code with the pairing link" />
         </div>
       ) : !err && <p class="mut">Making a pairing link…</p>}
+      {p && st !== "paired" && !expired && (
+        <details class="adv" data-pair-pc>
+          <summary class="mut small">A PC with the benchlink agent</summary>
+          <p class="mut small">In the agent's window: <b>Pair…</b> and paste this link. Or on the command line:</p>
+          <code class="key">benchlink-agent pair "{p.link}"</code>
+          <p class="mut small">Then add its instruments (a scope on the network, a webcam): <code>benchlink-agent add &lt;name&gt; --driver rigol_mho --set host=&lt;address&gt;</code>, or Add device and Add to benchlink in the window.</p>
+        </details>
+      )}
       {p && st !== "paired" && !expired && (
         <details class="adv" data-pair-scope>
           <summary class="mut small">The scope (no camera, no browser): pair it from a PC</summary>
