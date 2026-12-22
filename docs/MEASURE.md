@@ -46,7 +46,8 @@ pipeline or in `measure`, `measure_status`, `measure_result` and `measure_stop`.
 samples than that is averaged. It then says how many samples are in each point (`averaged_over`) and
 how many there were (`samples`). A short shock can disappear in such a mean, so catch it with a step
 (`events`, `stats`), which sees every sample. The phone keeps up to 16384 points per curve, so you can
-ask for the same result again with more points.
+ask for the same result again with more points. 5000 points are about 85,000 characters per curve, and
+the hub cuts an answer to an AI agent off at 200,000: record one or two curves for that many points.
 
 ### When another app takes the microphone
 

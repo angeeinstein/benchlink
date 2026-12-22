@@ -89,7 +89,7 @@ class MeasureDriver(
         }
         val pointsP = buildJsonObject {
             put("type", "integer"); put("minimum", 10); put("maximum", MeasureEngine.MAX_POINTS)
-            put("description", "points per curve (default 400, or the pipeline's max_points); a curve with more samples is averaged, its averaged_over says how many per point")
+            put("description", "points per curve (default 400, or the pipeline's max_points); a curve with more samples is averaged, its averaged_over says how many per point. 5000 is long: about 85,000 characters per curve, and an answer over 200,000 is cut off")
         }
         fun runSchema(waits: Boolean) = buildJsonObject {
             put("type", "object")
