@@ -2,7 +2,7 @@
 import { AlertBanner } from "../components/AlertBanner";
 import { useEffect, useState } from "preact/hooks";
 import { api, imageUrl, type DeviceSummary } from "../api";
-import { DeviceTypeSelect, guessType, NewKey, type DeviceType, type NewKeyInfo } from "../components/NewKey";
+import { NewKey, type NewKeyInfo } from "../components/NewKey";
 import { Pair } from "../components/Pair";
 import { ago, errText, every, fmtChannel, isOnOff } from "../util";
 
@@ -107,7 +107,6 @@ function AddDevice({ onAdded, onPaired, onCancel }: { onAdded: (k: NewKeyInfo) =
 function KeyDevice({ onAdded, onCancel }: { onAdded: (k: NewKeyInfo) => void; onCancel: () => void }) {
   const [id, setId] = useState("");
   const [label, setLabel] = useState("");
-  const [type, setType] = useState<DeviceType | "">("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit(ev: Event) {
@@ -115,17 +114,16 @@ function KeyDevice({ onAdded, onCancel }: { onAdded: (k: NewKeyInfo) => void; on
     setBusy(true);
     try {
       const r = await api.addDevice(id.trim(), label.trim());
-      if (r.ok && "key" in r) onAdded({ device_id: r.device_id, key: r.key, label: r.label, hub_url: r.hub_url, type: type || guessType(r.device_id) });
+      if (r.ok && "key" in r) onAdded({ device_id: r.device_id, key: r.key, label: r.label, hub_url: r.hub_url });
       else setErr(r.error ?? "failed");
     } finally { setBusy(false); }
   }
   return (
       <form onSubmit={submit}>
-        <label>What is it? <DeviceTypeSelect value={type || guessType(id)} onChange={setType} /></label>
-        <label>Device id <input type="text" value={id} onInput={(e) => setId((e.target as HTMLInputElement).value.toLowerCase())} placeholder="e.g. mho934" pattern="[a-z0-9][a-z0-9_\-]{0,63}" required autoFocus autocapitalize="off" autocorrect="off" spellcheck={false} /></label>
+        <label>Device id <input type="text" value={id} onInput={(e) => setId((e.target as HTMLInputElement).value.toLowerCase())} placeholder="e.g. psu-esp32" pattern="[a-z0-9][a-z0-9_\-]{0,63}" required autoFocus autocapitalize="off" autocorrect="off" spellcheck={false} /></label>
         <label>Label (optional) <input type="text" value={label} onInput={(e) => setLabel((e.target as HTMLInputElement).value)} placeholder="e.g. scope on the left bench" maxLength={100} /></label>
         {err && <div class="bad" role="alert">{err}</div>}
-        <span class="mut small">The id is the device's name in benchlink and for Claude: lowercase letters, digits, '-' and '_'.</span>
+        <span class="mut small">The id is the device's name in benchlink and for AI agents: lowercase letters, digits, '-' and '_'.</span>
         <div class="row"><button class="primary" disabled={busy}>Add device</button><button type="button" onClick={onCancel}>Cancel</button></div>
       </form>
   );

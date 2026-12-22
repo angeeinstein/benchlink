@@ -161,7 +161,7 @@ class PhoneDriverTest {
         assertTrue("none of a phone's features" in e.message!!, e.message)
     }
 
-    /** The file the dashboard offers for an Android phone (worker/app/src/agentConfig.ts), with backend = "sim" added. */
+    /** A phone device written by hand with its options (as the setup script takes it), with backend = "sim" added. */
     @Test fun theDashboardsPhoneFileRuns() = runBlocking<Unit> {
         val text = """
             [hub]

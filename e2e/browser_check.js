@@ -434,13 +434,11 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     const nk = ap.locator(".newkey");
     check("browser: a device added in the app shows its new key once", await until(async () => (await nk.count()) === 1 && (await nk.textContent()).includes(nid)));
     const appKey = ((await nk.locator("[data-key]").textContent()) || "").trim();
-    await nk.locator("select").selectOption("sim_psu");
-    const [adl] = await Promise.all([ap.waitForEvent("download"), nk.locator("a", { hasText: "Download configuration file" }).tap()]);
-    const adlPath = process.env.BENCHLINK_DOWNLOAD_PATH || "/tmp/benchlink-download.toml"; // browser_check.py loads it with the agent
-    await adl.saveAs(adlPath);
-    const acfg = fs.readFileSync(adlPath, "utf8");
-    check("browser: the app's agent config download has hub, device, driver and key",
-      adl.suggestedFilename() === `benchlink-${nid}.toml` && acfg.includes("[hub]") && acfg.includes(`id = "${nid}"`) && acfg.includes('driver = "sim_psu"') && acfg.includes("v_limit = 25") && appKey.length > 20 && acfg.includes(`key = "${appKey}"`), acfg.slice(0, 160));
+    const lines = (await nk.locator("[data-firmware]").textContent()) || "";
+    // only what an ESP32 or own firmware needs: no device type, no configuration file, no connect link
+    check("browser: a key device gets the lines for its firmware (address, id, key), nothing else",
+      appKey.length > 20 && /HUB_URL = "wss?:\/\/[^"]+";/.test(lines) && lines.includes(`DEVICE_ID = "${nid}";`) && lines.includes(`DEVICE_KEY = "${appKey}";`)
+      && (await nk.locator("select").count()) === 0 && (await nk.locator("a[download]").count()) === 0 && (await nk.locator("[data-connect-link]").count()) === 0, lines.slice(0, 200));
     await nk.locator("button", { hasText: "Done" }).tap();
     const ncard = ap.locator(`.card.dev[data-device="${nid}"]`);
     check("browser: the new device has a card in the app", await until(async () => (await nk.count()) === 0 && (await ncard.count()) === 1));
@@ -451,36 +449,10 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the device page's jump bar leads to its Manage section", await until(async () => { const r = await mg.boundingBox(); return !!r && r.y >= 0 && r.y < 300; }));
     await mg.locator("button", { hasText: "New key" }).tap();
     check("browser: the app's device page creates another key and shows it", await until(async () => (await mg.locator(".newkey").count()) === 1 && (await mg.locator(".keyrow").count()) === 2));
-    // an Android phone: one device; what it shares is chosen in the app (no checkboxes here)
-    const mk = mg.locator(".newkey");
-    await mk.locator("select").selectOption("phone_app");
-    const [pdl] = await Promise.all([ap.waitForEvent("download"), mk.locator("a", { hasText: "Download configuration file" }).tap()]);
-    const pcfg = fs.readFileSync(await pdl.path(), "utf8");
-    check("browser: an Android phone's configuration is one phone device; it shares what the app switches on",
-      pcfg.includes('driver = "phone"') && !pcfg.includes("features") && /This phone/.test(await mk.textContent()), pcfg.slice(0, 400));
-    // connecting with a link: the card shows it (and its QR code); its page hands the key to the app only
-    const clink = mk.locator("[data-connect-link]");
-    const href = (await clink.getAttribute("href")) || "";
-    const query = href.startsWith("intent://connect?") ? href.slice("intent://connect?".length).split("#")[0] : href.split("#")[1] || "";
-    const qp = new URLSearchParams(query);
-    check("browser: an Android phone's new key offers a connect link and its QR code",
-      (await mk.locator("[data-qr] path").getAttribute("d") || "").length > 200 && qp.get("id") === nid && (qp.get("key") || "").length > 20 && qp.get("type") === "phone" && /^wss?:\/\/[^/]+/.test(qp.get("hub") || ""), href.slice(0, 80));
-    // a phone's browser, not logged in: the page needs no session
-    const droid = await browser.newContext({ userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36" });
-    const cp = await droid.newPage();
-    const requested = [];
-    cp.on("request", (r) => requested.push(r.url()));
-    await cp.goto(`${HUB}/connect#${query}`);
-    const open = cp.locator("#open");
-    await open.waitFor({ timeout: 5000 }).catch(() => {});
-    const openHref = (await open.getAttribute("href")) || "";
-    check("browser: the connect page shows which benchlink and device, and hands the key only to the app",
-      await cp.locator("#ok").isVisible() && !(await cp.locator("#bad").isVisible()) && (await cp.locator("#dev").textContent()).startsWith(nid) && openHref.startsWith("intent://connect?") && openHref.includes(";scheme=benchlink;package=io.github.angeeinstein.benchlink;") && openHref.includes(qp.get("key")) && !requested.some((u) => u.includes(qp.get("key"))),
-      `${openHref.slice(0, 60)} · ${requested.length} requests`);
-    await cp.goto(`${HUB}/connect#id=x`);
-    await cp.locator("#bad").waitFor({ timeout: 5000 }).catch(() => {}); // the page reloads for the new link
-    check("browser: an incomplete connect link says so (and offers no button)", await cp.locator("#bad").isVisible() && !(await cp.locator("#ok").isVisible()));
-    await droid.close();
+    check("browser: a new key says that a phone, scope or PC pairs again instead", /pairs again instead/.test(await mg.locator(".newkey").textContent()));
+    // the older connect links (a key in the link) are gone: devices pair instead
+    const old = await ap.request.get(`${HUB}/connect`);
+    check("browser: the old connect page is gone", old.status() === 404, String(old.status()));
     await mg.locator(".newkey button", { hasText: "Done" }).tap();
     await mg.locator(".keyrow.old button", { hasText: "Revoke" }).tap();
     check("browser: the older key can be revoked in the app", await until(async () => (await mg.locator(".keyrow").count()) === 1 && (await mg.textContent()).includes("Key revoked")));

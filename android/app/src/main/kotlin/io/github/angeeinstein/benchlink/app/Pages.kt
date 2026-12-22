@@ -52,7 +52,6 @@ class HomePage(a: MainActivity) : TabPage(a) {
             ui.add(c, ui.text("In the benchlink dashboard: Devices, + Add device. Scan its QR code with this phone's camera, " +
                 "or open its link here: the app asks before it pairs. The scope is paired by the setup script on a PC (ADB).", 14f, color = Ui.MUT))
             ui.add(c, ui.button("Paste a pairing link", primary = true) { a.pastePairingLink() })
-            ui.add(c, ui.button("Import a configuration file…") { a.pickConfig() })
             ui.add(col, c, 0)
             return ui.page(col)
         }
@@ -301,7 +300,6 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
             }
         }
         entry(ui, dev, "Pair with benchlink", "a pairing link from the dashboard (its QR code opens here by itself)") { a.pastePairingLink() }
-        entry(ui, dev, "Import a configuration file", "the older way, for example from a PC") { a.pickConfig() }
 
         // the dashboard: a tab in the app (optional), always the browser
         if (cfg != null) {

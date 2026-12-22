@@ -85,7 +85,7 @@ class MainActivity : Activity() {
         current = savedInstanceState?.getString("tab") ?: "home"
         savedInstanceState?.getString("sub")?.split('|')?.filter { it.isNotEmpty() }?.let { subs.addAll(it) }
         buildShell()
-        // a connect link's question that was open when the screen turned: asked again
+        // a pairing link's question that was open when the screen turned: asked again
         val pending = savedInstanceState?.getString("pending_link")
         if (pending != null) handleLinkUri(android.net.Uri.parse(pending))
         else if (savedInstanceState == null) handleLink(intent)
@@ -98,11 +98,12 @@ class MainActivity : Activity() {
     }
 
     /**
-     * A link from the dashboard (benchlink://connect?hub=…&id=…&key=…&type=phone): checked, then the
-     * app asks, saying which benchlink and which device, before it connects. Nobody can connect the
-     * app to a server of theirs by sending a link.
+     * A pairing link from the dashboard (benchlink://pair?…): checked, then the app asks, naming the
+     * benchlink and this phone's name there, before it pairs. Nobody can connect the app to a server
+     * of theirs by sending a link. The older connect links (benchlink://connect, a key in the link)
+     * are gone: the app says to pair instead.
      */
-    /** A connect link whose question is open (kept when the screen turns, until Connect or Cancel). */
+    /** A pairing link whose question is open (kept when the screen turns, until Connect or Cancel). */
     private var pendingLink: android.net.Uri? = null
     private var linkDialog: android.app.AlertDialog? = null
 
@@ -110,6 +111,10 @@ class MainActivity : Activity() {
         val uri = i?.data ?: return
         if (uri.scheme != "benchlink" || (uri.host != "connect" && uri.host != "pair")) return
         i.data = null // once: not again after the screen turns
+        if (uri.host == "connect") {
+            importResult("This is an older connect link: pair instead (dashboard: Devices, + Add device, Phone, tablet, scope or PC).", ok = false)
+            return
+        }
         handleLinkUri(uri)
     }
 
@@ -121,53 +126,8 @@ class MainActivity : Activity() {
             importResult("Not paired: ${e.message}", ok = false)
             return
         }
-        if (pairing != null) { askPair(uri, pairing); return }
-        val link = try {
-            io.github.angeeinstein.benchlink.core.ConnectLink.parse(uri.queryParameterNames.associateWith { uri.getQueryParameter(it) })
-        } catch (e: ConfigException) {
-            importResult("Not connected: ${e.message}", ok = false)
-            return
-        }
-        val text = if (Settings.hasConfig(this)) try { Settings.configFile(this).readText() } catch (e: java.io.IOException) { null } else null
-        val plan = io.github.angeeinstein.benchlink.core.ConnectLink.plan(text, link)
-        val host = link.hubUrl.substringAfter("://").substringBefore('/')
-        val phone = link.driver == "phone"
-        val msg = buildString {
-            append("benchlink: $host\nAs device: ${link.id} (${if (phone) "this phone" else if (link.driver == "usbtmc") "a USBTMC instrument at this phone" else "a USB instrument at this phone"})\n\n")
-            plan.replacesHub?.let { append("This app is connected to ${it.substringAfter("://").substringBefore('/')} now: that connection is replaced, and its devices stop here.\n\n") }
-            if (plan.replacesDevice) append("${link.id} is set up here already: it gets the new key.\n\n")
-            append("Only connect if you just created this device yourself in your benchlink dashboard.")
-            if (phone) append(" Nothing is shared until you switch it on in the app (This phone).")
-        }
-        pendingLink = uri
-        linkDialog?.dismiss()
-        linkDialog = android.app.AlertDialog.Builder(this)
-            .setTitle("Connect to benchlink?")
-            .setMessage(msg)
-            .setOnCancelListener { pendingLink = null }
-            .setPositiveButton("Connect") { _, _ ->
-                pendingLink = null
-                try {
-                    // another benchlink: nothing of what was shared before carries over; a device new to
-                    // this app starts with nothing shared; the same device with a new key keeps its choices
-                    Settings.install(this, plan.text) {
-                        if (plan.replacesHub != null) Settings.forgetChoices(this)
-                        else if (!plan.replacesDevice) Settings.forgetChoices(this, listOf(link.id))
-                    }
-                    importResult("Connected: ${link.id} to $host", ok = true)
-                    // the new device's tab, not a device's page that was open before
-                    subs.clear()
-                    current = when { phone -> "phone"; link.driver in Settings.USB_DRIVERS -> "instruments"; else -> "home" }
-                    rebuild()
-                    ensureCameraAccess()
-                } catch (e: ConfigException) {
-                    importResult("Not connected: ${e.message}", ok = false)
-                } catch (e: java.io.IOException) {
-                    importResult("Not connected: ${e.message}", ok = false)
-                }
-            }
-            .setNegativeButton("Cancel") { _, _ -> pendingLink = null }
-            .show()
+        if (pairing != null) askPair(uri, pairing)
+        else importResult("Not a benchlink pairing link: copy it again from the dashboard (Devices, + Add device).", ok = false)
     }
 
     /**
@@ -796,18 +756,6 @@ class MainActivity : Activity() {
         return if (deg == 0f) bmp else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(deg) }, true)
     }
 
-    /** Import configuration: the agent config downloaded from the dashboard, picked with Android's file picker. */
-    @Suppress("DEPRECATION") // startActivityForResult: the plain-Activity way, from Android 7 on
-    internal fun pickConfig() {
-        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/toml", "text/*", "application/octet-stream"))
-        try {
-            startActivityForResult(pick, PICK_CONFIG)
-        } catch (e: android.content.ActivityNotFoundException) {
-            importResult("This device has no file picker: hand the configuration over with the setup script (ADB).", ok = false)
-        }
-    }
-
     @Deprecated("the plain-Activity callback")
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -827,73 +775,14 @@ class MainActivity : Activity() {
             }
             return
         }
-        if (requestCode != PICK_CONFIG || resultCode != RESULT_OK || uri == null) return
-        val text = try {
-            contentResolver.openInputStream(uri)?.use { inp ->
-                // at most one byte more than allowed is read: a wrong, large file is refused without loading it
-                val buf = ByteArray(MAX_CONFIG_BYTES + 1)
-                var n = 0
-                while (n < buf.size) {
-                    val k = inp.read(buf, n, buf.size - n)
-                    if (k < 0) break
-                    n += k
-                }
-                if (n > MAX_CONFIG_BYTES) throw java.io.IOException("the file is larger than ${MAX_CONFIG_BYTES / 1024} KB: not an agent config")
-                String(buf, 0, n, Charsets.UTF_8)
-            } ?: throw java.io.IOException("cannot open the file")
-        } catch (e: Exception) {
-            importResult("Not imported: ${e.message}", ok = false)
-            return
-        }
-        importConfig(text)
-    }
-
-    /** A configuration's text (picked, or offered by the dashboard): checked, then imported, asking before it replaces one. */
-    internal fun importConfig(text: String) {
-        // checked before anything is replaced; the same checks as the setup script's
-        val cfg = try {
-            io.github.angeeinstein.benchlink.core.Config.parse(text, filesDir, env = { null }, defaultHost = Settings.THIS_INSTRUMENT)
-        } catch (e: ConfigException) {
-            importResult("Not imported: ${e.message}", ok = false)
-            return
-        }
-        val oldHub = try { if (Settings.hasConfig(this)) Settings.loadFile(this).hubUrl else null } catch (e: ConfigException) { null }
-        val apply = {
-            try {
-                // a configuration for another benchlink: what the phone shared before does not carry over
-                importResult("Imported: ${Settings.describe(Settings.install(this, text) { if (oldHub != null && oldHub != cfg.hubUrl) Settings.forgetChoices(this) })}", ok = true)
-                rebuild()
-                // a configuration that now has a camera device: ask for the camera right away, and the
-                // service may need camera access (Android 11+)
-                if (Settings.cameraDevices(this).isNotEmpty()) askForCamera()
-                else if (Settings.locationDevices(this).isNotEmpty()) askForLocation()
-                else if (Settings.microphoneDevices(this).isNotEmpty()) askForMicrophone()
-                ensureCameraAccess()
-            } catch (e: ConfigException) {
-                importResult("Not imported: ${e.message}", ok = false)
-            } catch (e: java.io.IOException) {
-                importResult("Not imported: ${e.message}", ok = false)
-            }
-        }
-        if (!Settings.hasConfig(this)) apply()
-        else android.app.AlertDialog.Builder(this)
-            .setTitle("Replace the configuration?")
-            .setMessage("New: ${Settings.describe(cfg)}\n\nThe current configuration is replaced and the agent restarts with the new one.")
-            .setPositiveButton("Replace") { _, _ -> apply() }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     // -- files the dashboard offers (DashboardWeb) -----------------------------------------------------
     /** A file waiting for Android's "save as": in the app's own storage, so it survives the app being ended meanwhile. */
     private fun pendingSave() = java.io.File(cacheDir, "pending-save.bin")
 
-    /**
-     * A file from the dashboard: a device's configuration can go straight into this app; any file can
-     * be saved where the owner chooses (Android's "save as", no storage permission needed).
-     */
+    /** A file from the dashboard: saved where the owner chooses (Android's "save as", no storage permission needed). */
     internal fun offerFile(name: String, mime: String, bytes: ByteArray) {
-        val text = if (bytes.size <= MAX_CONFIG_BYTES) String(bytes, Charsets.UTF_8) else ""
         val save = save@{
             // one file at a time waits for the picker (a leftover older than 10 minutes is stale)
             val waiting = pendingSave()
@@ -912,15 +801,7 @@ class MainActivity : Activity() {
                 toast(this, "Not saved: ${e.message}")
             }
         }
-        if (text.startsWith("# benchlink agent config")) {
-            android.app.AlertDialog.Builder(this)
-                .setTitle("A device's configuration")
-                .setMessage("$name\n\nImport it into this app (the app asks before it replaces anything), or save the file?")
-                .setPositiveButton("Import") { _, _ -> importConfig(text) }
-                .setNeutralButton("Save file") { _, _ -> save() }
-                .setNegativeButton("Cancel", null)
-                .show()
-        } else save()
+        save()
     }
 
     private fun importResult(text: String, ok: Boolean) {
@@ -941,13 +822,11 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        private const val PICK_CONFIG = 7
         private const val SAVE_FILE = 8
         private const val ASK_CAMERA = 1
         private const val ASK_NOTIFICATIONS = 2
         private const val ASK_LOCATION = 3
         private const val ASK_MICROPHONE = 5
         private const val ASK_BLUETOOTH = 6
-        private const val MAX_CONFIG_BYTES = 64 * 1024
     }
 }

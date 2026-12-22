@@ -161,8 +161,8 @@ def load(path: str | os.PathLike) -> Config:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise ConfigError(f"config file not found: {path}. Save the agent config downloaded from the dashboard there "
-                          "(Devices → + Add device → Download configuration file), or copy agent.example.toml and edit it") from None
+        raise ConfigError(f"config file not found: {path}. Pair this PC first (benchlink-agent pair <link>, the link from "
+                          "the dashboard: Devices → + Add device → Phone, tablet, scope or PC), or copy agent.example.toml and edit it") from None
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: {exc}") from None
     return from_dict(data, path.parent)

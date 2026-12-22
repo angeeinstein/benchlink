@@ -33,12 +33,8 @@ In the window:
   Pairing again with the same benchlink keeps the instruments and moves them to the new identity;
   with another benchlink the old file is kept as `agent.toml.bak`.
 - **Hub**: the URL of your benchlink (`wss://...`).
-- **Import device file…**: when you create a device (or a new key) in the dashboard, pick its
-  type and click **Download configuration file**. Importing that file adds the
-  device with its key, driver and the hub URL (for a device that already exists, only the key
-  is replaced). Delete the downloaded file afterwards: it holds the key.
-- **Devices**: or add one per instrument by hand. Device id and key come from the dashboard
-  (*Add device*, or *New key* on the device page). Pick the driver; for a scope enter its IP address, or tick
+- **Devices**: one per instrument. **Add to benchlink** gives it its id and key (above); a device
+  with a key of its own (dashboard: *With a device key*) can also be entered by hand. Pick the driver; for a scope enter its IP address, or tick
   **Use the built-in simulated scope** to test without hardware (no second program needed). The
   simulated power supply (`sim_psu`) needs no instrument at all. **Remote screen in the
   dashboard** relays the scope's own screen (its web control: only the screen stream and taps) to
@@ -149,7 +145,7 @@ can look at a screen while it debugs something.
    module (`rpicam-still` is preinstalled).
 2. `python benchlink-agent.pyzw cameras` (from a checkout: `python -m benchlink_agent cameras`)
    lists the cameras and the `device` value for each.
-3. In the dashboard create a device (e.g. `cam1`), choose *Camera* for the device file, or add:
+3. Add it in the agent window (*Add device*, driver `camera`, then *Add to benchlink*), or add:
 
    ```toml
    [[device]]
