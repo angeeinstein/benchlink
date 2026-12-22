@@ -188,7 +188,8 @@ received; a reconnect with a different manifest replaces it.
 **Requests during a reconnect.** A device that changes its network connects again while the hub still
 thinks the old connection is alive. A request sent into the old connection gets no answer there. When
 the new connection has its `welcome`, the hub sends such a request once more, with a new `id` and the
-time that is left, if its action is not `mutating` and the new manifest has it with the same access.
+time that is left, if its action is not `mutating` and the caller may still run it (the new manifest and the owner's
+settings as they are then).
 Any other request (a `mutating` action, `scpi`) fails with an error that says it may or may not have run.
 
 Every device **must** implement the action `emergency_stop` and list it in `actions` with

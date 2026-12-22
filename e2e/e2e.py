@@ -1177,6 +1177,7 @@ def main() -> int:
     # request is on its way. Reading actions go to the new connection; what changes something is not repeated
     m2 = dict(manifest, actions=manifest["actions"] + [
         {"name": "get_info", "description": "", "input_schema": {"type": "object"}, "mutating": False},
+        {"name": "blocked", "description": "", "input_schema": {"type": "object"}, "mutating": False, "category": "camera"},
         {"name": "press", "description": "", "input_schema": {"type": "object"}, "mutating": True}])
     hello = json.dumps({"type": "hello", "protocol": 1, "device_id": "esp32-test", "agent_version": "esp", "key": key2, "manifest": m2})
 
@@ -1186,7 +1187,7 @@ def main() -> int:
             if m.get("type") == "request":
                 return m
 
-    for action in ("get_info", "press"):
+    for action in ("get_info", "blocked", "press"):
         with wsc.connect(ws_url + "?device_id=esp32-test", proxy=None) as c1:
             c1.send(hello)
             c1.recv(timeout=5)
@@ -1194,6 +1195,8 @@ def main() -> int:
             t = threading.Thread(target=lambda a=action: answer.update(r=mcp.tool("call", device_id="esp32-test", action=a)))
             t.start()
             first = request_of(c1)
+            if action == "blocked":  # the owner takes it away while the request is on its way
+                jpost(admin, "/dashboard/api/device/esp32-test/access", csrf, {"action": "blocked", "access": "none"})
             with wsc.connect(ws_url + "?device_id=esp32-test", proxy=None) as c2:
                 c2.send(hello)
                 order = [json.loads(c2.recv(timeout=10))["type"]]
@@ -1203,6 +1206,10 @@ def main() -> int:
                     t.join(20)
                     check("a reading action on its way when the device reconnects is answered by the new connection (after its welcome)",
                           order == ["welcome"] and again["action"] == "get_info" and again["id"] != first["id"] and "still here" in text_of(answer["r"]), str(answer)[:300])
+                elif action == "blocked":
+                    t.join(20)
+                    check("a reading action the owner blocked meanwhile is not sent to the new connection",
+                          "was not sent again" in text_of(answer["r"]) and "cannot be run" in text_of(answer["r"]), str(answer)[:300])
                 else:
                     t.join(20)
                     check("an action that changes something is not repeated: the error says that it may have run",
