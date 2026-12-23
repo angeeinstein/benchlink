@@ -30,7 +30,7 @@ data class VideoMode(val w: Int, val h: Int, val fps: Int, val highSpeed: Boolea
 /** A video that was taken: when each of its frames was (seconds since the first), and its size as shown (upright). */
 class VideoTaken(val timesS: DoubleArray, val w: Int, val h: Int)
 
-/** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it, [manual] what can be set by hand, [video] how it films. [zoom]: a telephoto lens, reached by zooming the camera with the same [id]. */
+/** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it, [manual] what can be set by hand, [video] how it films. [zoom]: a telephoto lens behind the camera with the same [id], and the zoom that reaches it. */
 data class CameraInfo(val id: String, val name: String, val details: JsonObject = JsonObject(emptyMap()), val manual: CameraManual = CameraManual(), val video: List<VideoMode> = emptyList(), val zoom: Double? = null)
 
 /**
@@ -249,7 +249,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                     shotProperties(this)
                     if ("series" in source.features) {
                         putJsonObject("count") { put("type", "integer"); put("minimum", 1); put("maximum", MAX_SERIES); put("description", "several pictures in one answer (a display over time)") }
-                        putJsonObject("interval_s") { put("type", "number"); put("minimum", 0); put("maximum", 60); put("description", "seconds between them (default 2); count × interval_s plus about 2 s each (up to 5 s with the exposure by hand) must fit timeout_ms") }
+                        putJsonObject("interval_s") { put("type", "number"); put("minimum", 0); put("maximum", 60); put("description", "seconds between them (default 2); count × interval_s plus about 2 s each (up to 5 s with the exposure by hand or a telephoto lens) must fit timeout_ms") }
                     }
                 }
                 put("additionalProperties", false)

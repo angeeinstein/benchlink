@@ -63,14 +63,19 @@ class LensesTest {
     }
 
     /** A phone that changes to its lens from the zoom [from] on; what it was asked for. */
-    private class Phone(val from: Double?, val tells: Boolean = true) {
+    private class Phone(var from: Double?, val tells: Boolean = true) {
         val search = LensSearch()
         val asked = mutableListOf<Double>()
+        /** The one zoom that brings the lens for once, whatever [from] says. */
+        var only: Double? = null
+        /** How long the lens was waited for, each time. */
+        val waited = mutableListOf<Long>()
         fun take(nowMs: Long = 0, base: Double = 2.8, most: Double = 10.0): Double {
             asked.clear()
+            waited.clear()
             asked += search.zoom("back_3x", base)
             kotlinx.coroutines.runBlocking {
-                search.search("back_3x", base, most, nowMs, { asked += search.zoom("back_3x", base) }) { if (!tells) null else from != null && asked.last() >= from }
+                search.search("back_3x", base, most, nowMs, { asked += search.zoom("back_3x", base) }) { ms -> waited += ms; if (!tells) null else only?.let { asked.last() == it } ?: (from?.let { asked.last() >= it } == true) }
             }
             return search.zoom("back_3x", base)
         }
@@ -83,6 +88,42 @@ class LensesTest {
         assertEquals(3.1, p.take(5))
         assertEquals(listOf(3.1), p.asked)
         assertEquals(2.8, Phone(2.5).take())
+    }
+
+    /** A camera that has just started uses its main lens first: a picture taken at once would come from that one. */
+    @Test fun theLensIsWaitedForAlsoWhenItsZoomIsKnown() {
+        val p = Phone(3.0)
+        p.take()
+        p.take(5)
+        assertEquals(listOf(1000L), p.waited)
+        // the phone wants more zoom than last time (another distance, less light)
+        p.from = 3.3
+        assertEquals(3.4, p.take(20))
+        assertEquals(listOf(3.1, 2.8, 3.4), p.asked)
+    }
+
+    @Test fun aKnownZoomIsKeptWhereTheLensIsNotUsedForOnce() {
+        val p = Phone(3.0)
+        p.take()
+        p.from = null
+        assertEquals(3.1, p.take(10))
+        assertEquals(listOf(3.1, 2.8, 3.4, 3.8, 3.1), p.asked)
+        // for a while only waited for, not searched
+        p.take(5_000)
+        assertEquals(listOf(3.1) to listOf(1000L), p.asked.toList() to p.waited.toList())
+        p.from = 3.0
+        assertEquals(3.1, p.take(6_000))
+        // in use again: the next miss is searched for at once
+        p.from = 3.3
+        assertEquals(3.4, p.take(7_000))
+    }
+
+    @Test fun aLensKnownToBeOfNoUseNowIsNotSearchedFor() {
+        val p = Phone(3.0)
+        p.search.skip("back_3x", 0)
+        assertEquals(2.8, p.take(5_000))
+        assertEquals(emptyList(), p.waited)
+        assertEquals(3.1, p.take(10_000))
     }
 
     @Test fun aLensThatIsNotUsedLeavesTheZoomAndIsTriedAgainLater() {
@@ -103,5 +144,65 @@ class LensesTest {
         val p = Phone(null, tells = false)
         assertEquals(2.8, p.take())
         assertEquals(listOf(2.8), p.asked)
+    }
+
+    @Test fun aHigherZoomIsGivenUpAgainWhereALowerOneWillDo() {
+        val p = Phone(3.3)
+        assertEquals(3.4, p.take())
+        p.from = 3.0
+        assertEquals(3.4, p.take(20))
+        // missed once at 3.4: looked for from the lowest on
+        p.only = 3.1
+        assertEquals(3.1, p.take(40))
+        assertEquals(listOf(3.4, 2.8, 3.1), p.asked)
+    }
+
+    /** Takes pictures as the app does: by the lens itself ([broken]: how that fails), else by zoom. */
+    private class App(var broken: Exception? = null) {
+        val lens = DirectLens()
+        var tried = 0
+        fun take(nowMs: Long, name: String = "back_5x:picture", why: (Exception) -> DirectLens.Why? = { if (it is java.io.IOException) DirectLens.Why.valueOf(it.message!!) else null }): String {
+            tried = 0
+            return kotlinx.coroutines.runBlocking { lens.first(name, { nowMs }, { tried++; broken?.let { throw it }; "direct" }, why) { "zoom" } }
+        }
+    }
+
+    @Test fun aLensThePhoneRefusesIsReachedByZoomAndNotAskedForAWhile() {
+        assertEquals("direct", App().take(0))
+        val a = App(java.io.IOException("REFUSED"))
+        assertEquals("zoom" to 1, a.take(0) to a.tried)
+        assertEquals("zoom" to 0, a.take(DirectLens.LONG_MS - 1) to a.tried)
+        // its video is another matter
+        a.broken = null
+        assertEquals("direct", a.take(1, "back_5x:video"))
+        assertEquals("direct", a.take(DirectLens.LONG_MS))
+    }
+
+    @Test fun aLensWithoutFocusIsSoonTriedAgain() {
+        val a = App(java.io.IOException("UNFOCUSED"))
+        for (t in listOf(0L, DirectLens.SHORT_MS, 2 * DirectLens.SHORT_MS)) assertEquals("zoom" to 1, a.take(t) to a.tried)
+        assertEquals("zoom" to 0, a.take(3 * DirectLens.SHORT_MS - 1) to a.tried)
+    }
+
+    @Test fun aCameraThatFailsTwiceBecauseOfTheLensIsSparedIt() {
+        val a = App(java.io.IOException("CAMERA"))
+        val again = DirectLens.SHORT_MS
+        assertEquals("zoom", a.take(0))
+        // it had been another app: forgotten
+        a.broken = null
+        assertEquals("direct", a.take(again))
+        a.broken = java.io.IOException("CAMERA")
+        assertEquals("zoom", a.take(again))
+        assertEquals("zoom" to 1, a.take(2 * again) to a.tried)
+        assertEquals("zoom" to 0, a.take(3 * again) to a.tried)
+    }
+
+    @Test fun aFailureThatIsNotTheLenssStandsAndLeavesNoTrace() {
+        val a = App(IllegalStateException("its frames were in use already"))
+        assertEquals("its frames were in use already", kotlin.test.assertFailsWith<IllegalStateException> { a.take(0) }.message)
+        a.broken = kotlinx.coroutines.CancellationException("stopped")
+        kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> { a.take(0) { DirectLens.Why.REFUSED } }
+        a.broken = null
+        assertEquals("direct", a.take(0))
     }
 }
