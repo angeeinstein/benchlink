@@ -19,7 +19,7 @@ import kotlinx.coroutines.withContext
  */
 class PhoneAudioOut(private val ctx: Context) : AudioSink {
     override val backend = "android"
-    override val model = "${Build.MANUFACTURER} ${Build.MODEL} audio output"
+    override val model = "${Build.MANUFACTURER} ${Build.MODEL}"
     private val am = ctx.service<AudioManager>(Context.AUDIO_SERVICE)
 
     override suspend fun play(rate: Int, seconds: Double, output: String, onRoute: (String) -> Unit, fill: (ShortArray) -> Int, shouldStop: () -> Boolean) = withContext(Dispatchers.IO) {

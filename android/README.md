@@ -104,7 +104,9 @@ agent pushes the file with adb.
 **Camera** (an old phone as a bench camera, Android 5 or later, trait `camera/1`): the phone's feature
 `camera` (options in `[device.options.camera]`). `capture` takes one JPEG
 with Android's camera API and `get_info` lists the phone's cameras, named by where they face:
-`back`, `front`, `back2`, ... (with Android's id, the largest size and the focal length). The
+`back`, `front`, `back2`, ... (with Android's id, the largest size and the focal length), and the
+telephoto lenses behind them as `back_3x`, `back_5x`, ... (from Android 11 on, where the phone reaches
+them by zoom; no high-speed video or `measure_flicker` with them). The
 picture's pixels come upright (the app turns them; many phones only mark the turn in EXIF), so its
 width and height in the result are as shown. A `capture` with only `width` or only `height` keeps the
 default size's aspect ratio. Options:

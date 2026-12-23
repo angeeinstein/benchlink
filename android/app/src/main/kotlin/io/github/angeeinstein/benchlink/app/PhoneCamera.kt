@@ -30,6 +30,8 @@ import io.github.angeeinstein.benchlink.core.CameraManual
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Crop
 import io.github.angeeinstein.benchlink.core.Flicker
+import io.github.angeeinstein.benchlink.core.Lens
+import io.github.angeeinstein.benchlink.core.Telephoto
 import io.github.angeeinstein.benchlink.core.RowFrame
 import io.github.angeeinstein.benchlink.core.RowFrames
 import io.github.angeeinstein.benchlink.core.SheetLayout
@@ -63,7 +65,7 @@ import kotlin.coroutines.resumeWithException
  */
 class PhoneCamera(private val ctx: Context, private val deviceId: String) : CameraSource {
     override val backend = "android"
-    override val model = "${Build.MANUFACTURER} ${Build.MODEL} camera"
+    override val model = "${Build.MANUFACTURER} ${Build.MODEL}"
     override val chosenCamera: String? get() = Settings.camera(ctx, deviceId)
     override val chosenRotation: Int? get() = Settings.rotation(ctx, deviceId)
     private val mgr = ctx.service<CameraManager>(Context.CAMERA_SERVICE)!!
@@ -72,13 +74,17 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     override fun cameras(): List<CameraInfo> = list(ctx)
 
     override fun hardware(): JsonObject = buildJsonObject {
-        for (c in cameras()) {
+        val all = cameras()
+        for (c in all) {
+            // a telephoto lens is listed with its camera
+            if (c.zoom != null) continue
             val ch = try { mgr.getCameraCharacteristics(c.id) } catch (e: Exception) { continue }
-            put(c.name, facts(ch))
+            put(c.name, facts(ch, all.filter { it.id == c.id && it.zoom != null }))
         }
     }
 
-    private fun facts(ch: CameraCharacteristics): JsonObject = buildJsonObject {
+    /** [teles]: the telephoto lenses of this camera that are offered as cameras. */
+    private fun facts(ch: CameraCharacteristics, teles: List<CameraInfo>): JsonObject = buildJsonObject {
         val caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toSet().orEmpty()
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         fun size(s: Size) = JsonPrimitive("${s.width}x${s.height}")
@@ -120,6 +126,9 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 }
             }
         }
+        if (Build.VERSION.SDK_INT >= 30) ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { r ->
+            putJsonArray("zoom") { add(JsonPrimitive(r.lower)); add(JsonPrimitive(r.upper)) }
+        }
         if (Build.VERSION.SDK_INT >= 28) ch.physicalCameraIds.takeIf { it.isNotEmpty() }?.let { ids ->
             // the lenses behind one camera, which the phone switches between
             putJsonArray("lenses") {
@@ -129,6 +138,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         put("android_id", id)
                         p.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.let { put("focal_length_mm", it) }
                         p.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)?.let { put("sensor_pixels", size(it)) }
+                        teles.firstOrNull { it.lensId == id }?.let { put("camera", it.name) }
                     })
                 }
             }
@@ -302,8 +312,9 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         mgr.getCameraCharacteristics(camera.id).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
     } catch (e: Exception) { 0 }
 
-    /** A fixed focus (metres) and exposure (EV) on a request, where this camera has them. */
-    private fun applyShot(b: CaptureRequest.Builder, ch: CameraCharacteristics, shot: Shot) {
+    /** The camera's telephoto lens (by zoom), and a fixed focus (metres) and exposure (EV) on a request, where this camera has them. */
+    private fun applyShot(b: CaptureRequest.Builder, ch: CameraCharacteristics, camera: CameraInfo, shot: Shot) {
+        if (camera.zoom != null && Build.VERSION.SDK_INT >= 30) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, camera.zoom!!.toFloat())
         shot.focusM?.let { m ->
             // 0 or none: a fixed-focus camera, nothing to set
             val nearest = ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
@@ -344,13 +355,26 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         return ByHand.of(shot, camera.manual, seen?.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { it / 1e6 }, seen?.get(CaptureResult.SENSOR_SENSITIVITY)?.let { it * boost / 100.0 })
     }
 
+    /**
+     * Whose lens took a picture that was to come from a telephoto lens: the phone enlarges another
+     * lens's picture where the telephoto lens cannot focus that near or has too little light.
+     */
+    private fun lensUsed(t: CaptureResult, camera: CameraInfo): String? {
+        if (camera.zoom == null || Build.VERSION.SDK_INT < 29) return null
+        val id = t.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) ?: return null
+        if (id == camera.lensId) return camera.name
+        val all = cameras()
+        return (all.firstOrNull { it.lensId == id } ?: all.firstOrNull { it.id == camera.id && it.zoom == null })?.name
+    }
+
     /** How a picture was exposed, as the camera reports it (older phones report nothing). */
-    private fun exposedAs(t: CaptureResult, h: ByHand?): JsonObject = buildJsonObject {
+    private fun exposedAs(t: CaptureResult, h: ByHand?, camera: CameraInfo): JsonObject = buildJsonObject {
         t.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { put("exposure_ms", Math.round(it / 1e3) / 1e3) }
         t.get(CaptureResult.SENSOR_SENSITIVITY)?.let { put("iso", it) }
         // dioptres; 0: far away
         t.get(CaptureResult.LENS_FOCUS_DISTANCE)?.takeIf { it > 0f }?.let { put("focus_m", Math.round(1000.0 / it) / 1000.0) }
         h?.offEv?.takeIf { kotlin.math.abs(it) > 0.3 }?.let { put("brightness_ev", Math.round(it * 10) / 10.0) }
+        lensUsed(t, camera)?.let { put("lens", it) }
     }
 
     /** The flash LED steadily on for this request (exposure set automatically, without the flash's own flash). */
@@ -417,7 +441,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     val warm = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(previewReader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                        applyShot(this, ch, shot)
+                        applyShot(this, ch, camera, shot)
                         if (light) torchOn(this)
                     }.build()
                     val newest = Newest()
@@ -443,7 +467,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         addTarget(jpegReader.surface)
                         set(CaptureRequest.JPEG_QUALITY, quality.coerceIn(1, 100).toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, (sensor + rotation) % 360)
-                        applyShot(this, ch, shot)
+                        applyShot(this, ch, camera, shot)
                         if (light) torchOn(this)
                         hand?.let { expose(this, it) }
                     }.build()
@@ -451,7 +475,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     session.stopRepeating()
                     session.capture(still, object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, t: TotalCaptureResult) {
-                            report.complete(exposedAs(t, hand))
+                            report.complete(exposedAs(t, hand, camera))
                         }
 
                         override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
@@ -566,7 +590,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     fun request(lock: Boolean, hand: ByHand?) = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(reader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                        applyShot(this, ch, shot)
+                        applyShot(this, ch, camera, shot)
                         // a light switched on with set_light stays on while watching (the camera switches the torch off when opened)
                         if (light || torch[camera.id] == true) torchOn(this)
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
@@ -650,7 +674,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         addTarget(reader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                         if (fps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
-                        applyShot(this, ch, shot)
+                        applyShot(this, ch, camera, shot)
                         if (light || torch[camera.id] == true) torchOn(this)
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
                         hand?.let { expose(this, it) }
@@ -838,7 +862,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         addTarget(writer.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                         if (fps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
-                        applyShot(this, ch, shot)
+                        applyShot(this, ch, camera, shot)
                         if (light || torch[camera.id] == true) torchOn(this)
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
                         hand?.let { expose(this, it) }
@@ -1097,6 +1121,36 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             return out
         }
 
+        /** Android's id of the lens a telephoto camera stands for. */
+        private val CameraInfo.lensId: String? get() = (details["lens_id"] as? JsonPrimitive)?.content
+
+        private fun lens(id: String, ch: CameraCharacteristics): Lens? {
+            val f = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return null
+            val s = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
+            return Lens(id, f.toDouble(), s.width.toDouble(), s.height.toDouble())
+        }
+
+        /**
+         * The telephoto lenses behind the camera [c], as cameras of their own: Android gives apps many phones'
+         * further lenses only through the main camera, by its zoom (from Android 11 on). High-speed video and
+         * the time per row are the main lens's, so those are not offered.
+         */
+        private fun telephoto(mgr: CameraManager, c: CameraInfo, ch: CameraCharacteristics, listed: Set<String>): List<CameraInfo> {
+            if (Build.VERSION.SDK_INT < 30) return emptyList()
+            val most = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper ?: return emptyList()
+            val main = lens(c.id, ch) ?: return emptyList()
+            val lenses = ch.physicalCameraIds.mapNotNull { id -> try { lens(id, mgr.getCameraCharacteristics(id)) } catch (e: Exception) { null } }
+            return Telephoto.of(main, lenses, listed, most.toDouble()).map { t ->
+                CameraInfo(c.id, "${c.name}_${t.label}", buildJsonObject {
+                    for ((k, v) in c.details) put(k, v)
+                    put("focal_length_mm", JsonArray(listOf(JsonPrimitive(t.lens.focalMm.toFloat()))))
+                    put("lens_id", t.lens.id)
+                    put("telephoto", t.zoom)
+                }, c.manual.copy(rowTime = false), c.video.filter { !it.highSpeed }, t.zoom)
+            }
+        }
+
+        /** Every camera, then the telephoto lenses behind them. */
         fun list(ctx: Context): List<CameraInfo> {
             val mgr = ctx.service<CameraManager>(Context.CAMERA_SERVICE) ?: return emptyList()
             val ids = try {
@@ -1105,6 +1159,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 return emptyList()
             }
             val count = HashMap<String, Int>()
+            val teles = ArrayList<CameraInfo>()
             return ids.mapNotNull { id ->
                 val ch = try {
                     mgr.getCameraCharacteristics(id)
@@ -1127,8 +1182,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     biggest?.let { put("max_size", JsonArray(listOf(JsonPrimitive(it.width), JsonPrimitive(it.height)))) }
                     if (focal.isNotEmpty()) put("focal_length_mm", JsonArray(focal.map { JsonPrimitive(it) }))
                     put("light", ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true)
-                }, manual(ch), videoModes(ch))
-            }
+                }, manual(ch), videoModes(ch)).also { teles += telephoto(mgr, it, ch, ids.toSet()) }
+            } + teles
         }
 
         /** The largest size within maxW × maxH, else the smallest the camera has. */
