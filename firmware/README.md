@@ -43,7 +43,7 @@ dependencies:
   benchlink:
     git: https://github.com/angeeinstein/benchlink.git
     path: firmware/benchlink
-    version: firmware-v0.3.0   # a tag: a newer library never changes your build unnoticed
+    version: firmware-v0.5.0   # a tag: a newer library never changes your build unnoticed
 ```
 
 Then `PRIV_REQUIRES benchlink` in your component's `CMakeLists.txt`, as below. To move to a newer
@@ -169,6 +169,11 @@ What the library does for you:
   `label`, per argument `widget` and `step`).
 - **Arguments are checked** (types, ranges, required, unknown arguments, choices) before your
   handler runs.
+- **Structured arguments**: `.array("steps", R"({"type":"array","items":{...}})")` and `.object(...)`
+  take a JSON schema, which AI agents and the dashboard get as it is; the handler loops over
+  `a.array("steps")` and checks what is in it.
+- **Who asked**: `r.by().name()` ("Claude", or a person's login) for the device's own log. The hub has
+  checked the access already; never decide anything on it.
 - **Answers**: `r.text(...)`, `r.json()["key"] = value`, `r.image(data, len)`, `r.largeText(...)`,
   `r.error("why")`. Large answers go out in chunks without copying (the data must stay valid
   until `send()` returns; between the chunks the library handles incoming messages, so an
@@ -187,7 +192,9 @@ What the library does for you:
 - **Telemetry**: channels sampled on your interval, sent in batches at the hub's interval, with
   the time taken from the hub (no NTP needed), only if the hub offers telemetry.
 - **Events**: `bl.event("limit_refused", "12 V is above the limit", benchlink::Level::Warning)`,
-  kept while offline (the last 16).
+  kept while offline (the last 16). `clears` as the last argument names earlier events that this one
+  resolves, so an alarm does not stay on the dashboard: `bl.event("protection_reset", "reset",
+  benchlink::Level::Info, {"protection_tripped"})`.
 - `bl.status()` gives a line for a display or the serial console.
 
 ## Examples

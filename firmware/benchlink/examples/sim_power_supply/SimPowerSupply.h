@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <string>
+#include <vector>
 
 #include "benchlink/Device.h"
 
@@ -51,6 +53,14 @@ class SimPowerSupply {
         .handler([this](benchlink::Args& a, benchlink::Reply& r) { startRamp(a, r); })
         .onCancel([this](benchlink::Reply&) { ramping_ = false; });
 
+    bl.action("run_profile", "Hold a list of voltages one after the other, then answer. The output must be on; ends early on emergency_stop.")
+        .mutating()
+        .ui("Output")
+        .order(3)
+        .array("steps", R"({"type":"array","minItems":1,"maxItems":20,"description":"Voltages and how long to hold each","items":{"type":"object","properties":{"voltage_v":{"type":"number","minimum":0,"maximum":60},"seconds":{"type":"number","minimum":0.1,"maximum":60}},"required":["voltage_v","seconds"],"additionalProperties":false}})").required()
+        .handler([this](benchlink::Args& a, benchlink::Reply& r) { startProfile(a, r); })
+        .onCancel([this](benchlink::Reply&) { steps_.clear(); });
+
     bl.action("get_limits", "Hard limits enforced by the supply on every setpoint, and the hardware maximum.")
         .ui("Limits")
         .order(0)
@@ -80,7 +90,8 @@ class SimPowerSupply {
         .handler([this](benchlink::Args&, benchlink::Reply& r) {
           bool was = tripped_;
           tripped_ = false;
-          if (was) bl_->event("protection_reset", "protection reset", benchlink::Level::Info);
+          // clears: the dashboard no longer shows the trip as the supply's alert
+          bl_->event("protection_reset", ("protection reset" + by(r)).c_str(), benchlink::Level::Info, {"protection_tripped"});
           JsonObject d = r.json();
           d["reset"] = was ? "SCP" : nullptr;
           d["enabled"] = enabled_;
@@ -124,6 +135,7 @@ class SimPowerSupply {
     // answer, the library reports that by itself: nobody is told that the stop worked.
     bl.onEmergencyStop([this](benchlink::Reply& r) {
       safeState();
+      bl_->event("stopped", ("emergency stop" + by(r)).c_str(), benchlink::Level::Warning);
       stop_ = r.defer();
       stopAt_ = clock_();
     });
@@ -135,6 +147,7 @@ class SimPowerSupply {
     measure();  // trips the protection on a short circuit
     // what was read back decides, not that the "off" was sent
     if (stop_.active() && link_ && !enabled_ && clock_() - stopAt_ >= kReadBackMs) stop_.text("output off, confirmed"), stop_.send();
+    runProfile();
     if (!ramping_) return;
     if (!ramp_.active()) {  // cancelled by the hub or the connection dropped: stop where it is
       ramping_ = false;
@@ -159,8 +172,15 @@ class SimPowerSupply {
     const char* mode;
   };
 
+  /** For the event list: ", by Claude", or nothing when the hub did not say. */
+  static std::string by(const benchlink::Reply& r) {
+    std::string who = r.by().name();
+    return who.empty() ? "" : ", by " + who;
+  }
+
   void safeState() {
     ramping_ = false;  // the library ends the ramp's request (emergency stop, connection lost)
+    steps_.clear();
     if (link_) switchOff();
     else offPending_ = true;
   }
@@ -177,6 +197,12 @@ class SimPowerSupply {
   void stopRamp(const char* why) {
     ramping_ = false;
     if (ramp_.active()) ramp_.error(why);
+  }
+
+  void stopProfile(const char* why) {
+    if (steps_.empty()) return;
+    steps_.clear();
+    if (profile_.active()) profile_.error(why);
   }
 
   Meas measure() {
@@ -237,6 +263,7 @@ class SimPowerSupply {
     if (a.boolean("enabled") && tripped_) return r.error("protection tripped (SCP): a person must reset it in the dashboard (reset_protection) first");
     if (a.has("voltage_v")) {
       if (ramping_) stopRamp("replaced by a new voltage setpoint (set_output)");
+      stopProfile("replaced by a new voltage setpoint (set_output)");
       vSet_ = a.number("voltage_v");
     }
     if (a.has("current_a")) iSet_ = a.number("current_a");
@@ -249,12 +276,53 @@ class SimPowerSupply {
     double target = a.number("target_v");
     if (target > vMax_) return (void)refuse(r, "voltage", target, "V", vMax_);
     if (ramping_ && ramp_.active()) ramp_.error("replaced by a new ramp");
+    stopProfile("replaced by a ramp");
     rampFrom_ = vSet_;
     rampTarget_ = target;
     rampStart_ = clock_();
     rampMs_ = a.number("seconds") * 1000.0;
     ramping_ = true;
     ramp_ = r.defer();  // answered from loop() when the ramp is done
+  }
+
+  // the library has checked that steps is a list; what is in it is checked here
+  void startProfile(benchlink::Args& a, benchlink::Reply& r) {
+    if (!link_) return r.error("the supply does not answer: nothing was changed");
+    if (!enabled_) return r.error("the output is off: switch it on with set_output first");
+    std::vector<Step> steps;
+    for (JsonVariantConst s : a.array("steps")) {
+      if (!s["voltage_v"].is<double>() || !s["seconds"].is<double>()) return r.error("every step needs voltage_v and seconds");
+      Step step{s["voltage_v"].as<double>(), s["seconds"].as<double>()};
+      if (step.v > vMax_) return (void)refuse(r, "voltage", step.v, "V", vMax_);
+      if (step.v < 0 || step.s < 0.1 || step.s > 60) return r.error("a step is 0 V or more, for 0.1 to 60 s");
+      steps.push_back(step);
+    }
+    if (steps.empty() || steps.size() > 20) return r.error("give 1 to 20 steps");
+    if (!steps_.empty() && profile_.active()) profile_.error("replaced by a new profile");
+    if (ramping_) stopRamp("replaced by a profile");
+    steps_ = steps;
+    profileCount_ = steps.size();
+    vSet_ = steps_[0].v;
+    stepStart_ = clock_();
+    profile_ = r.defer();
+  }
+
+  void runProfile() {
+    if (steps_.empty()) return;
+    if (!enabled_) {  // tripped or switched off
+      steps_.clear();
+      if (profile_.active()) profile_.error("the output was switched off during the profile");
+      return;
+    }
+    if (clock_() - stepStart_ < steps_[0].s * 1000) return;
+    steps_.erase(steps_.begin());
+    stepStart_ = clock_();
+    if (!steps_.empty()) {
+      vSet_ = steps_[0].v;
+      return;
+    }
+    profile_.json()["steps_done"] = profileCount_;
+    profile_.send();
   }
 
   void setLimits(benchlink::Args& a, benchlink::Reply& r) {
@@ -286,5 +354,12 @@ class SimPowerSupply {
   bool ramping_ = false;
   double rampFrom_ = 0, rampTarget_ = 0, rampMs_ = 1;
   uint32_t rampStart_ = 0;
+  struct Step {
+    double v, s;
+  };
+  std::vector<Step> steps_;  // still to do, the first one is held now
+  size_t profileCount_ = 0;
+  uint32_t stepStart_ = 0;
+  benchlink::Reply profile_;
   benchlink::Reply ramp_;
 };

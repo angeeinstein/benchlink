@@ -131,10 +131,10 @@ class Hub:
             except asyncio.TimeoutError:
                 pass
 
-    async def send_request(self, action, args=None, timeout_ms=10000):
+    async def send_request(self, action, args=None, timeout_ms=10000, by=None):
         self.n += 1
         rid = f"h-{self.n}"
-        await self.ws.send(json.dumps({"type": "request", "id": rid, "action": action, "args": args or {}, "timeout_ms": timeout_ms}))
+        await self.ws.send(json.dumps({"type": "request", "id": rid, "action": action, "args": args or {}, "timeout_ms": timeout_ms, **({"by": by} if by else {})}))
         return rid
 
     async def call(self, action, args=None, timeout=5.0):
@@ -231,6 +231,32 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("missing required argument 'seconds'", r["error"])
         r = await h.call("calibrate")
         self.assertFalse(r["ok"])
+
+    async def test_a_list_of_steps_as_an_argument(self):
+        h = self.hub
+        spec = next(a for a in h.hello["manifest"]["actions"] if a["name"] == "run_profile")
+        self.assertEqual(spec["input_schema"]["properties"]["steps"]["items"]["required"], ["voltage_v", "seconds"])
+        await h.call("set_output", {"enabled": True})
+        for steps, part in (("5", "must be an array"), ({"voltage_v": 1}, "must be an array"), ([], "1 to 20"), ([{"voltage_v": 1}], "voltage_v and seconds"), ([{"voltage_v": 30, "seconds": 1}], "hard limit")):
+            r = await h.call("run_profile", {"steps": steps})
+            self.assertFalse(r["ok"], steps)
+            self.assertIn(part, r["error"])
+        t0 = time.monotonic()
+        r = await h.call("run_profile", {"steps": [{"voltage_v": 2, "seconds": 0.2}, {"voltage_v": 3, "seconds": 0.3}]})
+        self.assertEqual(self.data(r)["steps_done"], 2)
+        self.assertGreater(time.monotonic() - t0, 0.45)
+        self.assertEqual(self.data(await h.call("get_status"))["outputs"][0]["v_set"], 3)
+
+    async def test_events_say_who_asked(self):
+        h = self.hub
+        rid = await h.send_request("emergency_stop", by={"source": "mcp", "user": "alice", "client": "Claude"})
+        await h.response(rid)
+        ev = await h.wait_for(lambda m: m.get("name") == "stopped")
+        self.assertEqual(ev["data"]["message"], "emergency stop, by Claude")
+        await h.response(await h.send_request("reset_protection", by={"source": "dashboard", "user": "alice"}))
+        ev = await h.wait_for(lambda m: m.get("name") == "protection_reset")
+        self.assertEqual(ev["data"]["message"], "protection reset, by alice")
+        self.assertEqual(ev["clears"], ["protection_tripped"])
 
     async def test_ramp_answers_later(self):
         h = self.hub

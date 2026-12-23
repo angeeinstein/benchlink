@@ -34,6 +34,8 @@ class IdfPlatform : public Platform {
   void sleepMs(uint32_t ms) override;
   Stream& stream() override { return stream_; }
   void log(LogLevel level, const char* msg) override;
+  void* bigAlloc(size_t n) override;
+  void* bigRealloc(void* p, size_t n) override;
   IdfStream& idfStream() { return stream_; }
 
  private:

@@ -18,7 +18,7 @@ class SensorExample {
   double humidity() const { return humidityAt(clock_()); }
 
   void setup(benchlink::Device& bl) {
-    bl.describe("sensor", "Temperature and humidity sensor (simulated values)").vendor("benchlink").model("sensor example");
+    bl.describe("sensor", "Temperature and humidity sensor (simulated values)").vendor("benchlink").model("sensor example").outputs(false);  // it switches nothing: no STOP button
     bl.trait("telemetry/1");
 
     bl.action("read", "Current temperature (°C) and relative humidity (%).")

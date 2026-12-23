@@ -2,6 +2,7 @@
 
 #include "ArduinoPlatform.h"
 
+#include "EspMemory.h"
 #include "default_roots.h"
 
 #if defined(ESP32)
@@ -9,6 +10,14 @@
 #endif
 
 namespace benchlink {
+
+#if defined(ESP32)
+void* ArduinoPlatform::bigAlloc(size_t n) { return espBigAlloc(n); }
+void* ArduinoPlatform::bigRealloc(void* p, size_t n) { return espBigRealloc(p, n); }
+#else
+void* ArduinoPlatform::bigAlloc(size_t n) { return malloc(n); }
+void* ArduinoPlatform::bigRealloc(void* p, size_t n) { return realloc(p, n); }
+#endif
 
 bool ArduinoStream::connect(const std::string& host, uint16_t port, bool tls, uint32_t timeoutMs, std::string& err) {
   stop();

@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <string.h>
 
+#include "EspMemory.h"
 #include "default_roots.h"
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
@@ -24,6 +25,9 @@
 namespace benchlink {
 
 static const char* TAG = "benchlink";
+
+void* IdfPlatform::bigAlloc(size_t n) { return espBigAlloc(n); }
+void* IdfPlatform::bigRealloc(void* p, size_t n) { return espBigRealloc(p, n); }
 
 bool IdfStream::connect(const std::string& host, uint16_t port, bool tls, uint32_t timeoutMs, std::string& err) {
   stop();

@@ -1,11 +1,55 @@
 #include "Util.h"
 
+#include "Platform.h"
+
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace benchlink {
+
+bool Bytes::reserve(size_t n) {
+  if (n <= cap_) return true;
+  size_t cap = cap_ + cap_ / 2;  // a message comes in small pieces: do not copy it for every one
+  if (cap < n) cap = n;
+  if (cap < 512) cap = 512;
+  char* d = (char*)p_.bigRealloc(d_, cap);
+  if (!d && cap > n) d = (char*)p_.bigRealloc(d_, cap = n);
+  if (!d) return false;
+  d_ = d;
+  cap_ = cap;
+  return true;
+}
+
+bool Bytes::append(const char* data, size_t n) {
+  if (!n) return true;
+  if (!reserve(n_ + n)) return false;
+  memcpy(d_ + n_, data, n);
+  n_ += n;
+  return true;
+}
+
+void Bytes::drop(size_t n) {
+  if (n >= n_) return clear();
+  memmove(d_, d_ + n, n_ - n);
+  n_ -= n;
+}
+
+void Bytes::clear() {
+  n_ = 0;
+  if (cap_ <= 1024) return;
+  p_.bigFree(d_);
+  d_ = nullptr;
+  cap_ = 0;
+}
+
+void Bytes::swap(Bytes& o) {
+  std::swap(d_, o.d_);
+  std::swap(n_, o.n_);
+  std::swap(cap_, o.cap_);
+}
 
 static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
