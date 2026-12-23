@@ -36,6 +36,8 @@ class ArduinoPlatform : public Platform {
   void sleepMs(uint32_t ms) override { ::delay(ms); }
   Stream& stream() override { return stream_; }
   void log(LogLevel level, const char* msg) override;
+  void* bigAlloc(size_t n) override;
+  void* bigRealloc(void* p, size_t n) override;
   void logTo(Print* out) { log_ = out; }
   ArduinoStream& arduinoStream() { return stream_; }
 

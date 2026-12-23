@@ -9,6 +9,7 @@
 #include <functional>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Platform.h"
@@ -34,10 +35,24 @@ class Args {
   long integer(const char* name, long def = 0) const { return o_[name].is<double>() ? (long)o_[name].as<double>() : def; }  // 5.0 counts
   bool boolean(const char* name, bool def = false) const { return o_[name].is<bool>() ? o_[name].as<bool>() : def; }
   const char* string(const char* name, const char* def = "") const { return o_[name].is<const char*>() ? o_[name].as<const char*>() : def; }
+  /** Structured arguments (ActionBuilder::object, array): their type is checked, their content is yours
+   *  to check. Empty when the argument was not given: for (JsonObjectConst step : a.array("steps")) ... */
+  JsonObjectConst object(const char* name) const { return o_[name].as<JsonObjectConst>(); }
+  JsonArrayConst array(const char* name) const { return o_[name].as<JsonArrayConst>(); }
   JsonObjectConst raw() const { return o_; }
 
  private:
   JsonObjectConst o_;
+};
+
+/** Who sent a request (PROTOCOL.md 3.4), for the device's own log. Never decide anything on it: the hub
+ *  has checked the access already. Fields are empty when the hub did not say. */
+struct By {
+  std::string source;  // "mcp" (an AI agent) or "dashboard" (a person there)
+  std::string user;    // the login of the person
+  std::string client;  // the AI agent's name, e.g. "Claude"
+  /** For a log line: the AI agent's name, else the person's login, else the source ("" if nothing is known). */
+  const std::string& name() const { return !client.empty() ? client : !user.empty() ? user : source; }
 };
 
 /**
@@ -67,6 +82,9 @@ class Reply {
   /** The request id, and the action it is for. */
   std::string id() const;
   std::string action() const;
+  /** Who asked, also for an emergency stop: "Output on, by " + r.by().name(). Read it before the
+   *  answer is sent: a Reply that is no longer active knows nothing. */
+  By by() const;
 
  private:
   friend class Device;
@@ -83,6 +101,7 @@ using StopHandler = std::function<void(Reply&)>;
 
 struct ArgSpec {
   std::string name, type, description, unit, widget, channel;
+  std::string schema;  // object and array: the JSON schema as given
   double min = 0, max = 0, step = 0;
   bool hasMin = false, hasMax = false, required = false;
   size_t maxLength = 0;
@@ -92,8 +111,10 @@ struct ArgSpec {
 struct ActionSpec {
   std::string name, description;
   bool mutating = false;
-  Access access = Access::Normal;
-  bool confirm = false;
+  Access access = Access::Normal, accessMin = Access::None;
+  bool confirm = false, history = false, hasAccessMin = false;
+  std::string category;
+  std::vector<std::pair<std::string, std::string>> uses;
   std::string uiGroup, uiWidget, uiUnit, uiLabel;
   double uiOrder = 0;
   bool hasOrder = false;
@@ -108,6 +129,16 @@ class ActionBuilder {
   ActionBuilder(Device& d, size_t index) : d_(d), i_(index) {}
   ActionBuilder& mutating(bool m = true);
   ActionBuilder& access(Access a);
+  /** The loosest level the owner may choose for it in the dashboard, looser than access(). Without it
+   *  the owner can only make the action stricter. */
+  ActionBuilder& accessMin(Access a);
+  /** What it uses, e.g. "camera": the owner sets the access of AI agents per category. */
+  ActionBuilder& category(const char* c);
+  /** With this argument it uses another category as well: .uses("audio", "microphone"). */
+  ActionBuilder& uses(const char* argument, const char* category);
+  /** Keep its results in the measurement history although it is mutating (a measurement that also
+   *  switches something). Actions that are not mutating are kept anyway. */
+  ActionBuilder& history(bool h = true);
   /** The dashboard asks before running it. */
   ActionBuilder& confirm(bool c = true);
   /** Dashboard hints: section, widget ("readout": show the result inside the action), unit, label, order. */
@@ -122,7 +153,12 @@ class ActionBuilder {
   ActionBuilder& boolean(const char* name, const char* description = nullptr);
   ActionBuilder& string(const char* name, size_t maxLength = 256, const char* description = nullptr);
   ActionBuilder& choice(const char* name, std::initializer_list<const char*> values, const char* description = nullptr);
-  /** Modifiers for the argument added last. */
+  /** A structured argument with its JSON schema, which reaches AI agents and the dashboard as it is:
+   *  .array("steps", R"({"type":"array","maxItems":50,"items":{"type":"object",...}})"). The library
+   *  checks that it is an object or a list; its content is the handler's to check. */
+  ActionBuilder& object(const char* name, const char* schemaJson);
+  ActionBuilder& array(const char* name, const char* schemaJson);
+  /** Modifiers for the argument added last (object and array: only required()). */
   ActionBuilder& required();
   ActionBuilder& widget(const char* w);  // "slider" (numbers with min and max), "toggle", "number"
   ActionBuilder& step(double s);
@@ -159,6 +195,18 @@ class TelemetryBuilder {
   size_t i_;
 };
 
+/** ArduinoJson's memory: the platform's, so big documents go into PSRAM where there is some. */
+class JsonMemory : public ArduinoJson::Allocator {
+ public:
+  explicit JsonMemory(Platform& p) : p_(p) {}
+  void* allocate(size_t n) override { return p_.bigAlloc(n); }
+  void deallocate(void* p) override { p_.bigFree(p); }
+  void* reallocate(void* p, size_t n) override { return p_.bigRealloc(p, n); }
+
+ private:
+  Platform& p_;
+};
+
 struct Slot {
   bool used = false;
   bool deferred = false;
@@ -166,6 +214,7 @@ struct Slot {
   uint32_t gen = 0;
   uint32_t since = 0;  // when it came in; for an emergency stop: its answer is due from here
   std::string id, action;
+  By by;
   JsonDocument content;
   const uint8_t* blob = nullptr;
   size_t blobLen = 0;
@@ -193,6 +242,9 @@ class Device : private WebSocket::Listener {
   Device& version(const std::string& agentVersion);
   /** A shared convention the device follows, e.g. "power_output/1" (docs/traits). */
   Device& trait(const std::string& t);
+  /** false: the device switches nothing (a sensor), so the dashboard shows no STOP button for it.
+   *  onEmergencyStop is still required, and STOP ALL still sends it. */
+  Device& outputs(bool any);
   ActionBuilder action(const char* name, const char* description);
   TelemetryBuilder telemetry(const char* name, const char* unit = nullptr, const char* label = nullptr);
   /** Required: bring the hardware into its safe state (outputs off). Runs at once, also while a
@@ -216,9 +268,11 @@ class Device : private WebSocket::Listener {
   void end();
 
   // -- at run time -----------------------------------------------------------------------------
-  /** Unsolicited event; data may be filled in the callback. Queued while offline (last 16). */
-  void event(const char* name, Level level, const std::function<void(JsonObject)>& fill = nullptr);
-  void event(const char* name, const char* message, Level level = Level::Info);
+  /** Unsolicited event; data may be filled in the callback. Queued while offline (last 16). clears: the
+   *  names of earlier events that this one resolves, so the dashboard no longer shows them as the
+   *  device's alert: event("protection_reset", "reset", Level::Info, {"protection_tripped"}). */
+  void event(const char* name, Level level, const std::function<void(JsonObject)>& fill = nullptr, const std::vector<std::string>& clears = {});
+  void event(const char* name, const char* message, Level level = Level::Info, const std::vector<std::string>& clears = {});
 
   State state() const { return state_; }
   bool online() const { return state_ == State::Online; }
@@ -246,11 +300,13 @@ class Device : private WebSocket::Listener {
   void checkStops();
   bool validateArgs(const ActionSpec& a, JsonObjectConst args, std::string& err) const;
   int allocSlot(const std::string& id, const std::string& action);
+  void fillManifest(JsonObject m) const;
   Slot* slotOf(const Reply& r);
   void finish(Slot& s, bool ok, const std::string& error);
   void freeSlot(Slot& s);
   void dropAllSlots(const char* why);
   bool sendJson(const JsonDocument& doc);
+  void respondError(const std::string& id, const std::string& message);
   void sendError(const char* code, const std::string& message);
   void checkSafeState();
   void sampleTelemetry(uint32_t now);
@@ -259,10 +315,11 @@ class Device : private WebSocket::Listener {
   void logf(LogLevel l, const char* fmt, ...);
 
   Platform& p_;
+  mutable JsonMemory mem_;  // before every document that uses it
   WebSocket ws_;
   Url url_;
-  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = "benchlink-esp32/0.3.0";
-  bool keyInHello_ = false;
+  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = "benchlink-esp32/0.5.0";
+  bool keyInHello_ = false, outputs_ = true;
   std::vector<std::string> traits_;
   std::vector<ActionSpec> actions_;
   std::vector<ChannelSpec> channels_;

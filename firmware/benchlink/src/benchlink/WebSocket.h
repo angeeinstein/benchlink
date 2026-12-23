@@ -21,7 +21,7 @@ class WebSocket {
     virtual void onWsClosed(uint16_t code, const std::string& reason) = 0;
   };
 
-  explicit WebSocket(Platform& p) : p_(p) {}
+  explicit WebSocket(Platform& p) : p_(p), rx_(p), message_(p) {}
 
   /** Largest message accepted from the hub (the protocol allows 64 KiB); larger closes with 1009. */
   void setMaxMessage(size_t n) { maxMessage_ = n; }
@@ -60,8 +60,8 @@ class WebSocket {
   int httpStatus_ = 0;
   std::string error_;
   size_t maxMessage_ = 64 * 1024 + 1024;
-  std::string rx_;       // received, not yet parsed bytes
-  std::string message_;  // text message being assembled from fragments
+  Bytes rx_;       // received, not yet parsed bytes
+  Bytes message_;  // text message being assembled from fragments
   bool inMessage_ = false;
   uint8_t mask_[4] = {0};
   size_t maskPos_ = 0;

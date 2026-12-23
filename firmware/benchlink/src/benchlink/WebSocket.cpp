@@ -81,7 +81,8 @@ bool WebSocket::open(const Url& url, const std::string& extraHeaders, uint32_t t
     }
   }
   size_t end = head.find("\r\n\r\n");
-  rx_ = head.substr(end + 4);  // frames that came with the header
+  rx_.clear();
+  rx_.append(head.data() + end + 4, head.size() - end - 4);  // frames that came with the header
   head.resize(end + 2);
   if (head.rfind("HTTP/1.1 ", 0) != 0 || head.size() < 12) {
     s.stop();
@@ -198,7 +199,10 @@ void WebSocket::poll(Listener& l) {
       return;
     }
     if (n == 0) break;
-    rx_.append((const char*)buf, (size_t)n);
+    if (!rx_.append((const char*)buf, (size_t)n)) {
+      fail(l, 1009, "not enough memory for the message");
+      return;
+    }
     got += (size_t)n;
   }
   parseFrames(l);
@@ -230,10 +234,27 @@ bool WebSocket::parseFrames(Listener& l) {
     size_t maskAt = pos;
     if (masked) pos += 4;
     if (rx_.size() < pos + len) return true;  // wait for the rest
-    std::string payload = rx_.substr(pos, (size_t)len);
+    char* body = rx_.data() + pos;
     if (masked)
-      for (size_t i = 0; i < payload.size(); i++) payload[i] ^= rx_[maskAt + (i & 3)];
-    rx_.erase(0, pos + (size_t)len);
+      for (size_t i = 0; i < (size_t)len; i++) body[i] ^= rx_.data()[maskAt + (i & 3)];
+    std::string payload;  // of a control frame: at most 125 bytes
+    if (op >= 0x8) payload.assign(body, len < 125 ? (size_t)len : 125);
+    if (op == 0x1 || op == 0x0) {
+      if (op == 0x1) message_.clear(), inMessage_ = true;
+      else if (!inMessage_) {
+        fail(l, 1002, "continuation without a message");
+        return false;
+      }
+      if (message_.size() + (size_t)len > maxMessage_) {
+        fail(l, 1009, "message too big");
+        return false;
+      }
+      if (!message_.append(body, (size_t)len)) {
+        fail(l, 1009, "not enough memory for the message");
+        return false;
+      }
+    }
+    rx_.drop(pos + (size_t)len);
 
     if (op == 0x8) {  // close
       uint16_t code = payload.size() >= 2 ? (uint16_t)((uint8_t)payload[0] << 8 | (uint8_t)payload[1]) : 1005;
@@ -257,19 +278,9 @@ bool WebSocket::parseFrames(Listener& l) {
       return false;
     }
     if (op == 0x1 || op == 0x0) {
-      if (op == 0x1) message_.clear(), inMessage_ = true;
-      else if (!inMessage_) {
-        fail(l, 1002, "continuation without a message");
-        return false;
-      }
-      if (message_.size() + payload.size() > maxMessage_) {
-        fail(l, 1009, "message too big");
-        return false;
-      }
-      message_ += payload;
       if (fin) {
         inMessage_ = false;
-        std::string m;
+        Bytes m(p_);  // of its own: handling it may read the next message (a large answer in chunks)
         m.swap(message_);
         l.onWsText(m.data(), m.size());
         if (!open_) return false;  // the listener closed it

@@ -9,6 +9,16 @@
 #include "benchlink/Device.h"
 #include "benchlink/Util.h"
 
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+#include <malloc.h>
+static size_t heapUsed() { struct mallinfo2 m = mallinfo2(); return m.uordblks + m.hblkhd; }
+#define HEAP_CHECKS 1
+#else
+static size_t heapUsed() { return 0; }
+#define HEAP_CHECKS 0
+#endif
+#include <sys/mman.h>
+
 static int failures = 0, checks = 0;
 #define CHECK(cond)                                                     \
   do {                                                                  \
@@ -31,7 +41,133 @@ static std::string sha1hex(const std::string& s) {
   return hex(out, 20);
 }
 
+/** A board with external memory and a hub in the same process: what is not asked from bigAlloc counts
+ *  as internal memory, measured at every write to the hub. */
+class FakeBoard : public Platform, public Stream {
+ public:
+  std::string in, out;        // to the device, from the device (unmasked text frames)
+  size_t base = 0, peak = 0;  // the normal heap: before, and the most while something was sent
+  size_t big = 0, bigPeak = 0, bigLimit = SIZE_MAX;
+  uint32_t now = 0;
+
+  uint32_t millis() override { return now += 1; }
+  uint32_t random32() override { return 0; }  // the frames' mask: what the device sends stays readable
+  void sleepMs(uint32_t) override {}
+  Stream& stream() override { return *this; }
+  void* bigAlloc(size_t n) override {
+    if (big + n > bigLimit) return nullptr;
+    size_t* p = (size_t*)mmap(nullptr, n + 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    big += n;
+    if (big > bigPeak) bigPeak = big;
+    return *p = n, p + 2;
+  }
+  void* bigRealloc(void* old, size_t n) override {
+    void* p = bigAlloc(n);
+    if (!p || !old) return p;
+    size_t had = ((size_t*)old)[-2];
+    memcpy(p, old, had < n ? had : n);
+    bigFree(old);
+    return p;
+  }
+  void bigFree(void* p) override {
+    if (!p) return;
+    size_t* b = (size_t*)p - 2;
+    big -= *b;
+    munmap(b, *b + 16);
+  }
+
+  bool connect(const std::string&, uint16_t, bool, uint32_t, std::string&) override { return true; }
+  bool connected() override { return true; }
+  bool write(const uint8_t* data, size_t len) override {
+    if (measuring) {
+      size_t h = heapUsed();
+      if (h > base && h - base > peak) peak = h - base;
+      sent += len;
+      if (keep.size() < 200) keep.append((const char*)data, len < 200 ? len : 200);
+      return true;
+    }
+    out.append((const char*)data, len);
+    size_t at = out.find("Sec-WebSocket-Key: ");
+    if (at != std::string::npos && out.find("\r\n\r\n") != std::string::npos) {
+      std::string k = out.substr(at + 19, 24) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+      uint8_t d[20];
+      sha1((const uint8_t*)k.data(), k.size(), d);
+      in = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base64Encode(d, 20) + "\r\n\r\n";
+      std::string().swap(out);
+      measure();  // what follows is the hello
+    }
+    return true;
+  }
+  int read(uint8_t* buf, size_t len) override {
+    size_t n = in.size() < len ? in.size() : len;
+    memcpy(buf, in.data(), n);
+    in.erase(0, n);
+    return (int)n;
+  }
+  void stop() override {}
+  void hubSays(const std::string& text) {
+    in += '\x81';
+    if (text.size() < 126) in += (char)text.size();
+    else in += '\x7e', in += (char)(text.size() >> 8), in += (char)text.size();
+    in += text;
+  }
+  void measure() { keep.reserve(512), keep.clear(), peak = 0, sent = 0, base = heapUsed(), measuring = true; }
+  bool measuring = false;
+  size_t sent = 0;
+  std::string keep;  // the start of what was sent while measuring
+};
+
+static void bigMemoryTests() {
+  static const char* kWelcome = "{\"type\":\"welcome\",\"protocol\":1,\"device_id\":\"dev1\"}";
+  FakeBoard b;
+  Device bl(b);
+  bl.hub("ws://hub").device("dev1", "key").onEmergencyStop([] {}).onLog([](LogLevel, const char*) {});
+  std::string text(450, 'x');
+  for (int i = 0; i < 45; i++) bl.action(("act_" + std::to_string(i)).c_str(), text.c_str()).number("a", 0, 1, "V", "one").string("b").handler([](Args&, Reply&) {});
+  bl.action("list", "x").handler([](Args&, Reply& r) {
+    JsonArray a = r.json()["values"].to<JsonArray>();
+    for (int i = 0; i < 8000; i++) a.add(i);
+  });
+  bl.action("echo", "x").array("list", "{\"type\":\"array\"}").handler([](Args& a, Reply& r) { r.json()["n"] = a.array("list").size(); });
+  CHECK(bl.begin());
+  bl.loop();  // connects and sends hello
+  CHECK(b.sent > 25000 && b.keep.find("\"hello\"") != std::string::npos);
+  CHECK(b.bigPeak > 25000);
+  if (HEAP_CHECKS) CHECK(b.peak < 2048);
+  size_t helloPeak = b.peak;
+  b.hubSays(kWelcome);
+  bl.loop();
+  CHECK(bl.online());
+
+  b.measure();
+  b.hubSays("{\"type\":\"request\",\"id\":\"r1\",\"action\":\"list\",\"args\":{}}");
+  bl.loop();
+  CHECK(b.sent > 38000 && b.keep.find("\"ok\":true") != std::string::npos);
+  if (HEAP_CHECKS) CHECK(b.peak < 2048);
+  printf("internal memory: %u bytes for a hello, %u for a large answer (%u in big memory)\n", (unsigned)helloPeak, (unsigned)b.peak, (unsigned)b.bigPeak);
+
+  // a large request, in many reads
+  std::string list = "[0";
+  for (int i = 0; i < 9000; i++) list += ",7";
+  b.hubSays("{\"type\":\"request\",\"id\":\"r2\",\"action\":\"echo\",\"args\":{\"list\":" + list + "]}}");
+  b.measure();
+  bl.loop();
+  CHECK(b.keep.find("\"n\":9001") != std::string::npos);
+
+  // not enough memory: an error, never a cut answer
+  b.bigLimit = b.big + 20000;
+  b.hubSays("{\"type\":\"request\",\"id\":\"r3\",\"action\":\"list\",\"args\":{}}");
+  b.measure();
+  bl.loop();
+  CHECK(b.keep.find("not enough memory") != std::string::npos && bl.online());
+  b.bigLimit = SIZE_MAX;
+  size_t before = b.big;
+  for (int i = 0; i < 20; i++) b.hubSays("{\"type\":\"request\",\"id\":\"r4\",\"action\":\"list\",\"args\":{}}"), bl.loop();
+  CHECK(b.big <= before + 4096);  // everything is given back
+}
+
 int main() {
+  bigMemoryTests();
   // base64
   CHECK(base64Encode((const uint8_t*)"", 0) == "");
   CHECK(base64Encode((const uint8_t*)"f", 1) == "Zg==");
@@ -141,6 +277,30 @@ int main() {
     CHECK(bl.status() == "offline: connecting; retry in 0 s");
   }
 
+  {
+    Device bl(p);
+    bl.hub("ws://127.0.0.1:1").device("dev1", "key").onEmergencyStop([] {});
+    const char* steps = R"({"type":"array","maxItems":50,"items":{"type":"object","properties":{"v":{"type":"number"}}},"x-own":[1,2]})";
+    bl.outputs(false);
+    bl.action("run", "x").array("steps", steps).required().object("options", R"({"type":"object"})").handler([](Args&, Reply&) {});
+    bl.action("capture", "x").access(Access::Explicit).accessMin(Access::Normal).category("camera").uses("audio", "microphone").history().handler([](Args&, Reply&) {});
+    bl.action("plain", "x").accessMin(Access::Dashboard).handler([](Args&, Reply&) {});  // not looser: left out
+    CHECK(bl.begin());
+    std::string text = bl.manifestJson();
+    CHECK(text.find(std::string("\"steps\":") + steps) != std::string::npos);  // byte for byte as given
+    JsonDocument m;
+    CHECK(!deserializeJson(m, text, DeserializationOption::NestingLimit(20)));
+    CHECK(m["outputs"] == false && std::string(m["actions"][0]["input_schema"]["required"][0] | "") == "steps");
+    JsonObject c = m["actions"][1];
+    CHECK(std::string(c["access_min"] | "") == "normal" && std::string(c["category"] | "") == "camera" && c["history"] == true && std::string(c["uses"]["audio"] | "") == "microphone");
+    CHECK(m["actions"][2]["access_min"].isNull() && m["actions"][2]["history"].isNull() && m["actions"][2]["category"].isNull());
+  }
+  for (const char* bad : {"not json", "{\"type\":\"object\"}", "[]"}) {
+    Device bl(p);
+    bl.hub("ws://127.0.0.1:1").device("dev1", "key").onEmergencyStop([] {});
+    bl.action("run", "x").array("steps", bad).handler([](Args&, Reply&) {});
+    CHECK(!bl.begin());  // a schema that is no JSON, or not of a list
+  }
   {
     Device bl(p);
     bl.hub("ws://127.0.0.1:1").device("dev1", "key").onEmergencyStop([] {});

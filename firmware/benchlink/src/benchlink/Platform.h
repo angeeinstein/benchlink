@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 
 namespace benchlink {
@@ -34,6 +35,38 @@ class Platform {
   virtual void sleepMs(uint32_t ms) = 0;
   virtual Stream& stream() = 0;
   virtual void log(LogLevel level, const char* msg) { (void)level, (void)msg; }
+
+  /** Memory for what can get big: JSON documents (the manifest, answers) and messages. On a board with
+   *  external memory (PSRAM) it goes there, because internal memory is scarce. Like malloc, realloc
+   *  and free: nullptr when there is not enough. */
+  virtual void* bigAlloc(size_t n) { return malloc(n); }
+  virtual void* bigRealloc(void* p, size_t n) { return realloc(p, n); }
+  virtual void bigFree(void* p) { free(p); }
+};
+
+/** Bytes in the platform's big memory: received data and texts that can be large. */
+class Bytes {
+ public:
+  explicit Bytes(Platform& p) : p_(p) {}
+  ~Bytes() { p_.bigFree(d_); }
+  Bytes(const Bytes&) = delete;
+  Bytes& operator=(const Bytes&) = delete;
+  char* data() { return d_; }
+  const char* data() const { return d_; }
+  size_t size() const { return n_; }
+  /** Room for n bytes in all; false (nothing changed) without enough memory. */
+  bool reserve(size_t n);
+  bool append(const char* data, size_t n);
+  /** Forget the first n bytes. */
+  void drop(size_t n);
+  /** Empty; a big block goes back, a small one is kept for the next message. */
+  void clear();
+  void swap(Bytes& o);
+
+ private:
+  Platform& p_;
+  char* d_ = nullptr;
+  size_t n_ = 0, cap_ = 0;
 };
 
 }  // namespace benchlink

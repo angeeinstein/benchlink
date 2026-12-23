@@ -5,6 +5,22 @@ pin it with that tag (see `../README.md`, "Use it from another repository"). Ver
 semantic versioning; while it is 0.x a new minor version (0.2.0) may change the API, a patch
 (0.1.1) never does.
 
+## 0.5.0
+
+(0.4.0 was not released.)
+
+- Large manifests and answers use next to no internal memory on a board with external memory (PSRAM):
+  JSON documents and messages go there, and a message is sent while it is written, without a copy of
+  its text. Boards without PSRAM use the normal heap as before, only less of it. Firmware with a
+  platform of its own can override `bigAlloc`, `bigRealloc` and `bigFree`.
+- Too little memory for an answer is an error to the caller instead of a cut answer.
+- Structured arguments: `.object(name, schemaJson)` and `.array(name, schemaJson)`; the schema reaches
+  AI agents and the dashboard as it is, and a handler reads them with `a.object(name)`, `a.array(name)`.
+- `r.by()`: who asked (source, user, client), for the device's own log.
+- Manifest fields: `.category()`, `.accessMin()`, `.uses()`, `.history()` for an action, `outputs(false)`
+  for a device that switches nothing.
+- `event(..., clears)`: names of earlier events that this one resolves.
+
 ## 0.3.0
 
 - An emergency stop can say what really happened: `onEmergencyStop([](Reply& r) { ... })` answers with

@@ -16,6 +16,7 @@ static const uint32_t kMaxDelayMs = 60000;
 static const size_t kInlineBlob = 6 * 1024;  // larger images/texts are sent in chunks
 static const size_t kMaxSamples = 120;
 static const size_t kMaxEvents = 16;
+static const uint8_t kNesting = 32;  // structured arguments: a program with loops in loops
 static const char* kStop = "emergency_stop";
 
 static bool due(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }
@@ -110,6 +111,11 @@ std::string Reply::action() const {
   return s ? s->action : "";
 }
 
+By Reply::by() const {
+  Slot* s = d_ ? d_->slotOf(*this) : nullptr;
+  return s ? s->by : By();
+}
+
 // -- builders -----------------------------------------------------------------------------------
 
 ActionSpec& ActionBuilder::spec() { return d_.actions_[i_]; }
@@ -121,6 +127,10 @@ ArgSpec& ActionBuilder::last() {
 
 ActionBuilder& ActionBuilder::mutating(bool m) { return spec().mutating = m, *this; }
 ActionBuilder& ActionBuilder::access(Access a) { return spec().access = a, *this; }
+ActionBuilder& ActionBuilder::accessMin(Access a) { return spec().accessMin = a, spec().hasAccessMin = true, *this; }
+ActionBuilder& ActionBuilder::category(const char* c) { return spec().category = c ? c : "", *this; }
+ActionBuilder& ActionBuilder::uses(const char* argument, const char* category) { return spec().uses.emplace_back(argument, category), *this; }
+ActionBuilder& ActionBuilder::history(bool h) { return spec().history = h, *this; }
 ActionBuilder& ActionBuilder::confirm(bool c) { return spec().confirm = c, *this; }
 ActionBuilder& ActionBuilder::ui(const char* group, const char* widget) {
   spec().uiGroup = group ? group : "";
@@ -179,6 +189,20 @@ ActionBuilder& ActionBuilder::choice(const char* name, std::initializer_list<con
   return *this;
 }
 
+ActionBuilder& ActionBuilder::object(const char* name, const char* schemaJson) {
+  ArgSpec a = makeArg(name, "object", nullptr);
+  a.schema = schemaJson ? schemaJson : "{\"type\":\"object\"}";
+  spec().args.push_back(std::move(a));
+  return *this;
+}
+
+ActionBuilder& ActionBuilder::array(const char* name, const char* schemaJson) {
+  ArgSpec a = makeArg(name, "array", nullptr);
+  a.schema = schemaJson ? schemaJson : "{\"type\":\"array\"}";
+  spec().args.push_back(std::move(a));
+  return *this;
+}
+
 ActionBuilder& ActionBuilder::required() { return last().required = true, *this; }
 ActionBuilder& ActionBuilder::widget(const char* w) { return last().widget = w ? w : "", *this; }
 ActionBuilder& ActionBuilder::step(double s) { return last().step = s, *this; }
@@ -195,7 +219,9 @@ TelemetryBuilder& TelemetryBuilder::every(uint32_t ms, std::function<double()> r
 
 // -- configuration ------------------------------------------------------------------------------
 
-Device::Device(Platform& p) : p_(p), ws_(p) {}
+Device::Device(Platform& p) : p_(p), mem_(p), ws_(p), samples_(&mem_) {
+  for (Slot& s : slots_) s.content = JsonDocument(&mem_);
+}
 
 Device& Device::hub(const std::string& url) { return urlText_ = url, *this; }
 Device& Device::device(const std::string& id, const std::string& key) { return id_ = id, key_ = key, *this; }
@@ -204,6 +230,7 @@ Device& Device::describe(const std::string& kind, const std::string& description
 Device& Device::vendor(const std::string& v) { return vendor_ = v, *this; }
 Device& Device::model(const std::string& m) { return model_ = m, *this; }
 Device& Device::version(const std::string& v) { return version_ = v, *this; }
+Device& Device::outputs(bool any) { return outputs_ = any, *this; }
 Device& Device::trait(const std::string& t) { return traits_.push_back(t), *this; }
 Device& Device::onEmergencyStop(std::function<void()> fn) { return estop_ = std::move(fn), estopReply_ = nullptr, *this; }
 Device& Device::onEmergencyStop(StopHandler fn, uint32_t answerMs) {
@@ -262,6 +289,13 @@ bool Device::begin() {
     if (a.name == kStop) continue;  // added by an earlier begin()
     if (!validName(a.name) || a.name == "scpi") logf(LogLevel::Error, "benchlink: invalid action name '%s' (a-z, 0-9, _; not scpi)", a.name.c_str()), ok = false;
     if (!a.handler) logf(LogLevel::Error, "benchlink: action '%s' has no handler", a.name.c_str()), ok = false;
+    for (const ArgSpec& arg : a.args) {
+      if (arg.schema.empty()) continue;
+      JsonDocument d(&mem_);
+      if (deserializeJson(d, arg.schema, DeserializationOption::NestingLimit(kNesting)) || arg.type != (d["type"] | ""))
+        logf(LogLevel::Error, "benchlink: action '%s', argument '%s': the schema must be JSON with \"type\": \"%s\"", a.name.c_str(), arg.name.c_str(), arg.type.c_str()), ok = false;
+    }
+    if (a.hasAccessMin && a.accessMin >= a.access) logf(LogLevel::Warning, "benchlink: action '%s': accessMin is not looser than access, so it is ignored", a.name.c_str());
     for (size_t j = 0; j < i; j++)
       if (actions_[j].name == a.name) logf(LogLevel::Error, "benchlink: action '%s' is defined twice", a.name.c_str()), ok = false;
   }
@@ -277,7 +311,11 @@ bool Device::begin() {
     stop.mutating = true;
     actions_.push_back(std::move(stop));
   }
-  size_t manifestBytes = manifestJson().size();
+  JsonDocument m(&mem_);
+  fillManifest(m.to<JsonObject>());
+  size_t manifestBytes = measureJson(m);
+  if (m.overflowed()) return logf(LogLevel::Error, "benchlink: not enough memory for the manifest"), false;
+  m.clear();
   if (manifestBytes > 64 * 1024) {
     logf(LogLevel::Error, "benchlink: the manifest is %u bytes; the hub accepts at most 65536 (shorten descriptions)", (unsigned)manifestBytes);
     return false;
@@ -301,6 +339,10 @@ void Device::end() {
 // -- manifest -----------------------------------------------------------------------------------
 
 static void buildArg(JsonObject props, const ArgSpec& a) {
+  if (!a.schema.empty()) {
+    props[a.name] = serialized(a.schema);  // as given
+    return;
+  }
   JsonObject p = props[a.name].to<JsonObject>();
   p["type"] = a.type;
   if (!a.description.empty()) p["description"] = a.description;
@@ -320,20 +362,20 @@ static void buildArg(JsonObject props, const ArgSpec& a) {
   }
 }
 
-static void buildManifest(JsonObject m, const std::string& vendor, const std::string& model, const std::string& kind, const std::string& description,
-                          const std::vector<std::string>& traits, const std::vector<ChannelSpec>& channels, const std::vector<ActionSpec>& actions) {
-  m["vendor"] = vendor;
-  m["model"] = model;
-  m["kind"] = kind;
-  m["description"] = description;
+void Device::fillManifest(JsonObject m) const {
+  m["vendor"] = vendor_;
+  m["model"] = model_;
+  m["kind"] = kind_;
+  m["description"] = description_;
   m["supports_scpi"] = false;
-  if (!traits.empty()) {
+  if (!outputs_) m["outputs"] = false;
+  if (!traits_.empty()) {
     JsonArray t = m["traits"].to<JsonArray>();
-    for (const std::string& s : traits) t.add(s);
+    for (const std::string& s : traits_) t.add(s);
   }
-  if (!channels.empty()) {
+  if (!channels_.empty()) {
     JsonArray t = m["telemetry"].to<JsonArray>();
-    for (const ChannelSpec& c : channels) {
+    for (const ChannelSpec& c : channels_) {
       JsonObject o = t.add<JsonObject>();
       o["name"] = c.name;
       if (!c.unit.empty()) o["unit"] = c.unit;
@@ -341,7 +383,7 @@ static void buildManifest(JsonObject m, const std::string& vendor, const std::st
     }
   }
   JsonArray acts = m["actions"].to<JsonArray>();
-  for (const ActionSpec& a : actions) {
+  for (const ActionSpec& a : actions_) {
     JsonObject o = acts.add<JsonObject>();
     o["name"] = a.name;
     o["description"] = a.description;
@@ -358,7 +400,11 @@ static void buildManifest(JsonObject m, const std::string& vendor, const std::st
     schema["additionalProperties"] = false;
     o["mutating"] = a.mutating;
     if (a.access != Access::Normal) o["access"] = accessName(a.access);
+    if (a.hasAccessMin && a.accessMin < a.access) o["access_min"] = accessName(a.accessMin);
     if (a.confirm) o["confirm"] = true;
+    if (a.history) o["history"] = true;
+    if (!a.category.empty()) o["category"] = a.category;
+    for (const auto& u : a.uses) o["uses"][u.first] = u.second;
     if (!a.uiGroup.empty() || !a.uiWidget.empty() || !a.uiUnit.empty() || !a.uiLabel.empty() || a.hasOrder) {
       JsonObject ui = o["ui"].to<JsonObject>();
       if (!a.uiGroup.empty()) ui["group"] = a.uiGroup;
@@ -371,8 +417,8 @@ static void buildManifest(JsonObject m, const std::string& vendor, const std::st
 }
 
 std::string Device::manifestJson() const {
-  JsonDocument doc;
-  buildManifest(doc.to<JsonObject>(), vendor_, model_, kind_, description_, traits_, channels_, actions_);
+  JsonDocument doc(&mem_);
+  fillManifest(doc.to<JsonObject>());
   std::string out;
   serializeJson(doc, out);
   return out;
@@ -390,15 +436,20 @@ void Device::connect() {
     scheduleRetry(st == 401 || st == 403 ? 4401 : 0, ws_.error());
     return;
   }
-  JsonDocument hello;
+  JsonDocument hello(&mem_);
   hello["type"] = "hello";
   hello["protocol"] = 1;
   hello["device_id"] = id_;
   hello["agent_version"] = version_;
   if (keyInHello_) hello["key"] = key_;
-  buildManifest(hello["manifest"].to<JsonObject>(), vendor_, model_, kind_, description_, traits_, channels_, actions_);
+  fillManifest(hello["manifest"].to<JsonObject>());
   uint32_t now = p_.millis();
   openedAt_ = lastRx_ = now;
+  if (hello.overflowed()) {
+    ws_.close(1000, "");
+    scheduleRetry(0, "not enough memory for hello");
+    return;
+  }
   if (!sendJson(hello)) {
     ws_.close(1000, "");
     scheduleRetry(0, "could not send hello");
@@ -503,14 +554,43 @@ double Device::unixTime() const {
 
 // -- messages -----------------------------------------------------------------------------------
 
+namespace {
+/** Writes a document into the frame as it is serialized: its text needs no memory of its own. */
+class FrameWriter {
+ public:
+  explicit FrameWriter(WebSocket& ws) : ws_(ws) {}
+  size_t write(uint8_t c) {
+    buf_[n_++] = (char)c;
+    if (n_ == sizeof buf_) flush();
+    return 1;
+  }
+  size_t write(const uint8_t* s, size_t len) {
+    for (size_t i = 0; i < len; i++) write(s[i]);
+    return len;
+  }
+  bool flush() {
+    if (n_ && ok_) ok_ = ws_.writePart(buf_, n_);
+    n_ = 0;
+    return ok_;
+  }
+
+ private:
+  WebSocket& ws_;
+  char buf_[256];
+  size_t n_ = 0;
+  bool ok_ = true;
+};
+}  // namespace
+
 bool Device::sendJson(const JsonDocument& doc) {
-  std::string out;
-  serializeJson(doc, out);
-  return ws_.sendText(out);
+  if (!ws_.beginText(measureJson(doc))) return false;
+  FrameWriter w(ws_);
+  serializeJson(doc, w);
+  return w.flush();
 }
 
 void Device::sendError(const char* code, const std::string& message) {
-  JsonDocument e;
+  JsonDocument e(&mem_);
   e["type"] = "error";
   e["code"] = code;
   e["message"] = message;
@@ -519,8 +599,8 @@ void Device::sendError(const char* code, const std::string& message) {
 
 void Device::onWsText(const char* data, size_t len) {
   lastRx_ = p_.millis();
-  JsonDocument doc;
-  DeserializationError err = deserializeJson(doc, data, len);
+  JsonDocument doc(&mem_);
+  DeserializationError err = deserializeJson(doc, data, len, DeserializationOption::NestingLimit(kNesting));
   if (err || !doc.is<JsonObject>() || !doc["type"].is<const char*>()) {
     if (state_ == State::Online) sendError("bad_message", err ? std::string("invalid JSON: ") + err.c_str() : "message must be an object with a string 'type'");
     return;
@@ -604,6 +684,10 @@ bool Device::validateArgs(const ActionSpec& a, JsonObjectConst args, std::string
       if (s.hasMax && x > s.max) return snprintf(buf, sizeof buf, "%g", s.max), err = "argument '" + s.name + "' must be <= " + buf, false;
     } else if (s.type == "boolean") {
       if (!v.is<bool>()) return err = "argument '" + s.name + "' must be boolean", false;
+    } else if (s.type == "object") {
+      if (!v.is<JsonObjectConst>()) return err = "argument '" + s.name + "' must be an object", false;
+    } else if (s.type == "array") {
+      if (!v.is<JsonArrayConst>()) return err = "argument '" + s.name + "' must be an array (a list)", false;
     } else if (s.type == "string") {
       if (!v.is<const char*>()) return err = "argument '" + s.name + "' must be string", false;
       const char* str = v.as<const char*>();
@@ -659,21 +743,20 @@ Slot* Device::slotOf(const Reply& r) {
 void Device::freeSlot(Slot& s) {
   s.used = false;
   s.sending = false;
+  s.by = By();
   s.content.clear();
   s.blob = nullptr;
   s.blobLen = 0;
 }
 
-static void respondError(WebSocket& ws, const std::string& id, const std::string& message) {
-  JsonDocument r;
+void Device::respondError(const std::string& id, const std::string& message) {
+  JsonDocument r(&mem_);
   r["type"] = "response";
   r["id"] = id;
   r["ok"] = false;
   r["error"] = message;
   r["content"].to<JsonArray>();
-  std::string out;
-  serializeJson(r, out);
-  ws.sendText(out);
+  sendJson(r);
 }
 
 void Device::handleRequest(JsonObjectConst msg) {
@@ -688,22 +771,22 @@ void Device::handleRequest(JsonObjectConst msg) {
     if (a.name == name) spec = &a;
   if (inTransfer_ && !(spec && spec->name == kStop)) {
     // the hub sends one request at a time; only emergency_stop comes in between
-    respondError(ws_, id, "busy sending a large answer; try again");
+    respondError(id, "busy sending a large answer; try again");
     return;
   }
   if (!spec) {
-    respondError(ws_, id, std::string("unknown action '") + name + "'");
+    respondError(id, std::string("unknown action '") + name + "'");
     return;
   }
   JsonVariantConst rawArgs = msg["args"];
   if (spec->name != kStop && !rawArgs.isNull() && !rawArgs.is<JsonObjectConst>()) {
-    respondError(ws_, id, "args must be an object");
+    respondError(id, "args must be an object");
     return;
   }
   JsonObjectConst args = rawArgs.as<JsonObjectConst>();
   std::string err;
   if (spec->name != kStop && !validateArgs(*spec, args, err)) {
-    respondError(ws_, id, err);
+    respondError(id, err);
     return;
   }
   int slot = allocSlot(id, name);
@@ -713,10 +796,14 @@ void Device::handleRequest(JsonObjectConst msg) {
     else estopReply_(none);
   }
   if (slot < 0) {
-    respondError(ws_, id, "busy: too many requests are open");
+    respondError(id, "busy: too many requests are open");
     return;
   }
   uint32_t gen = slots_[slot].gen;
+  JsonVariantConst by = msg["by"];
+  slots_[slot].by.source = by["source"] | "";
+  slots_[slot].by.user = by["user"] | "";
+  slots_[slot].by.client = by["client"] | "";
   Reply r(this, slot, gen);
   Args a(args);
   if (spec->name == kStop) runEmergencyStop(r);
@@ -799,7 +886,7 @@ void Device::finish(Slot& s, bool ok, const std::string& error) {
         finish(w, true, "");
       }
   }
-  JsonDocument r;
+  JsonDocument r(&mem_);
   r["type"] = "response";
   r["id"] = s.id;
   r["ok"] = ok;
@@ -808,28 +895,39 @@ void Device::finish(Slot& s, bool ok, const std::string& error) {
   JsonArray content = r["content"].as<JsonArray>();
   if (content.isNull()) content = r["content"].to<JsonArray>();
   size_t chunks = 0;
+  bool noBase64 = false;
   if (ok && s.blob) {
     JsonObject item = content.add<JsonObject>();
     item["type"] = s.blobType;
     if (!s.blobMime.empty()) item["mime_type"] = s.blobMime;
     if (s.blobLen <= kInlineBlob) {
-      if (s.blobType == "image") item["data"] = base64Encode(s.blob, s.blobLen);
-      else item["text"] = std::string((const char*)s.blob, s.blobLen);
+      if (s.blobType == "image") {
+        Bytes b64(p_);
+        size_t len = base64Length(s.blobLen);
+        noBase64 = !b64.reserve(len + 1);
+        if (!noBase64) {
+          base64EncodeTo(s.blob, s.blobLen, b64.data());
+          item["data"] = JsonString(b64.data(), len);
+        }
+      } else {
+        item["text"] = JsonString((const char*)s.blob, s.blobLen);
+      }
     } else {
       item["chunked"] = true;
       chunks = (s.blobLen + chunkBytes_ - 1) / chunkBytes_;
       r["chunks"] = chunks;
     }
   }
-  std::string out;
-  serializeJson(r, out);
-  if (out.size() + 1024 > maxFrameBytes_) {
+  const bool noMemory = r.overflowed() || s.content.overflowed() || noBase64;
+  if (noMemory || measureJson(r) + 1024 > maxFrameBytes_) {
     std::string id = s.id;
+    r.clear();
     freeSlot(s);
-    respondError(ws_, id, "response too large: return less content");
+    respondError(id, noMemory ? "not enough memory on the device for this answer" : "response too large: return less content");
     return;
   }
-  ws_.sendText(out);
+  sendJson(r);
+  r.clear();
   if (!chunks) {
     freeSlot(s);
     return;
@@ -882,7 +980,7 @@ void Device::finish(Slot& s, bool ok, const std::string& error) {
 
 void Device::sampleTelemetry(uint32_t now) {
   if (!telemetryOn_ || channels_.empty()) return;
-  JsonDocument one;
+  JsonDocument one(&mem_);
   JsonObject values = one.to<JsonObject>();
   bool any = false;
   for (ChannelSpec& c : channels_) {
@@ -908,7 +1006,7 @@ void Device::sampleTelemetry(uint32_t now) {
 void Device::flushTelemetry(uint32_t now, bool force) {
   if (!sampleCount_ || (!force && since(now, lastTelemetrySend_) < telemetryIntervalMs_)) return;
   lastTelemetrySend_ = now;
-  JsonDocument msg;
+  JsonDocument msg(&mem_);
   msg["type"] = "telemetry";
   JsonArray arr = samples_.as<JsonArray>();
   if (serverTime_ > 0) {
@@ -939,11 +1037,12 @@ size_t fitTelemetryBatch(JsonDocument& msg, size_t maxBytes) {
   return dropped;
 }
 
-void Device::event(const char* name, Level level, const std::function<void(JsonObject)>& fill) {
-  JsonDocument e;
+void Device::event(const char* name, Level level, const std::function<void(JsonObject)>& fill, const std::vector<std::string>& clears) {
+  JsonDocument e(&mem_);
   e["type"] = "event";
   e["name"] = name;
   e["level"] = levelName(level);
+  for (const std::string& c : clears) e["clears"].add(c);
   JsonObject data = e["data"].to<JsonObject>();
   if (fill) fill(data);
   std::string out;
@@ -953,9 +1052,9 @@ void Device::event(const char* name, Level level, const std::function<void(JsonO
   if (state_ == State::Online) flushEvents();
 }
 
-void Device::event(const char* name, const char* message, Level level) {
+void Device::event(const char* name, const char* message, Level level, const std::vector<std::string>& clears) {
   std::string m = message ? message : "";
-  event(name, level, [&m](JsonObject d) { d["message"] = m; });
+  event(name, level, [&m](JsonObject d) { d["message"] = m; }, clears);
 }
 
 void Device::flushEvents() {
