@@ -12,10 +12,11 @@ import kotlinx.serialization.json.put
 /*
  * For trying out how a phone's cameras behave without a new version of the app for every idea
  * (docs/CAMERA_TEST.md): camera_test runs one camera session as told step by step, camera_tuning changes the
- * limits the app's own pictures work with. Meant for the time of testing; can go again afterwards.
+ * limits the app's own pictures work with. Meant a phone type
+ * nobody has tried yet: marked advanced, so they stay out of the way otherwise.
  */
 
-/** The limits a telephoto lens is used with ([PhoneCamera] in the app); what camera_tuning sets is kept until the app starts anew. */
+/** The limits a telephoto lens is used with ([PhoneCamera] in the app); what camera_tuning sets is kept for a while only ([TuningFor]). */
 data class CameraTuning(
     /** How long the lens may focus by itself. */
     val ownFocusMs: Long = 3500,
@@ -58,6 +59,23 @@ data class CameraTuning(
     }
 
     companion object { val DIRECT = listOf("auto", "always", "never") }
+}
+
+/**
+ * The limits as they are now: what was [set] is forgotten after [KEEP_MS], so that a test nobody ended does not
+ * change pictures for good. [nowMs]: a clock that also counts while the phone sleeps.
+ */
+class TuningFor(private val nowMs: () -> Long) {
+    private class Set(val tuning: CameraTuning, val until: Long)
+    @Volatile private var last: Set? = null
+
+    val now: CameraTuning get() = last?.takeIf { nowMs() < it.until }?.tuning ?: CameraTuning()
+    /** How long they stay, or null: they are the normal ones. */
+    val leftMs: Long? get() = last?.let { it.until - nowMs() }?.takeIf { it > 0 }
+
+    fun set(t: CameraTuning) { last = if (t == CameraTuning()) null else Set(t, nowMs() + KEEP_MS) }
+
+    companion object { const val KEEP_MS = 3 * 3_600_000L }
 }
 
 /** Which of Android's camera settings the tests may set. The flash lights only for `light`, where the owner allows it. */

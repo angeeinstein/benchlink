@@ -40,7 +40,9 @@ class CameraLabTest {
     private class Source : CameraSource {
         override val backend = "sim"
         override val features = setOf("lab")
-        var limits = CameraTuning()
+        var clock = 0L
+        val kept = TuningFor { clock }
+        val limits get() = kept.now
         var asked: CameraPlan? = null
         override fun cameras() = listOf(
             CameraInfo("0", "back"),
@@ -54,7 +56,7 @@ class CameraLabTest {
             kotlinx.coroutines.delay(plan.steps.sumOf { it.forMs })
             return LabResult(plan.steps.filter { it.picture }.map { take(camera, 64, 48, 80, 0.0, 0) }, o("""{"timeline": []}"""))
         }
-        override fun tune(new: CameraTuning?): CameraTuning { new?.let { limits = it }; return limits }
+        override fun tune(new: CameraTuning?): TuningFor { new?.let(kept::set); return kept }
         private fun o(s: String) = Json.parseToJsonElement(s).jsonObject
     }
 
@@ -63,6 +65,8 @@ class CameraLabTest {
         val d = CameraDriver("cam", DeviceConfig("cam", "k", "camera", JsonObject(emptyMap())), src)
         val specs = d.actionSpecs()
         assertEquals("explicit", specs.getValue("camera_test").access)
+        for (n in listOf("camera_test", "camera_tuning")) assertEquals("true", specs.getValue(n).manifestEntry()["advanced"].toString())
+        assertEquals(null, specs.getValue("capture").manifestEntry()["advanced"])
         val got = d.handle("camera_test", o("""{"camera": "back_5x", "steps": [{"for_ms": 1, "picture": true}]}"""))
         assertEquals(listOf("image", "json"), got.map { it.str("type") })
         assertEquals(listOf("7"), src.asked!!.lenses)
@@ -72,8 +76,14 @@ class CameraLabTest {
         assertEquals(null, src.asked)
         d.handle("camera_tuning", o("""{"set": {"search_ms": 0}}"""))
         assertEquals(CameraTuning(searchMs = 0), src.limits)
-        d.handle("camera_tuning", o("{}"))
+        // asking does not prolong them, and they end by themselves
+        src.clock = TuningFor.KEEP_MS - 60_000
+        assertEquals("1", (d.handle("camera_tuning", o("{}")).first()["data"]!!.jsonObject)["normal_again_in_min"].toString())
         assertEquals(CameraTuning(searchMs = 0), src.limits)
+        src.clock = TuningFor.KEEP_MS
+        assertEquals(CameraTuning(), src.limits)
+        d.handle("camera_tuning", o("""{"set": {"near": false}}"""))
+        assertEquals(CameraTuning(near = false), src.limits)
         d.handle("camera_tuning", o("""{"reset": true}"""))
         assertEquals(CameraTuning(), src.limits)
     }

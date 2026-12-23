@@ -36,6 +36,7 @@ describe("bench controls", () => {
       act("emergency_stop", { on: { type: "boolean" } }),
       act("off", { on: { type: "boolean" } }, { access: "none" }),
       act("asks", { on: { type: "boolean" } }, { confirm: true }),
+      act("self_test", { on: { type: "boolean" } }, { advanced: true }),
       act("needs_text", { on: { type: "boolean" }, name: { type: "string" } }),
       act("needs_two", { on: { type: "boolean" }, a: { type: "string", enum: ["x"] }, b: { type: "string", enum: ["y"] } }),
       act("no_limits", { v: { type: "number" } }),

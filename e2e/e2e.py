@@ -356,6 +356,10 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("describe: ...and with the full schemas of those asked for",
               [a["name"] for a in some["actions"]] == ["start_charge"] and "battery_id" in some["actions"][0]["input_schema"]["properties"] and some["unknown_actions"] == ["no_such"] and "start_charge" in some["available"],
               str(some)[:300])
+        sim = json.loads(text_of(mcp.tool("describe_device", device_id="psu-sim", actions=["set_link"])))["actions"]
+        check("describe: actions for testing are only named, and described when asked for",
+              "set_link" not in acc and any("everyday use: set_link." in n for n in desc["notes"]) and sim[0]["advanced"] is True and "answers" in sim[0]["input_schema"]["properties"],
+              str(desc["notes"]))
         everything = text_of(mcp.tool("describe_device", device_id="charger-sim", actions=[a["name"] for a in short["actions"]]))
         check("describe: ...the first answer is much shorter", len(text_of(full)) < 0.6 * len(everything), f"{len(text_of(full))} instead of {len(everything)} characters")
         r = call("set_output", args={"voltage_v": 12, "current_a": 2, "enabled": True})

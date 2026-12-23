@@ -1069,6 +1069,7 @@
         ]
       }
     },
+    {"name": "advanced: for testing and service, never on emergency_stop", "manifest": {"vendor": "v", "model": "m", "kind": "k", "description": "d", "actions": [{"name": "measure", "description": "x", "mutating": false}, {"name": "self_test", "description": "x", "mutating": true, "advanced": true}, {"name": "text", "description": "x", "mutating": false, "advanced": "yes"}, {"name": "emergency_stop", "description": "x", "mutating": true, "advanced": true}]}, "valid": true, "expect": {"advanced": ["self_test"]}},
     {
       "name": "check_action: another action of the manifest that only reads",
       "manifest": {

@@ -43,6 +43,7 @@ describe("shared manifest cases", () => {
         expect(Object.fromEntries(m.actions.filter((a) => a.access_min).map((a) => [a.name, a.access_min]))).toEqual(e.access_min);
       }
       if ("concurrent" in e) expect(m.actions.filter((a) => a.concurrent).map((a) => a.name)).toEqual(e.concurrent);
+      if ("advanced" in e) expect(m.actions.filter((a) => a.advanced).map((a) => a.name)).toEqual(e.advanced);
       if ("check_action" in e) expect(Object.fromEntries(m.actions.filter((a) => a.check_action).map((a) => [a.name, a.check_action]))).toEqual(e.check_action);
       if ("category" in e) expect(Object.fromEntries(m.actions.filter((a) => a.category).map((a) => [a.name, a.category]))).toEqual(e.category);
       if ("mutating" in e) expect(Object.fromEntries(m.actions.map((a) => [a.name, a.mutating]))).toEqual(e.mutating);

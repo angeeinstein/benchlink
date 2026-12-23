@@ -61,6 +61,8 @@ data class ActionSpec(
      * true, the hub also asks that category's choice for AI agents (a session's sound: the microphone's).
      */
     val uses: Map<String, String> = emptyMap(),
+    /** For testing or service, not everyday use: listed by name only for AI agents, folded in the dashboard. */
+    val advanced: Boolean = false,
 ) {
     init {
         require(Protocol.ACTION_NAME_RE.matches(name)) { "invalid action name '$name'" }
@@ -87,6 +89,7 @@ data class ActionSpec(
         if (accessMin != null) put("access_min", accessMin)
         if (confirm) put("confirm", true)
         if (history) put("history", true)
+        if (advanced) put("advanced", true)
         if (category != null) put("category", category)
         if (uses.isNotEmpty()) put("uses", JsonObject(uses.mapValues { JsonPrimitive(it.value) }))
         if (ui != null) put("ui", ui)

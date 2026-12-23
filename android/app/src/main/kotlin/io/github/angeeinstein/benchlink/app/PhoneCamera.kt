@@ -32,6 +32,7 @@ import io.github.angeeinstein.benchlink.core.CameraInfo
 import io.github.angeeinstein.benchlink.core.CameraManual
 import io.github.angeeinstein.benchlink.core.CameraPlan
 import io.github.angeeinstein.benchlink.core.CameraTuning
+import io.github.angeeinstein.benchlink.core.TuningFor
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Crop
 import io.github.angeeinstein.benchlink.core.DirectLens
@@ -1011,18 +1012,18 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
     override suspend fun lab(camera: CameraInfo, rotation: Int, plan: CameraPlan): LabResult =
         io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock { PhoneLab(this).run(camera, rotation, plan) } }
 
-    override fun tune(new: CameraTuning?): CameraTuning {
-        if (new != null && new != tuning) {
+    override fun tune(new: CameraTuning?): TuningFor {
+        if (new != null) {
             // a wrong name or value now, not at the next picture
             for (c in cameras().filter { it.zoom != null }) {
                 val ch = mgr.getCameraCharacteristics(c.id)
                 for ((k, v) in new.keys) CameraKeys.check(ch, k, v)
             }
-            tuning = new
+            limits.set(new)
             direct.forgetAll()
             plain.clear()
         }
-        return tuning
+        return limits
     }
 
     /** The request an exposure by hand works with is a video's; else a preview's, as ever. */
@@ -1748,8 +1749,9 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
         private val direct = DirectLens { tuning.pauseMs }
         /** Until when (ms) a telephoto camera's own pictures are taken as they are, blurred or not: by zoom they were no sharper. */
         private val plain = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        /** The limits a telephoto lens is used with, until the app starts anew (camera_tuning). */
-        @Volatile private var tuning = CameraTuning()
+        /** The limits a telephoto lens is used with (camera_tuning changes them for a while). */
+        private val limits = TuningFor { android.os.SystemClock.elapsedRealtime() }
+        private val tuning get() = limits.now
 
         /** This report as [lens] itself gives it (null: the camera's). */
         @Suppress("DEPRECATION") // its successor came with Android 12

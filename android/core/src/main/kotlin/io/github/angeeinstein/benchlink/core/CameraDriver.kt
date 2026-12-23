@@ -137,8 +137,8 @@ interface CameraSource {
     /** Runs the camera as [plan] says (feature "lab"; for testing, see [CameraPlan]). */
     suspend fun lab(camera: CameraInfo, rotation: Int, plan: CameraPlan): LabResult = throw UnsupportedOperationException("no camera tests here")
 
-    /** The limits telephoto lenses are used with (feature "lab"), set to [new] where given. */
-    fun tune(new: CameraTuning?): CameraTuning = throw UnsupportedOperationException("no camera tests here")
+    /** The limits telephoto lenses are used with (feature "lab"), set to [new] where given; [TuningFor.now] tells them. */
+    fun tune(new: CameraTuning?): TuningFor = throw UnsupportedOperationException("no camera tests here")
 }
 
 /**
@@ -524,6 +524,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             },
             access = "explicit",
             accessMin = "normal",
+            advanced = true,
             ui = buildJsonObject { put("group", "Camera test") },
         )) { a ->
             val (name, cam) = cameraOf(a)
@@ -534,10 +535,11 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 ?: throw ActionException("the camera did not finish within ${plan.limitMs / 1000} s")
             got.pictures.map { Protocol.image(it, mime(it)) } + Protocol.jsonContent(JsonObject(mapOf<String, kotlinx.serialization.json.JsonElement>("camera" to JsonPrimitive(name)) + got.report))
         }
-        action(ActionSpec(
+        // only telephoto lenses have such limits
+        if (cameras.values.any { it.zoom != null }) action(ActionSpec(
             "camera_tuning",
             "For testing: the limits telephoto lenses are used with in this app's pictures and videos. Without anything it tells them; set changes some, " +
-                "reset: true gives the normal ones back. Kept until the app starts anew; pictures say tuned: true meanwhile.",
+                "reset: true gives the normal ones back. Kept for ${TuningFor.KEEP_MS / 3_600_000} hours after the last change, or until the app starts anew; pictures say tuned: true meanwhile.",
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
@@ -547,13 +549,15 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 put("additionalProperties", false)
             },
             mutating = true,
+            advanced = true,
             ui = buildJsonObject { put("group", "Camera test") },
         )) { a ->
-            val from = if ((a["reset"] as? JsonPrimitive)?.booleanOrNull == true) CameraTuning() else source.tune(null)
+            val from = if ((a["reset"] as? JsonPrimitive)?.booleanOrNull == true) CameraTuning() else source.tune(null).now
             val new = when (val s = a["set"]) { null, kotlinx.serialization.json.JsonNull -> from; is JsonObject -> from.with(s); else -> throw ActionException("set must be an object") }
             for ((k, v) in new.keys) CameraSettings.check(k, v, lit.isNotEmpty())
-            val now = try { source.tune(new) } catch (e: IllegalArgumentException) { throw ActionException(e.message ?: "not possible") }
-            buildJsonObject { put("limits", now.json()); put("normal", CameraTuning().json()); put("tuned", now != CameraTuning()) }
+            // only asked: how long they are kept stays as it is
+            val kept = try { source.tune(new.takeIf { "set" in a || "reset" in a }) } catch (e: IllegalArgumentException) { throw ActionException(e.message ?: "not possible") }
+            buildJsonObject { put("limits", kept.now.json()); put("normal", CameraTuning().json()); put("tuned", kept.now != CameraTuning()); kept.leftMs?.let { put("normal_again_in_min", (it + 59_999) / 60_000) } }
         }
     }
 

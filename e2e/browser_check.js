@@ -101,6 +101,9 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await api("set_output", { voltage_v: 5, enabled: true });
     const form = page.locator('form.act[data-action="set_output"]');
     await form.waitFor({ state: "attached" });
+    const last = page.locator("#actions details.group").last();
+    check("browser: actions for testing are at the end, folded", (await last.locator('form.act[data-action="set_link"]').count()) === 1 && (await last.locator("form.act").count()) === 1
+      && (await last.getAttribute("open")) === null && (await last.locator("summary").textContent()).includes("Advanced"), await last.textContent());
     await page.locator("details.group", { has: form }).evaluate((d) => { d.open = true; }); // folded: the power panel covers it
     await form.locator('label[data-name="voltage_v"] input[type=number]').fill("7");
     await form.locator("button", { hasText: "Run" }).click();
