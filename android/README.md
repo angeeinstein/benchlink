@@ -61,6 +61,11 @@ key = "..."
 A configuration from before the app's switches that lists `features = [...]` is taken over once as
 the switches' first state. `get_info` answers with one section per feature (`camera`, `sensors`,
 `microphone`), and `emergency_stop` stops all of them at once (the light off, a recording stopped).
+`get_hardware` tells what the hardware of those features can do on this phone, as Android reports it:
+exposure, focus and frame rate ranges, RAW and high-speed video per camera, each sensor's fastest rate
+and resolution, the microphones and their channels. `check_stereo` records a second per input to see
+whether the phone gives an app two different channels. The app has no list of phones: limits and
+choices come from the phone it runs on.
 
 **USB instruments** (a power supply on a USB serial adapter, see *USB serial* below) are devices of
 their own in benchlink, with this phone as their gateway (docs/DEVICE_MODEL.md section 2; the
@@ -157,8 +162,8 @@ position (GPS; the dashboard's checkbox *Position*).
   dashboard shows a spirit level for it (device page, and benches: e.g. the phone on the part, the
   bench open on a tablet).
 - **Recording a movement:** `record` (up to 20 s, returns when done) or `record_start` / `record_stop`
-  (up to 120 s): pitch, roll, tilt, acceleration without gravity and rotation rate at up to 200
-  samples per second, averaged down to at most 2000 points by default, with min/max/mean. The result
+  (up to 120 s): pitch, roll, tilt, acceleration without gravity and rotation rate as fast as
+  the phone's motion sensors go (`max_rate_hz` in `get_info`), averaged down to at most 2000 points by default, with min/max/mean. The result
   has `rate_hz` (asked for) and `rate_hz_actual` (what the phone delivered, lower if its sensor
   cannot go as fast) and the channels in `channels`, with their times in `t_s`. A `note` says when
   a `record_start` ran into its `max_s`. For example, Claude starts a recording, moves a motor

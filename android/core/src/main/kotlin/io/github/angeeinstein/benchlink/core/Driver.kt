@@ -117,6 +117,9 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
     /** The order when the agent runs on the instrument itself (host 127.0.0.1); null: [webControlPorts]. */
     open val localWebControlPorts: List<Int>? = null
 
+    /** What this device's hardware can do, as the system tells it (a phone's get_hardware); null: nothing to tell. */
+    open suspend fun hardware(): JsonObject? = null
+
     protected val tag = "benchlink.$deviceId"
     val options: JsonObject get() = config.raw["options"] as? JsonObject ?: JsonObject(emptyMap())
 

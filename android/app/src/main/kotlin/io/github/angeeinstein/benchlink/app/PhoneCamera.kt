@@ -14,6 +14,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
 import android.media.ExifInterface
 import android.media.ImageReader
 import android.os.Build
@@ -37,9 +38,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -58,6 +61,70 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
 
     /** Named by where they face: back, front, back2, ..., external; details for get_info and the app. */
     override fun cameras(): List<CameraInfo> = list(ctx)
+
+    override fun hardware(): JsonObject = buildJsonObject {
+        for (c in cameras()) {
+            val ch = try { mgr.getCameraCharacteristics(c.id) } catch (e: Exception) { continue }
+            put(c.name, facts(ch))
+        }
+    }
+
+    private fun facts(ch: CameraCharacteristics): JsonObject = buildJsonObject {
+        val caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toSet().orEmpty()
+        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        fun size(s: Size) = JsonPrimitive("${s.width}x${s.height}")
+        put("level", when (ch.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) {
+            0 -> "limited"; 1 -> "full"; 2 -> "legacy"; 3 -> "level 3"; 4 -> "external"; else -> "unknown"
+        })
+        put("manual_exposure", CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in caps)
+        ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { r ->
+            putJsonArray("exposure_ms") { add(JsonPrimitive(r.lower / 1e6)); add(JsonPrimitive(r.upper / 1e6)) }
+        }
+        ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { r ->
+            putJsonArray("iso") { add(JsonPrimitive(r.lower)); add(JsonPrimitive(r.upper)) }
+        }
+        ch.get(CameraCharacteristics.SENSOR_MAX_ANALOG_SENSITIVITY)?.let { put("iso_max_analog", it) }
+        put("manual_white_balance", CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING in caps)
+        // dioptres (1/m); 0: a fixed focus
+        ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.let { d ->
+            put("manual_focus", d > 0)
+            if (d > 0) put("nearest_focus_cm", Math.round(1000 / d) / 10.0)
+        }
+        put("raw", CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW in caps)
+        map?.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width.toLong() * it.height }?.let { put("raw_size", size(it)) }
+        ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.let { f -> putJsonArray("focal_length_mm") { f.forEach { add(JsonPrimitive(it)) } } }
+        ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.let { s ->
+            putJsonArray("sensor_mm") { add(JsonPrimitive(s.width)); add(JsonPrimitive(s.height)) }
+        }
+        ch.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)?.let { put("sensor_pixels", size(it)) }
+        // whether a picture tells how long its rows are read out one after the other (LED flicker, fast movement)
+        put("rolling_shutter_time", CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW in ch.availableCaptureResultKeys)
+        // the frames' clock is the sensors' (otherwise only differences between frames count)
+        put("clock_as_sensors", ch.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
+        ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.let { rs -> putJsonArray("fps") { rs.forEach { add(JsonPrimitive("${it.lower}-${it.upper}")) } } }
+        // empty: the phone keeps its high-speed video for its own camera app
+        putJsonArray("high_speed_video") {
+            if (map != null && REQUEST_HIGH_SPEED in caps) {
+                for (s in map.highSpeedVideoSizes) {
+                    val fps = try { map.getHighSpeedVideoFpsRangesFor(s).maxOfOrNull { it.upper } } catch (e: IllegalArgumentException) { null } ?: continue
+                    add(buildJsonObject { put("size", size(s)); put("max_fps", fps) })
+                }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 28) ch.physicalCameraIds.takeIf { it.isNotEmpty() }?.let { ids ->
+            // the lenses behind one camera, which the phone switches between
+            putJsonArray("lenses") {
+                for (id in ids) {
+                    val p = try { mgr.getCameraCharacteristics(id) } catch (e: Exception) { continue }
+                    add(buildJsonObject {
+                        put("android_id", id)
+                        p.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.let { put("focal_length_mm", it) }
+                        p.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)?.let { put("sensor_pixels", size(it)) }
+                    })
+                }
+            }
+        }
+    }
 
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray =
         take(camera, maxW, maxH, quality, warmupS, rotation, false)
@@ -432,7 +499,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
 
     /**
      * Every frame of [shot]'s area for the measurement engine: small YUV frames at the camera's fastest
-     * steady rate (30 a second on most phones), each as a brightness grid and the mean colour, with the
+     * steady rate (whatever this one offers at that size), each as a brightness grid and the mean colour, with the
      * frame's own exposure time. Exposure and white balance are held after the first second; the
      * light stays on throughout where [light].
      */
@@ -445,9 +512,12 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         val size = pickSize(map.getOutputSizes(ImageFormat.YUV_420_888).toList(), 640, 480) ?: throw IOException("camera ${camera.id} has no preview size")
         val turn = ((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360
         val area = (shot.crop ?: Crop(0.0, 0.0, 1.0, 1.0)).toSensor(turn)
-        // the fastest steady frame rate (a fixed range such as 30..30 keeps the frames evenly spaced)
+        // the fastest steady frame rate this camera has at this size (a fixed range such as 30..30 keeps the
+        // frames evenly spaced); faster ranges in the list belong to high-speed video, which works differently
+        val shortest = map.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size)
+        val fastest = if (shortest > 0) Math.round(1e9 / shortest).toInt() else 30
         val fps = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.let { ranges ->
-            ranges.filter { it.upper <= 60 }.maxWithOrNull(compareBy<android.util.Range<Int>> { it.upper }.thenBy { it.lower })
+            ranges.filter { it.upper <= fastest }.ifEmpty { ranges.toList() }.maxWithOrNull(compareBy<android.util.Range<Int>> { it.upper }.thenBy { it.lower })
         }
         val thread = HandlerThread("benchlink-frames").apply { start() }
         val handler = Handler(thread.looper)
@@ -618,6 +688,9 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
 
         /** Lights switched on with set_light, by Android camera id (kept on across pictures). */
         private val torch = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        /** REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO (its constant came with Android 6). */
+        private const val REQUEST_HIGH_SPEED = 9
 
         fun list(ctx: Context): List<CameraInfo> {
             val mgr = ctx.service<CameraManager>(Context.CAMERA_SERVICE) ?: return emptyList()

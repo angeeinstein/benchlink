@@ -284,6 +284,8 @@ class MeasureEngineTest {
     }
 
     @Test fun aBadRateOrAHugeWindowIsHandled() {
+        fun rate(r: String, max: Double) = MeasureEngine(spec("""{"rate_hz": $r, "steps": [{"id": "a", "formula": "acc.x"}], "duration_s": 1}"""), inputs).sensorRate(max)
+        assertEquals(listOf(416.0, 200.0, 50.0), listOf(rate("\"max\"", 416.0), rate("200", 416.0), rate("200", 50.0)))
         assertFailsWith<MeasureException> { MeasureEngine(spec("""{"rate_hz": "fast", "steps": [{"id": "a", "formula": "acc.x"}], "duration_s": 1}"""), inputs) }
         assertFailsWith<MeasureException> { MeasureEngine(spec("""{"rate_hz": -5, "steps": [{"id": "a", "formula": "acc.x"}], "duration_s": 1}"""), inputs) }
         // a window of an hour keeps at most 65536 samples

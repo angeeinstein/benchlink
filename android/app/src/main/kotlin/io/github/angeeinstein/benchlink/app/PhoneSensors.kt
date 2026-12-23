@@ -51,6 +51,24 @@ class PhoneSensors(private val ctx: Context, dev: DeviceConfig) : SensorSource {
 
     override fun available(): Set<SensorKind> = TYPES.filter { (_, type) -> sm?.getDefaultSensor(type) != null }.keys
 
+    /** The fastest of this phone's motion sensors, as Android tells it. */
+    override val maxRateHz: Double by lazy {
+        listOf(Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE).mapNotNull { sm?.getDefaultSensor(it)?.fastestHz() }.maxOrNull() ?: SensorsDriver.MAX_RATE_HZ
+    }
+
+    private fun Sensor.fastestHz(): Double? = if (minDelay > 0) Math.round(1e7 / minDelay) / 10.0 else null
+
+    override fun hardware(): JsonObject = buildJsonObject {
+        for ((kind, type) in TYPES) {
+            val s = sm?.getDefaultSensor(type) ?: continue
+            put(kind.name.lowercase(), buildJsonObject {
+                put("name", s.name); put("vendor", s.vendor)
+                s.fastestHz()?.let { put("max_rate_hz", it) } // none: reports only when its value changes
+                put("resolution", s.resolution); put("range", s.maximumRange)
+            })
+        }
+    }
+
     @Synchronized
     override fun start(rateHz: Double, sink: (SensorKind, Long, FloatArray) -> Unit) {
         val m = sm ?: return
@@ -66,10 +84,10 @@ class PhoneSensors(private val ctx: Context, dev: DeviceConfig) : SensorSource {
             override fun onAccuracyChanged(s: Sensor?, accuracy: Int) {}
         }
         // Android takes the period as a hint and phones deliver less (a Galaxy S24: ~60 Hz asked for 100):
-        // a recording asks for twice its rate (at most 200 Hz, Android's limit for apps without the
-        // high sampling rate permission) and the driver keeps one reading per period on schedule
-        val ask = if (rateHz > SensorsDriver.IDLE_RATE_HZ) minOf(rateHz * 2, 200.0) else rateHz
-        val periodUs = (1_000_000 / ask.coerceIn(1.0, 200.0)).toInt()
+        // a recording asks for twice its rate (at most the sensors' fastest; above 200 Hz Android 12+
+        // wants the high sampling rate permission, which the manifest has) and the driver keeps one reading per period on schedule
+        val ask = if (rateHz > SensorsDriver.IDLE_RATE_HZ) minOf(rateHz * 2, maxRateHz) else rateHz
+        val periodUs = (1_000_000 / ask.coerceIn(1.0, maxRateHz)).toInt()
         for ((k, type) in TYPES) {
             val s = m.getDefaultSensor(type) ?: continue
             // light and air pressure change slowly: 5 readings a second are plenty

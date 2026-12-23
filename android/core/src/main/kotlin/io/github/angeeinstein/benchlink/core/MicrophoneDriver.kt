@@ -46,6 +46,16 @@ interface AudioSource {
      */
     val silenced: Boolean? get() = null
 
+    /** What the microphones can do (get_hardware), or null. */
+    fun hardware(): JsonObject? = null
+
+    /** The inputs that can be asked for two channels, by name ("mic", "camcorder", ...); empty: mono only. */
+    val stereoInputs: List<String> get() = emptyList()
+
+    /** [seconds] of sound with two channels from [input] (one of [stereoInputs]): left, right, left, ... */
+    suspend fun recordStereo(input: String, seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray =
+        throw UnsupportedOperationException("this microphone records mono only")
+
     /** Whether the microphone records at [rate] Hz (Android only promises 44100). */
     fun supportsRate(rate: Int): Boolean = true
 
@@ -189,7 +199,11 @@ class MicrophoneDriver(
     override val traits = if (level) listOf("audio/1", "telemetry/1") else listOf("audio/1")
     override val defaultTelemetryPeriodS = 1.0
 
-    val sampleRate: Int = options.num("sample_rate")?.toInt() ?: 16000
+    /** The rates this phone's microphone records at. */
+    private val rates = RATES.filter { source.supportsRate(it) }.ifEmpty { listOf(44100) } // the one rate Android promises
+    private val wantedRate = options.num("sample_rate")?.toInt() ?: 16000
+    /** The default for recordings: the configured one, or the nearest this phone has. */
+    val sampleRate: Int = rates.minBy { kotlin.math.abs(it - wantedRate) }
     // emergency_stop counts up; a recording (also one still waiting for the microphone) stops when the
     // count is not the one it started with
     private val stops = java.util.concurrent.atomic.AtomicInteger()
@@ -203,7 +217,7 @@ class MicrophoneDriver(
     )
 
     init {
-        if (sampleRate !in RATES) throw ConfigException("device '$deviceId': sample_rate must be one of ${RATES.joinToString(", ")}")
+        if (wantedRate !in RATES) throw ConfigException("device '$deviceId': sample_rate must be one of ${RATES.joinToString(", ")}")
         action(ActionSpec(
             "record_audio",
             "Record sound with the microphone. Returns the recording as a WAV file (if audio is true), a summary " +
@@ -216,7 +230,7 @@ class MicrophoneDriver(
                 putJsonObject("properties") {
                     putJsonObject("seconds") { put("type", "number"); put("minimum", 0.1); put("maximum", MAX_SECONDS); put("description", "length (default 5 s)") }
                     putJsonObject("sample_rate") {
-                        put("type", "integer"); put("enum", JsonArray(RATES.map { JsonPrimitive(it) }))
+                        put("type", "integer"); put("enum", JsonArray(rates.map { JsonPrimitive(it) }))
                         put("description", "samples per second (default $sampleRate)")
                     }
                     putJsonObject("audio") { put("type", "boolean"); put("description", "include the WAV file (default true)") }
@@ -228,10 +242,19 @@ class MicrophoneDriver(
             accessMin = "normal",
             ui = buildJsonObject { put("group", "Microphone") },
         )) { a -> recordAudio(a) }
+        if (source.stereoInputs.isNotEmpty()) action(ActionSpec(
+            "check_stereo",
+            "Whether this phone's microphones give an app two different channels: records about 1 s with two channels " +
+                "from each input Android offers and compares left with right (level, how alike, the delay between " +
+                "them). Returns numbers only, no sound. Make a steady noise near one end of the phone meanwhile.",
+            access = "explicit",
+            accessMin = "normal",
+            ui = buildJsonObject { put("group", "Microphone") },
+        )) { checkStereo() }
         action(ActionSpec("get_info", "What this microphone can do.", ui = buildJsonObject { put("group", "Microphone") })) {
             buildJsonObject {
                 put("backend", source.backend)
-                put("sample_rates", JsonArray(RATES.map { JsonPrimitive(it) }))
+                put("sample_rates", JsonArray(rates.map { JsonPrimitive(it) }))
                 put("default_sample_rate", sampleRate)
                 put("max_seconds", MAX_SECONDS)
                 put("level_telemetry", level)
@@ -259,23 +282,20 @@ class MicrophoneDriver(
         }
     }
 
-    private suspend fun recordAudio(a: JsonObject): List<JsonObject> {
-        val seconds = (a.num("seconds") ?: 5.0).coerceIn(0.1, MAX_SECONDS)
-        val rate = a.num("sample_rate")?.toInt() ?: sampleRate
-        if (rate !in RATES) throw ActionException("sample_rate must be one of ${RATES.joinToString(", ")}")
-        val withAudio = (a["audio"] as? JsonPrimitive)?.booleanOrNull != false
-        val withPicture = (a["spectrogram"] as? JsonPrimitive)?.booleanOrNull != false
+    override suspend fun hardware(): JsonObject? = source.hardware()
+
+    /** Records with the microphone for this driver alone (after others), ending on an emergency stop. */
+    private suspend fun <T> withMicrophone(block: suspend (shouldStop: () -> Boolean) -> T): T {
         // a measurement or frequency response may hold the microphone for long: no waiting (it would hold up the phone's other requests)
         lock.longUse?.let { throw ActionException("the microphone is busy ($it): measure_stop ends a measurement") }
         val stop = stops.get()
         active.incrementAndGet()
-        var told = false
-        val samples = try {
-            lock.use {
+        try {
+            return lock.use {
                 if (stops.get() != stop) throw ActionException("the recording was stopped by an emergency stop before it began")
                 recording = true
                 try {
-                    source.record(seconds, rate) { stops.get() != stop }.also { told = source.silenced == true }
+                    block { stops.get() != stop }
                 } catch (e: ActionException) {
                     throw e
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -289,6 +309,35 @@ class MicrophoneDriver(
         } finally {
             active.decrementAndGet()
         }
+    }
+
+    private suspend fun checkStereo(): JsonObject = withMicrophone { shouldStop ->
+        buildJsonObject {
+            put("sample_rate", STEREO_RATE)
+            put("inputs", buildJsonObject {
+                for (input in source.stereoInputs) {
+                    if (shouldStop()) throw ActionException("stopped by an emergency stop")
+                    val result = try {
+                        val r = Stereo.compare(source.recordStereo(input, STEREO_CHECK_S, STEREO_RATE, shouldStop), STEREO_RATE)
+                        if (source.silenced == true) JsonObject(r + ("silenced" to JsonPrimitive(true))) else r
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) { // an input this phone refuses must not hide the others
+                        buildJsonObject { put("error", e.message ?: e.javaClass.simpleName) }
+                    }
+                    put(input, result)
+                }
+            })
+        }
+    }
+
+    private suspend fun recordAudio(a: JsonObject): List<JsonObject> {
+        val seconds = (a.num("seconds") ?: 5.0).coerceIn(0.1, MAX_SECONDS)
+        val rate = a.num("sample_rate")?.toInt() ?: sampleRate
+        if (rate !in rates) throw ActionException("sample_rate must be one of ${rates.joinToString(", ")}")
+        val withAudio = (a["audio"] as? JsonPrimitive)?.booleanOrNull != false
+        val withPicture = (a["spectrogram"] as? JsonPrimitive)?.booleanOrNull != false
+        val (samples, told) = withMicrophone { shouldStop -> source.record(seconds, rate, shouldStop) to (source.silenced == true) }
         if (samples.isEmpty()) throw ActionException("the microphone gave no sound")
         val summary = analyze(samples, rate, stopped = samples.size < (seconds * rate).toInt() - rate / 10, silenced = told)
         val out = mutableListOf<JsonObject>()
@@ -304,6 +353,8 @@ class MicrophoneDriver(
         const val LEVEL_WINDOW_S = 0.1
         const val LEVEL_RATE = 16000
         const val MAX_FRAMES = 400
+        const val STEREO_RATE = 48000
+        const val STEREO_CHECK_S = 1.0
         const val DESCRIPTION = "A microphone for short recordings, e.g. to hear a beeper, a relay or a motor while debugging."
 
         private fun channel(name: String, unit: String, label: String) = buildJsonObject { put("name", name); put("unit", unit); put("label", label) }
@@ -402,6 +453,52 @@ class MicrophoneDriver(
             }
             close(freqs.size)
             return out
+        }
+    }
+}
+
+/** Compares the two channels of a stereo recording: two microphones, or the same sound twice? */
+object Stereo {
+    /** The delays tried: ±1 ms, more than sound needs from one end of a phone to the other (about 0.5 ms). */
+    const val MAX_DELAY_S = 0.001
+    /** Channels that differ by less than this share of their level count as the same sound. */
+    const val SAME = 0.05
+
+    /** [s]: left, right, left, ... `delay_us`: how much later the right channel hears the sound. */
+    fun compare(s: ShortArray, rate: Int): JsonObject {
+        val n = s.size / 2
+        if (n == 0) throw ActionException("the microphone gave no sound")
+        val l = DoubleArray(n) { s[2 * it] / 32768.0 }
+        val r = DoubleArray(n) { s[2 * it + 1] / 32768.0 }
+        val ml = l.average(); val mr = r.average()
+        for (i in 0 until n) { l[i] -= ml; r[i] -= mr }
+        fun rms(v: DoubleArray) = sqrt(v.sumOf { it * it } / n)
+        val el = rms(l); val er = rms(r)
+        val diff = sqrt((0 until n).sumOf { (l[it] - r[it]) * (l[it] - r[it]) } / n)
+        val identical = (0 until n).all { s[2 * it] == s[2 * it + 1] }
+        var best = 0.0; var lag = 0
+        if (el > 0 && er > 0) {
+            val m = min(n - 1, (rate * MAX_DELAY_S).toInt())
+            for (k in 0..m) for (d in if (k == 0) intArrayOf(0) else intArrayOf(k, -k)) {
+                var sum = 0.0
+                for (i in max(0, -d) until min(n, n - d)) sum += l[i] * r[i + d]
+                val c = sum / (n * el * er)
+                if (c > best) { best = c; lag = d }
+            }
+        }
+        val verdict = when {
+            el == 0.0 && er == 0.0 -> "silence"
+            el == 0.0 || er == 0.0 -> "one channel is silent"
+            identical -> "the same sound on both channels"
+            diff < SAME * max(el, er) -> "almost the same sound on both channels"
+            else -> "two different channels"
+        }
+        fun db(v: Double) = Protocol.num((MicrophoneDriver.dbfs(v) * 10).roundToInt() / 10.0)
+        return buildJsonObject {
+            put("verdict", verdict)
+            put("left_dbfs", db(el)); put("right_dbfs", db(er)); put("difference_dbfs", db(diff))
+            put("alike", Protocol.num((best * 1000).roundToInt() / 1000.0))
+            put("delay_us", (lag * 1e6 / rate).roundToInt())
         }
     }
 }

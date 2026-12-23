@@ -197,6 +197,22 @@ class SensorsDriverTest {
         assertFailsWith<ActionException> { drv.handle("record_stop", args("{}")) }
     }
 
+    /** The limit is what this phone's sensors give: a fast phone records faster, a slow one says its own limit. */
+    @Test fun theFastestRateIsThePhonesOwn() = runBlocking<Unit> {
+        for (max in listOf(50.0, 416.7)) {
+            val src = object : SensorSource by Manual() { var rate = 0.0; override val maxRateHz = max
+                override fun start(rateHz: Double, sink: (SensorKind, Long, FloatArray) -> Unit) { rate = rateHz } }
+            val drv = SensorsDriver("level", cfg(), src)
+            assertEquals(max, d(data(drv.handle("get_info", null)), "max_rate_hz"))
+            val rec = drv.manifest()["actions"]!!.jsonArray.map { it.jsonObject }.first { it["name"]!!.jsonPrimitive.content == "record" }
+            assertEquals(max, d(rec["input_schema"]!!.jsonObject["properties"]!!.jsonObject["rate_hz"]!!.jsonObject, "maximum"))
+            val e = assertFailsWith<ActionException> { drv.handle("record_start", args("""{"rate_hz": 1000}""")) }
+            assertTrue("rate_hz" in e.message!! && max.toInt().toString() in e.message!!, e.message)
+            drv.handle("record_start", args("""{"rate_hz": $max}"""))
+            assertEquals(max, src.rate)
+        }
+    }
+
     @Test fun anImpossibleHeadingIsNoValueNotAnInvalidNumber() = runBlocking<Unit> {
         val drv = SensorsDriver("level", cfg(), Manual())
         drv.onReading(SensorKind.ACCEL, 1L, g(0.0, 0.0))

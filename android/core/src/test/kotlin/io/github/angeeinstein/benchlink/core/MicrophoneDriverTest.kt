@@ -62,6 +62,43 @@ class MicrophoneDriverTest {
         assertTrue(w >= 200 && h == 200, "spectrogram $w x $h")
     }
 
+    /** Only the rates this phone's microphone has are offered; the default is the nearest of them. */
+    @Test fun offersThePhonesOwnSampleRates() = runBlocking<Unit> {
+        val drv = MicrophoneDriver("mic", cfg(), object : AudioSource by SimAudioSource() { override fun supportsRate(rate: Int) = rate >= 44100 })
+        val info = drv.handle("get_info", null)[0]["data"]!!.jsonObject
+        assertEquals(listOf(44100, 48000), info["sample_rates"]!!.jsonArray.map { it.jsonPrimitive.int })
+        assertEquals(44100, info["default_sample_rate"]!!.jsonPrimitive.int)
+        assertFailsWith<ActionException> { drv.handle("record_audio", args("""{"sample_rate": 16000}""")) }
+        assertTrue("check_stereo" !in drv.manifest()["actions"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content })
+    }
+
+    /** check_stereo tells real stereo from one microphone on both channels, and one input's error hides no other. */
+    @Test fun checkStereoComparesTheChannels() = runBlocking<Unit> {
+        val noise = java.util.Random(1).let { r -> ShortArray(48100) { (r.nextGaussian() * 3000).toInt().toShort() } }
+        val src = object : AudioSource by SimAudioSource() {
+            override val stereoInputs = listOf("two", "same", "half", "none", "broken")
+            override suspend fun recordStereo(input: String, seconds: Double, rate: Int, shouldStop: () -> Boolean) = ShortArray(2 * 48000) { i ->
+                val n = i / 2; val left = i % 2 == 0
+                when (input) {
+                    "two" -> noise[if (left) n + 20 else n] // the right one hears it 20 samples later
+                    "same" -> noise[n]
+                    "half" -> if (left) noise[n] else 0
+                    "none" -> 0
+                    else -> throw IllegalStateException("no such input")
+                }
+            }
+        }
+        val drv = MicrophoneDriver("mic", cfg(), src)
+        val spec = drv.manifest()["actions"]!!.jsonArray.map { it.jsonObject }.first { it["name"]!!.jsonPrimitive.content == "check_stereo" }
+        assertEquals("explicit", spec["access"]!!.jsonPrimitive.content)
+        val r = drv.handle("check_stereo", null)[0]["data"]!!.jsonObject["inputs"]!!.jsonObject
+        fun verdict(k: String) = r[k]!!.jsonObject["verdict"]!!.jsonPrimitive.content
+        assertEquals(listOf("two different channels", "the same sound on both channels", "one channel is silent", "silence"), listOf("two", "same", "half", "none").map(::verdict))
+        assertEquals(417, r["two"]!!.jsonObject["delay_us"]!!.jsonPrimitive.int) // 20 / 48000 s
+        assertTrue(r["two"]!!.jsonObject["alike"]!!.jsonPrimitive.double > 0.99)
+        assertEquals("no such input", r["broken"]!!.jsonObject["error"]!!.jsonPrimitive.content)
+    }
+
     @Test fun audioAndPictureCanBeLeftOut() = runBlocking<Unit> {
         val drv = MicrophoneDriver("mic", cfg(), SimAudioSource())
         val out = drv.handle("record_audio", args("""{"seconds": 0.5, "audio": false, "spectrogram": false, "sample_rate": 8000}"""))

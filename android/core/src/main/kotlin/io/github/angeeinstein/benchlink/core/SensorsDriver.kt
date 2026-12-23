@@ -30,6 +30,10 @@ interface SensorSource {
     val model: String? get() = null
     /** The sensors this device has. */
     fun available(): Set<SensorKind>
+    /** The fastest rate a recording or a measurement can ask for (the phone's motion sensors). */
+    val maxRateHz: Double get() = SensorsDriver.MAX_RATE_HZ
+    /** What each sensor can do (get_hardware), or null. */
+    fun hardware(): JsonObject? = null
     /** Delivers readings of every available sensor at about [rateHz] until [stop] (calling it again changes the rate). */
     fun start(rateHz: Double, sink: (kind: SensorKind, tNanos: Long, values: FloatArray) -> Unit)
     fun stop()
@@ -55,7 +59,7 @@ interface SensorSource {
  * Telemetry (about once a second): tilt (pitch, roll and the angle from level, relative to the zero
  * set with `zero`), compass heading, vibration (RMS of the acceleration without gravity), rotation
  * rate, light, air pressure and the phone's battery. Actions: get_orientation, zero / clear_zero,
- * record (up to 20 s at once) or record_start / record_stop (up to 120 s) at up to 200 samples/s,
+ * record (up to 20 s at once) or record_start / record_stop (up to 120 s) at up to 200 samples/s (more where the phone's sensors are faster),
  * set_watch (an event when a value leaves a range) and, opt-in, get_location.
  */
 class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: SensorSource) : Driver(deviceId, config) {
@@ -81,6 +85,11 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     private val lightOn = SensorKind.LIGHT in avail && want("light")
     private val pressureOn = SensorKind.PRESSURE in avail && want("pressure")
     private val batteryOn = want("battery")
+
+    /** The fastest rate this phone's motion sensors give. */
+    val maxRateHz: Double = source.maxRateHz
+
+    override suspend fun hardware(): JsonObject? = source.hardware()
 
     /** The battery's temperature in °C, where the phone tells it (for a measurement's report). */
     fun batteryTemp(): Double? = source.battery().second
@@ -127,7 +136,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
      * [rateHz] or faster until the returned handle is closed.
      */
     fun tap(rateHz: Double, fn: (SensorKind, Long, FloatArray) -> Unit): AutoCloseable {
-        val t = Tap(rateHz.coerceIn(1.0, MAX_RATE_HZ), fn)
+        val t = Tap(rateHz.coerceIn(1.0, maxRateHz), fn)
         taps += t
         applyRate()
         return AutoCloseable { if (taps.remove(t)) applyRate() }
@@ -169,7 +178,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
                 putJsonArray("shared") { GROUPS.filter { g -> when (g) { "motion" -> motionOn || gyroOn; "compass" -> compassOn; "light" -> lightOn; "pressure" -> pressureOn; else -> batteryOn } }.forEach { add(it) } }
                 put("zero_set", synchronized(lock) { zero != null })
                 put("location", source.hasLocation)
-                put("max_rate_hz", MAX_RATE_HZ)
+                put("max_rate_hz", maxRateHz)
             }
         }
         if (motionOn) {
@@ -194,7 +203,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
                 buildJsonObject { put("zero", false) }
             }
             val recProps = buildJsonObject {
-                putJsonObject("rate_hz") { put("type", "number"); put("minimum", 1); put("maximum", MAX_RATE_HZ); put("description", "samples per second (default 100)") }
+                putJsonObject("rate_hz") { put("type", "number"); put("minimum", 1); put("maximum", maxRateHz); put("description", "samples per second (default 100)") }
                 putJsonObject("max_points") { put("type", "integer"); put("minimum", 10); put("maximum", MAX_POINTS); put("description", "at most this many points in the answer (longer recordings are averaged down; default 2000)") }
             }
             action(ActionSpec(
@@ -231,7 +240,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
                 buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
-                        putJsonObject("rate_hz") { put("type", "number"); put("minimum", 1); put("maximum", MAX_RATE_HZ); put("description", "samples per second (default 100)") }
+                        putJsonObject("rate_hz") { put("type", "number"); put("minimum", 1); put("maximum", maxRateHz); put("description", "samples per second (default 100)") }
                         putJsonObject("max_s") { put("type", "number"); put("minimum", 1); put("maximum", MAX_LONG_RECORD_S); put("description", "stop after this many seconds (default ${MAX_LONG_RECORD_S.toInt()})") }
                     }
                     put("additionalProperties", false)
@@ -379,7 +388,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
     }
 
     private fun startRecording(rateHz: Double, maxS: Double): Rec {
-        val rate = rateHz.coerceIn(1.0, MAX_RATE_HZ)
+        val rate = rateHz.coerceIn(1.0, maxRateHz)
         val r = synchronized(lock) {
             if (rec != null && !rec!!.full) throw ActionException("a recording is running already: record_stop first")
             Rec(rate, maxS.coerceIn(0.1, MAX_LONG_RECORD_S)).also { rec = it; fastRate = true }
@@ -470,6 +479,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
             "compass heading, vibration, rotation, light, air pressure; recordings of a movement over time."
         const val IDLE_RATE_HZ = 25.0
         const val DEFAULT_RATE_HZ = 100.0
+        /** Only where a source does not tell its own [SensorSource.maxRateHz]. */
         const val MAX_RATE_HZ = 200.0
         const val MAX_RECORD_S = 20.0
         const val MAX_LONG_RECORD_S = 120.0

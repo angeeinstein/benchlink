@@ -72,12 +72,12 @@ object MeasurePresets {
         Preset(
             "stopwatch_motion",
             "Time between two shocks of the phone (a tap to start, a tap to stop; or the start and the end of a slide), " +
-                "from the acceleration without gravity at 200 samples a second.",
+                "from the acceleration without gravity, as fast as the phone's sensor goes.",
             listOf("acc"),
             mapOf("threshold" to "how hard a shock must be, m/s² (a firm tap about 15)", "min_gap_s" to "shocks closer together count once", "max_wait_s" to "give up after"),
             """{
               "params": {"threshold": 15, "min_gap_s": 0.2, "max_wait_s": 120},
-              "rate_hz": 200,
+              "rate_hz": "max",
               "steps": [
                 {"id": "shake", "formula": "hypot(lin.x, lin.y, lin.z)"},
                 {"id": "hit", "type": "events", "input": "shake", "above": "threshold", "below": 3, "min_gap_s": "min_gap_s"},
@@ -94,7 +94,7 @@ object MeasurePresets {
             mapOf("max_wait_s" to "give up after"),
             """{
               "params": {"max_wait_s": 60},
-              "rate_hz": 200,
+              "rate_hz": "max",
               "steps": [
                 {"id": "a", "formula": "hypot(acc.x, acc.y, acc.z)"},
                 {"id": "fall", "type": "events", "input": "a", "above": 6, "below": 3, "edge": "both", "min_gap_s": 0.05},
@@ -143,12 +143,12 @@ object MeasurePresets {
         ),
         Preset(
             "vibration_spectrum",
-            "The frequencies a machine shakes the phone at (lay it on the machine): the spectrum of the acceleration at 200 samples a second (up to ~100 Hz).",
+            "The frequencies a machine shakes the phone at (lay it on the machine): the spectrum of the acceleration, as fast as the phone's sensor goes: it shows frequencies up to half the rate_hz in the answer.",
             listOf("acc"),
             mapOf("seconds" to "how long to measure"),
             """{
               "params": {"seconds": 10},
-              "rate_hz": 200,
+              "rate_hz": "max",
               "steps": [
                 {"id": "shake", "formula": "lin.x + lin.y + lin.z"},
                 {"id": "level", "type": "stats", "input": "shake"},
