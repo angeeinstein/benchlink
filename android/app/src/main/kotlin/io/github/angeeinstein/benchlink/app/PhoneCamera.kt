@@ -449,7 +449,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         while (newest.result?.let { it.searched == null } != false && System.nanoTime() - start < FOCUS_RUN_MS * 1_000_000) way.pause(50)
         val ms = (System.nanoTime() - start) / 1_000_000
         val end = newest.result
-        if (end?.searched != true) throw NoFocus(false, "$how; asked to search again: ${if (end?.searched == false) "nothing found" else "no end"} after $ms ms${end?.standsAt.orEmpty()}")
+        if (end?.searched != true) throw NoFocus(false, "$how; asked to search again: ${if (end?.searched == false) "nothing found" else "no end (focus mode ${end?.get(CaptureResult.CONTROL_AF_MODE)}, state ${end?.get(CaptureResult.CONTROL_AF_STATE)})"} after $ms ms${end?.standsAt.orEmpty()}")
         way.note = "focused in a second search ($how before)"
         Log.i("benchlink.$deviceId", "lens ${way.lens}: ${way.note}, $ms ms")
     }

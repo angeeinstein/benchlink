@@ -249,7 +249,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                     shotProperties(this)
                     if ("series" in source.features) {
                         putJsonObject("count") { put("type", "integer"); put("minimum", 1); put("maximum", MAX_SERIES); put("description", "several pictures in one answer (a display over time)") }
-                        putJsonObject("interval_s") { put("type", "number"); put("minimum", 0); put("maximum", 60); put("description", "seconds between them (default 2); count × interval_s plus about 2 s each (up to 5 s with the exposure by hand, up to 15 s with a telephoto lens that finds no focus: give focus_m) must fit timeout_ms") }
+                        putJsonObject("interval_s") { put("type", "number"); put("minimum", 0); put("maximum", 60); put("description", "seconds between them (default 2); count × interval_s plus about 2 s each (up to 5 s with the exposure by hand, up to 18 s with a telephoto lens that finds no focus: give focus_m) must fit timeout_ms") }
                     }
                 }
                 put("additionalProperties", false)

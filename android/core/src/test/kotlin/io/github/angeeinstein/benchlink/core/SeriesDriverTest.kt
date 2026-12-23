@@ -243,6 +243,7 @@ class SeriesDriverTest {
         var broken = false
         var hang = false
         var starting = false
+        val waits = kotlinx.coroutines.CompletableDeferred<Unit>()
         var size = 1000
         var lens: JsonObject? = null
         val read = mutableListOf<Triple<List<Int>, Crop?, Int>>()
@@ -251,7 +252,7 @@ class SeriesDriverTest {
             file.writeBytes(ByteArray(size))
             if (hang) delay(60_000)
             // as the phone does while its camera gets ready
-            if (starting) { while (!shouldStop()) delay(5); throw java.io.IOException("stopped while it started") }
+            if (starting) { waits.complete(Unit); while (!shouldStop()) delay(5); throw java.io.IOException("stopped while it started") }
             if (broken) throw java.io.IOException("the camera refused this high-speed video")
             // every frame but one
             return VideoTaken(DoubleArray((seconds * mode.fps).toInt() - 1) { (if (it < 10) it else it + 1) / mode.fps.toDouble() }, mode.h, mode.w, lens)
@@ -348,8 +349,7 @@ class SeriesDriverTest {
         // without the light it ends by itself, and says what ended it
         src.hang = false; src.starting = true
         val begun = async(kotlinx.coroutines.Dispatchers.Default) { runCatching { call("clip_record") } }
-        while (st.ids().size == before.size) delay(5)
-        delay(50)
+        src.waits.await()
         cam.handle("emergency_stop", JsonNull)
         assertEquals("the camera was stopped by an emergency stop", begun.await().exceptionOrNull()!!.message)
         assertEquals(before, st.ids())
