@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { foldRuns, whenText, whoText } from "../activityText";
 import { Manage } from "./DeviceManage";
+import { Series, SERIES_ACTIONS } from "./Series";
 import { Sessions, SESSION_ACTIONS } from "./Sessions";
 import BLP, { type PanelDev } from "virtual:panels";
 import { api, HttpError, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
@@ -80,6 +81,8 @@ export function DevicePage({ id }: { id: string }) {
   const lightAct = view?.name === "capture" ? actions.find((a) => a.name === "set_light") : undefined;
   // a phone's session recordings have a card of their own
   const sessions = !!m?.traits?.includes("session/1") && actions.some((a) => a.name === "session_start");
+  // and its picture series
+  const series = !!m?.traits?.includes("series/1") && actions.some((a) => a.name === "series_start");
   const panels = m ? BLP.panelsFor(dev, "device") : [];
   const covered = new Set(panels.flatMap((p) => BLP.covers(p)));
   // every request also shows in "Recent requests and events": load it again after one
@@ -152,8 +155,9 @@ export function DevicePage({ id }: { id: string }) {
         </div>
         <div class="col">
           {sessions && <Sessions id={id} actions={actions} online={online} readOnly={readOnly} />}
+          {series && <Series id={id} actions={actions} online={online} readOnly={readOnly} />}
           {updater && <AppUpdate id={id} online={online} readOnly={readOnly} remote={!!m?.remote_screen} version={d.device.agent_version} />}
-          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name && a !== lightAct && a !== updater && a !== updateCheck && !(sessions && SESSION_ACTIONS.has(a.name)))} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res, inline) => { if (!inline) addLog(a.name, args, res); afterRun(a, res); }} />
+          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name && a !== lightAct && a !== updater && a !== updateCheck && !(sessions && SESSION_ACTIONS.has(a.name)) && !(series && SERIES_ACTIONS.has(a.name)))} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res, inline) => { if (!inline) addLog(a.name, args, res); afterRun(a, res); }} />
           {m?.supports_scpi && <Scpi id={id} readOnly={readOnly} online={online} />}
         </div>
       </div>

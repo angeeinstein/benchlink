@@ -241,4 +241,11 @@ table.kv{border-collapse:collapse;margin:6px 0;font-size:14px;max-width:100%}tab
 .sesrun,.sesnew{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
 .sesfiles{display:flex;flex-direction:column;gap:8px;padding:4px 0 10px}
 .sesfiles progress{flex:1 1 100px;min-width:0}
+/* picture series: a contact sheet whose pictures can be opened, and the area drawn on a picture */
+.sheet,.aim{position:relative;line-height:0}
+.sheet img,.aim img{display:block;width:100%;height:auto;border-radius:6px}
+.sheet button{position:absolute;min-height:0;padding:0;border:2px solid transparent;border-radius:4px;background:none}
+.sheet button:hover:not(:disabled),.sheet button:focus-visible{border-color:var(--accent)}
+.aim{touch-action:none;cursor:crosshair;user-select:none;margin-bottom:8px}
+.aimbox{position:absolute;border:2px solid #fff;outline:2px solid var(--accent);pointer-events:none}
 button.link{border:0;background:none;padding:0 4px;min-height:0;color:var(--accent);font-size:inherit}

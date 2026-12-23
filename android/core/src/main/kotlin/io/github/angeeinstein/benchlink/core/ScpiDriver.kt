@@ -164,6 +164,8 @@ object Drivers {
 
     /** Where session recordings are kept, set by the app; null where there is no such place (the JVM). */
     @Volatile var sessionStore: (() -> SessionStore)? = null
+    /** Where picture series are kept (the app); null: none are offered. */
+    @Volatile var seriesStore: (() -> SessionStore)? = null
 
     val factories: Map<String, (String, DeviceConfig) -> Driver> = linkedMapOf(
         "scpi_raw" to ::ScpiDriver,
@@ -223,6 +225,8 @@ object Drivers {
                 parts["sessions"] = SessionDriver(id, PhoneDriver.partConfig(dev, "sessions"), store(), sensors, micSource, micLock)
             }
         }
+        // pictures over hours, in files on the phone too
+        if (camera?.canSeries == true) seriesStore?.let { parts["series"] = SeriesDriver(id, PhoneDriver.partConfig(dev, "series"), it(), camera) }
         if (parts.isEmpty() && listed == null) {
             throw ConfigException("device '$id': this program has none of a phone's features (camera, sensors, microphone); backend = \"sim\" gives simulated ones")
         }

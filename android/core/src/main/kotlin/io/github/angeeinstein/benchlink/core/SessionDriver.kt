@@ -294,7 +294,7 @@ class SessionDriver(
                 sampleRate = if (withAudio) sampleRate else null,
                 location = withLocation,
                 maxS = (a.num("max_minutes") ?: MAX_MINUTES.toDouble()).coerceIn(0.05, MAX_MINUTES.toDouble()) * 60,
-            ).also { SessionStore.active += it.id; current = it }
+            ).also { store.begun(it.id); current = it }
         }
         try {
             r.start(caller)
@@ -535,7 +535,7 @@ class SessionDriver(
                 Log.w(tag, "session $id: could not be completed: $e")
             } finally {
                 current = null
-                SessionStore.active -= id
+                store.ended(id)
                 done.complete()
             }
             if (reason != null && reason != "stopped") emitEvent("session_ended", buildJsonObject { put("session", id); put("reason", reason) }, if (reason == "max_minutes") "info" else "warning")
@@ -725,15 +725,8 @@ class SessionDriver(
         val id = id(a)
         if (current?.id == id) throw ActionException("session $id is still being recorded: session_stop first, then its files are complete")
         val f = store.file(id, a.str("file"))
-        val size = f.length()
-        val offset = a.num("offset")?.toLong() ?: 0
-        if (offset > size) throw ActionException("offset $offset is beyond the file's end ($size bytes)")
-        val b = ByteArray(min((a.num("length")?.toLong() ?: MAX_PIECE.toLong()), size - offset).toInt())
-        RandomAccessFile(f, "r").use { it.seek(offset); it.readFully(b) }
-        listOf(
-            Protocol.data(b),
-            Protocol.jsonContent(buildJsonObject { put("session", id); put("file", f.name); put("offset", offset); put("bytes", b.size); put("size", size) }),
-        )
+        val (b, meta) = piece(f, a)
+        listOf(Protocol.data(b), Protocol.jsonContent(JsonObject(mapOf("session" to JsonPrimitive(id)) + meta)))
     }
 
     /**
@@ -794,6 +787,16 @@ class SessionDriver(
             SensorKind.PRESSURE to SensorInfo("pressure", listOf("hpa")),
         )
         val LOCATION_COLUMNS = listOf("lat", "lon", "accuracy_m", "altitude_m", "speed_m_s", "provider")
+
+        /** The piece of [f] that [a] asks for (offset, length), and what it is. */
+        fun piece(f: File, a: JsonObject): Pair<ByteArray, JsonObject> {
+            val size = f.length()
+            val offset = a.num("offset")?.toLong() ?: 0
+            if (offset > size) throw ActionException("offset $offset is beyond the file's end ($size bytes)")
+            val b = ByteArray(min((a.num("length")?.toLong() ?: MAX_PIECE.toLong()), size - offset).toInt())
+            RandomAccessFile(f, "r").use { it.seek(offset); it.readFully(b) }
+            return b to buildJsonObject { put("file", f.name); put("offset", offset); put("bytes", b.size); put("size", size) }
+        }
 
         private fun mb(b: Long) = if (b >= 10L shl 30) "${b shr 30} GB" else "${b shr 20} MB"
         private fun r3(v: Double): JsonElement = Protocol.num(Math.round(v * 1e3) / 1e3)
