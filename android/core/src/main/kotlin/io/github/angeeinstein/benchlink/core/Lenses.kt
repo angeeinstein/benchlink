@@ -118,6 +118,24 @@ class DirectLens(private val shortMs: () -> Long = { SHORT_MS }) {
 }
 
 /**
+ * From where a telephoto lens is told to search its focus. From far away it can miss a near thing altogether and then
+ * even report that it is in focus (a Galaxy S24 Ultra's 5x lens does, at 40 cm); from near it finds near and far things.
+ */
+object SearchFrom {
+    /** Nearer than this (dioptres: 10 cm) no telephoto lens focuses. */
+    private const val MOST = 10.0
+
+    /**
+     * The distances (dioptres) to start from, in this order: the [nearest] the lens says it can focus, then much
+     * nearer, as some can, though from there a search takes longer. None: a fixed focus, or [nearest] is not told.
+     */
+    fun of(nearest: Double?): List<Double> {
+        if (nearest == null || !nearest.isFinite() || nearest <= 0) return emptyList()
+        return listOf(nearest, maxOf(nearest, minOf(4 * nearest, MOST))).distinct()
+    }
+}
+
+/**
  * The zoom at which a phone really changes to a telephoto lens. Phones do so on their own terms, often only
  * somewhat above the ratio the lenses' sizes give (a Galaxy S24 Ultra still enlarges the main lens's picture at
  * 2.8, though its next lens enlarges 2.7 times). So while the camera runs the zoom is raised in small steps

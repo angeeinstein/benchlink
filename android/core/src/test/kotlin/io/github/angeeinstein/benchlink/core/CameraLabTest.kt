@@ -14,10 +14,10 @@ class CameraLabTest {
     private fun refused(s: String) = assertFailsWith<ActionException> { CameraPlan.parse(o(s), "7") }.message!!
 
     @Test fun limitsAreChangedOneByOne() {
-        val t = CameraTuning().with(o("""{"blur_below": 0.3, "direct": "always", "near": false, "keys": {"android.control.afMode": 1}}"""))
-        assertEquals(CameraTuning(blurBelow = 0.3, direct = "always", near = false, keys = o("""{"android.control.afMode": 1}""")), t)
+        val t = CameraTuning().with(o("""{"blur_below": 0.3, "direct": "always", "near": false, "from_near": false, "keys": {"android.control.afMode": 1}}"""))
+        assertEquals(CameraTuning(blurBelow = 0.3, direct = "always", near = false, fromNear = false, keys = o("""{"android.control.afMode": 1}""")), t)
         assertEquals(t, CameraTuning().with(t.json()))
-        for (bad in listOf("""{"blur": 1}""", """{"blur_below": 2}""", """{"search_ms": "3000"}""", """{"direct": "yes"}""", """{"keys": 1}""")) assertFailsWith<ActionException>(bad) { t.with(o(bad)) }
+        for (bad in listOf("""{"blur": 1}""", """{"blur_below": 2}""", """{"search_ms": "3000"}""", """{"direct": "yes"}""", """{"from_near": 1}""", """{"keys": 1}""")) assertFailsWith<ActionException>(bad) { t.with(o(bad)) }
     }
 
     @Test fun aPlanIsReadAndChecked() {

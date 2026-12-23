@@ -21,7 +21,9 @@ data class CameraTuning(
     /** How long the lens may focus by itself. */
     val ownFocusMs: Long = 3500,
     /** How long a focus search that was asked for may take, from asking on; 0: none is asked for. */
-    val searchMs: Long = 3500,
+    val searchMs: Long = 5000,
+    /** Whether such a search starts near ([SearchFrom]); else from where the lens stands. */
+    val fromNear: Boolean = true,
     /** A picture with a [Sharpness] under this is out of focus; 0: not checked. */
     val blurBelow: Double = Sharpness.BELOW,
     /** After a focus not found the lens is not asked for itself for so long. */
@@ -34,7 +36,7 @@ data class CameraTuning(
     val keys: JsonObject = JsonObject(emptyMap()),
 ) {
     fun json(): JsonObject = buildJsonObject {
-        put("own_focus_ms", ownFocusMs); put("search_ms", searchMs); put("blur_below", blurBelow)
+        put("own_focus_ms", ownFocusMs); put("search_ms", searchMs); put("from_near", fromNear); put("blur_below", blurBelow)
         put("pause_ms", pauseMs); put("direct", direct); put("near", near); put("keys", keys)
     }
 
@@ -47,6 +49,7 @@ data class CameraTuning(
             t = when (k) {
                 "own_focus_ms" -> t.copy(ownFocusMs = number(0.0..15_000.0).toLong())
                 "search_ms" -> t.copy(searchMs = number(0.0..15_000.0).toLong())
+                "from_near" -> t.copy(fromNear = (v as? JsonPrimitive)?.booleanOrNull ?: throw ActionException("from_near must be true or false"))
                 "blur_below" -> t.copy(blurBelow = number(0.0..1.0))
                 "pause_ms" -> t.copy(pauseMs = number(0.0..600_000.0).toLong())
                 "direct" -> t.copy(direct = (v as? JsonPrimitive)?.content?.takeIf { it in DIRECT } ?: throw ActionException("direct must be one of ${DIRECT.joinToString(", ")}"))

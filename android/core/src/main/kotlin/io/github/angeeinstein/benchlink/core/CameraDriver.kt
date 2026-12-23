@@ -543,7 +543,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
-                    putJsonObject("set") { put("type", "object"); put("description", "own_focus_ms, search_ms (0: no second search), blur_below (0: not checked), pause_ms, direct (${CameraTuning.DIRECT.joinToString(", ")}), near (true/false), keys ({Android's setting: value} on every request to the lens itself)") }
+                    putJsonObject("set") { put("type", "object"); put("description", "own_focus_ms, search_ms (0: no search is asked for), from_near (true/false), blur_below (0: not checked), pause_ms, direct (${CameraTuning.DIRECT.joinToString(", ")}), near (true/false), keys ({Android's setting: value} on every request to the lens itself)") }
                     putJsonObject("reset") { put("type", "boolean") }
                 }
                 put("additionalProperties", false)
