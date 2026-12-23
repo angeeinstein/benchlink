@@ -16,8 +16,22 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-/** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it, [manual] what can be set by hand. */
-data class CameraInfo(val id: String, val name: String, val details: JsonObject = JsonObject(emptyMap()), val manual: CameraManual = CameraManual())
+/**
+ * One way a camera films: its picture size and frames per second. [highSpeed]: Android's high-speed video,
+ * where the camera sets focus and exposure itself.
+ */
+data class VideoMode(val w: Int, val h: Int, val fps: Int, val highSpeed: Boolean = false) {
+    /** What people call its size: 1080, 720, ... */
+    val lines get() = minOf(w, h)
+    /** Bits per second for a good picture: neighbouring frames differ less at higher rates. */
+    val bitrate get() = minOf(100e6, w * h * 0.15 * 30 * Math.pow(fps / 30.0, 0.75)).toInt()
+}
+
+/** A video that was taken: when each of its frames was (seconds since the first), and its size as shown (upright). */
+class VideoTaken(val timesS: DoubleArray, val w: Int, val h: Int)
+
+/** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it, [manual] what can be set by hand, [video] how it films. */
+data class CameraInfo(val id: String, val name: String, val details: JsonObject = JsonObject(emptyMap()), val manual: CameraManual = CameraManual(), val video: List<VideoMode> = emptyList())
 
 /**
  * Where the pictures come from: the phone's cameras in the app (Android's camera API), or a
@@ -104,6 +118,17 @@ interface CameraSource {
      */
     suspend fun rows(camera: CameraInfo, rotation: Int, shot: Shot, count: Int): RowFrames =
         throw UnsupportedOperationException("this camera cannot deliver rows")
+
+    /** Films [seconds] in one of the camera's [VideoMode]s into [file] (feature "video", MP4 without sound); ends early once [shouldStop] says so. */
+    suspend fun video(camera: CameraInfo, rotation: Int, shot: Shot, mode: VideoMode, seconds: Double, light: Boolean, file: java.io.File, shouldStop: () -> Boolean): VideoTaken =
+        throw UnsupportedOperationException("this camera cannot film")
+
+    /**
+     * Frames of such a [file] as pictures, upright: those numbered [n] (from 0, ascending) of its frames at
+     * [timesS]; [crop] of them (as shown), no larger than [maxSide].
+     */
+    fun videoFrames(file: java.io.File, timesS: DoubleArray, n: List<Int>, crop: Crop?, maxSide: Int): List<ByteArray> =
+        throw UnsupportedOperationException("this camera cannot film")
 }
 
 /**
@@ -468,6 +493,59 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
 
     fun sheet(layout: SheetLayout, pictures: List<Pair<String, () -> ByteArray>>): ByteArray = source.sheet(layout, pictures)
 
+    // -- for video clips ---------------------------------------------------------------------------
+    private val films = if ("video" in source.features) cameras.filterValues { it.video.isNotEmpty() } else emptyMap()
+    val canVideo: Boolean get() = films.isNotEmpty()
+
+    /** The arguments of a clip: what these cameras offer. */
+    fun videoProperties(b: kotlinx.serialization.json.JsonObjectBuilder) {
+        val modes = films.values.flatMap { it.video }
+        fun each(f: (VideoMode) -> Int) = JsonArray(modes.map(f).distinct().sorted().map { JsonPrimitive(it) })
+        val per = films.entries.joinToString("; ") { (n, c) -> n + " " + c.video.groupBy { it.fps }.toSortedMap().entries.joinToString(", ") { (fps, m) -> "$fps fps at ${m.map { it.lines }.distinct().sorted().joinToString("/")}" } }
+        b.putJsonObject("camera") { put("type", "string"); put("enum", JsonArray(films.keys.map { JsonPrimitive(it) })); put("description", "which camera (default: ${defaultCamera().takeIf { it in films } ?: films.keys.first()})") }
+        b.putJsonObject("fps") { put("type", "integer"); put("enum", each { it.fps }); put("description", "frames per second (default: the camera's fastest). $per") }
+        b.putJsonObject("height") { put("type", "integer"); put("enum", each { it.lines }); put("description", "lines of the picture, e.g. 720 (default: the largest up to 1080 at this fps)") }
+        val all = (actionSpecs().getValue("capture").inputSchema["properties"] as JsonObject)
+        for (k in listOf("light", "exposure_ev", "white_balance", "focus_m", "exposure_ms", "iso")) all[k]?.let { b.put(k, it) }
+    }
+
+    /** How a clip is taken, checked. */
+    class ClipShot(val name: String, val camera: CameraInfo, val mode: VideoMode, val shot: Shot, val light: Boolean)
+
+    fun clipShot(a: JsonObject): ClipShot {
+        val name = a.strOrNull("camera") ?: defaultCamera().takeIf { it in films } ?: films.keys.first()
+        val cam = films[name] ?: throw ActionException("camera '$name' does not film (cameras that do: ${films.keys.joinToString(", ")})")
+        val fps = a.num("fps")?.toInt() ?: cam.video.maxOf { it.fps }
+        val modes = cam.video.filter { it.fps == fps }.ifEmpty { throw ActionException("camera '$name' films at ${cam.video.map { it.fps }.distinct().sorted().joinToString(", ")} fps, not $fps") }
+        val lines = a.num("height")?.toInt()
+        val mode = if (lines != null) modes.firstOrNull { it.lines == lines } ?: throw ActionException("camera '$name' films at $fps fps with ${modes.map { it.lines }.distinct().sorted().joinToString(", ")} lines, not $lines")
+        else modes.filter { it.lines <= 1100 }.maxByOrNull { it.lines } ?: modes.minBy { it.lines }
+        val light = (a["light"] as? JsonPrimitive)?.booleanOrNull == true
+        if (light && name !in lit) throw ActionException("camera '$name' has no light that may be used")
+        val shot = shotOf(JsonObject(a - "crop"), name)
+        if (mode.highSpeed && (shot.byHand || shot.focusM != null)) {
+            val slow = cam.video.filter { !it.highSpeed }.maxOfOrNull { it.fps }
+            throw ActionException("at $fps fps the camera sets focus and exposure itself: leave out focus_m, exposure_ms and iso" + if (slow != null) ", or film at $slow fps or less" else "")
+        }
+        return ClipShot(name, cam, mode, shot, light)
+    }
+
+    /** Films [seconds] into [file]. */
+    suspend fun video(c: ClipShot, seconds: Double, file: java.io.File): VideoTaken {
+        val gen = estops.get()
+        return stoppable(c.name, c.light) {
+            withTimeoutOrNull(((seconds + CAPTURE_TIMEOUT_S) * 1000).toLong()) { source.video(c.camera, source.chosenRotation ?: rotation, c.shot, c.mode, seconds, c.light, file) { estops.get() != gen } }
+        } ?: throw ActionException("camera '${c.name}' did not deliver its video in time")
+    }
+
+    fun videoFrames(file: java.io.File, timesS: DoubleArray, n: List<Int>, crop: Crop?, maxSide: Int): List<ByteArray> = try {
+        source.videoFrames(file, timesS, n, crop, maxSide)
+    } catch (e: ActionException) {
+        throw e
+    } catch (e: Exception) {
+        throw ActionException("the video's frames could not be read: ${e.message ?: e.javaClass.simpleName}")
+    }
+
     /** The default camera's light on or off (a stroboscope blinks it); counted as set_light, so an emergency stop switches it off. */
     suspend fun switchLight(on: Boolean) {
         val name = defaultCamera()
@@ -509,14 +587,6 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             put("type", "string"); put("enum", JsonArray(balances.values.flatten().distinct().map { JsonPrimitive(it) }))
             put("description", "a fixed white balance (default: automatic), so that colours can be compared between pictures")
         }
-    }
-
-    private fun cropSchema(text: String) = buildJsonObject {
-        put("type", "object")
-        put("description", text)
-        putJsonObject("properties") { for (k in listOf("x", "y", "w", "h")) putJsonObject(k) { put("type", "number"); put("minimum", 0); put("maximum", 1) } }
-        putJsonArray("required") { for (k in listOf("x", "y", "w", "h")) add(k) }
-        put("additionalProperties", false)
     }
 
     private suspend fun measureFlicker(a: JsonObject, able: List<String>): JsonObject {
@@ -741,6 +811,14 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         const val MAX_SERIES = 10
         const val MAX_WATCH_S = 280.0
         const val MAX_DELAY_S = 30.0
+        fun cropSchema(text: String) = buildJsonObject {
+            put("type", "object")
+            put("description", text)
+            putJsonObject("properties") { for (k in listOf("x", "y", "w", "h")) putJsonObject(k) { put("type", "number"); put("minimum", 0); put("maximum", 1) } }
+            putJsonArray("required") { for (k in listOf("x", "y", "w", "h")) add(k) }
+            put("additionalProperties", false)
+        }
+
         const val CAPTURE_TIMEOUT_S = 30.0
         const val FLICKER_FRAMES = 40
         const val MAX_FLICKER_MS = 10.0

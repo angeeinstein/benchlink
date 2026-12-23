@@ -54,6 +54,7 @@ class SessionDriver(
     private val sensors: SensorsDriver?,
     private val mic: AudioSource?,
     private val micLock: MicrophoneLock,
+    private val radio: BluetoothDriver? = null,
 ) : Driver(deviceId, config) {
     override val vendor = "benchlink"
     override val model = "Session recordings"
@@ -74,7 +75,7 @@ class SessionDriver(
     init {
         action(ActionSpec(
             "session_start",
-            "Start recording a session on the phone, up to $MAX_MINUTES min: its sensors, and its sound and position where asked, " +
+            "Start recording a session on the phone, up to $MAX_MINUTES min: its sensors, and its sound, position and a device's signal strength where asked, " +
                 "on one clock into files on the phone. It goes on by itself, also with the screen off and without a " +
                 "connection, until session_stop or max_minutes. session_mark notes a moment meanwhile.",
             buildJsonObject {
@@ -90,6 +91,7 @@ class SessionDriver(
                         putJsonObject("sample_rate") { put("type", "integer"); put("enum", JsonArray(rates.map { JsonPrimitive(it) })); put("description", "of the sound (default $defaultRate; an hour at 16000 is about 115 MB)") }
                     }
                     if (canLocate) putJsonObject("location") { put("type", "boolean"); put("default", false); put("description", "record the position about once a second (default false)") }
+                    if (radio != null) putJsonObject("signal") { put("type", "string"); put("maxLength", 17); put("description", "record the signal strength of ${radio.signalText}; with location it shows where the signal is how strong") }
                     putJsonObject("max_minutes") { put("type", "number"); put("minimum", 0.05); put("maximum", MAX_MINUTES); put("description", "stop by itself after (default $MAX_MINUTES)") }
                 }
                 put("additionalProperties", false)
@@ -99,6 +101,7 @@ class SessionDriver(
                 if (kinds.isNotEmpty()) put("sensors", "sensors")
                 if (mic != null) put("audio", "microphone")
                 if (canLocate) put("location", "location")
+                if (radio != null) put("signal", "bluetooth")
             },
             ui = group(),
         )) { a -> startSession(a) }
@@ -140,7 +143,17 @@ class SessionDriver(
             },
             ui = group(),
             category = "sensors",
-        )) { a -> readSensor(a) }
+        )) { a -> a.str("sensor").let { name -> readColumns(a, "sensor", name, name, SENSORS.values.first { it.name == name }.columns) } }
+        if (radio != null) action(ActionSpec(
+            "session_signal",
+            "The signal strength a session recorded, in dBm over a time range; reduced like session_sensors.",
+            schema {
+                session(); range()
+                putJsonObject("max_points") { put("type", "integer"); put("minimum", 10); put("maximum", MAX_POINTS); put("description", "default $DEFAULT_POINTS") }
+            },
+            ui = group(),
+            category = "bluetooth",
+        )) { a -> readColumns(a, "of", "signal strength", "signal", listOf("dbm")) }
         if (mic != null) action(ActionSpec(
             "session_audio",
             "The sound of a session: of a range up to ${MicrophoneDriver.MAX_SECONDS.toInt()} s what record_audio gives (WAV, level and loudest " +
@@ -206,6 +219,7 @@ class SessionDriver(
                 putJsonArray("sensors") { kinds.forEach { add(SENSORS.getValue(it).name) } }
                 put("audio", mic != null)
                 put("location", canLocate)
+                put("signal", radio != null)
                 put("max_minutes", MAX_MINUTES)
                 put("recording", current?.id?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("bytes", store.total())
@@ -278,7 +292,8 @@ class SessionDriver(
         val withSensors = kinds.isNotEmpty() && on("sensors", true)
         val withAudio = mic != null && on("audio", false)
         val withLocation = canLocate && on("location", false)
-        if (!withSensors && !withAudio && !withLocation) throw ActionException("nothing to record: set sensors, audio or location to true")
+        val signal = a.strOrNull("signal")?.takeIf { radio != null && it.isNotBlank() }?.let { radio!!.signalTarget(it) }
+        if (!withSensors && !withAudio && !withLocation && signal == null) throw ActionException("nothing to record: set sensors, audio or location to true, or signal")
         val sampleRate = a.num("sample_rate")?.toInt() ?: defaultRate
         if (withAudio) micLock.longUse?.let { throw ActionException("the microphone is busy ($it): record without audio, or measure_stop first") }
         if (!store.makeRoom()) throw ActionException("the kept sessions already take all the space sessions may have (${mb(store.limit())}): download and delete some, or let some go (session_keep keep: false)")
@@ -293,6 +308,7 @@ class SessionDriver(
                 sensorRate = if (withSensors) min(a.num("rate_hz") ?: DEFAULT_RATE_HZ, sensors!!.maxRateHz) else null,
                 sampleRate = if (withAudio) sampleRate else null,
                 location = withLocation,
+                signal = signal,
                 maxS = (a.num("max_minutes") ?: MAX_MINUTES.toDouble()).coerceIn(0.05, MAX_MINUTES.toDouble()) * 60,
             ).also { store.begun(it.id); current = it }
         }
@@ -323,6 +339,7 @@ class SessionDriver(
         val sensorRate: Double?,
         val sampleRate: Int?,
         val location: Boolean,
+        val signal: String?,
         val maxS: Double,
     ) {
         private val folder = store.folder(id)
@@ -339,6 +356,9 @@ class SessionDriver(
         private var track: AutoCloseable? = null
         private var fixes = 0
         private var locationOut: BufferedWriter? = null
+        private var radioTrack: AutoCloseable? = null
+        private var signalOut: BufferedWriter? = null
+        private var readings = 0L
         private var audioOut: BufferedOutputStream? = null
         private var samples = 0L
         private val sync = ArrayList<Pair<Long, Double>>()
@@ -351,7 +371,7 @@ class SessionDriver(
         private val jobs = ArrayList<Job>()
 
         fun state() = synchronized(lock) {
-            Now(id, name, nowS(), marks.size, listOfNotNull("sensors".takeIf { sensorRate != null }, "audio".takeIf { sampleRate != null }, "location".takeIf { location }))
+            Now(id, name, nowS(), marks.size, listOfNotNull("sensors".takeIf { sensorRate != null }, "audio".takeIf { sampleRate != null }, "location".takeIf { location }, "signal".takeIf { signal != null }))
         }
 
         private fun nowS() = (System.nanoTime() - t0) / 1e9
@@ -378,6 +398,10 @@ class SessionDriver(
                 track = sensors!!.trackLocation { age, fix -> onFix(age, fix) }
                 jobs += scope.launch(ctx) { ActivityLog.shared.track("location") { awaitCancellation() } }
             }
+            if (signal != null) {
+                synchronized(lock) { signalOut = File(folder, "signal.csv").bufferedWriter().apply { write("t_s,dbm\n") } }
+                radioTrack = radio!!.trackSignal(signal, { failed("signal", java.io.IOException(it)) }) { onSignal(it) }
+            }
             if (sampleRate != null) jobs += scope.launch(ctx) { audio(sampleRate) }
             scope.launch(ctx) { watch() }
         }
@@ -403,6 +427,21 @@ class SessionDriver(
                     f.n++
                 } catch (e: Exception) {
                     failed("sensors", e)
+                }
+            }
+        }
+
+        private fun onSignal(dbm: Int) {
+            synchronized(lock) {
+                val out = signalOut ?: return
+                if (stopping.get()) return
+                try {
+                    val sb = StringBuilder()
+                    time(sb, nowS())
+                    out.append(sb.append(',').append(dbm).append('\n'))
+                    readings++
+                } catch (e: Exception) {
+                    failed("signal", e)
                 }
             }
         }
@@ -455,7 +494,7 @@ class SessionDriver(
             } catch (e: Exception) {
                 failed("microphone", e)
                 // nothing else to record: the session ends with its reason
-                if (sensorRate == null && !location) scope.launch { finish("error: microphone: ${e.message ?: e.javaClass.simpleName}") }
+                if (sensorRate == null && !location && signal == null) scope.launch { finish("error: microphone: ${e.message ?: e.javaClass.simpleName}") }
             }
         }
 
@@ -491,6 +530,7 @@ class SessionDriver(
         fun flush() = synchronized(lock) {
             files.values.forEach { it.out.flush() }
             locationOut?.flush()
+            signalOut?.flush()
             audioOut?.flush()
         }
 
@@ -516,6 +556,7 @@ class SessionDriver(
                 val end = nowS()
                 tap?.close()
                 track?.close()
+                radioTrack?.close()
                 val audioJob = jobs.toList()
                 // the sound ends by itself (stopping); the position's job only waits
                 withTimeoutOrNull(3000) { while (audioJob.any { it.isActive } && micLock.longUse == "a session recording") delay(20) }
@@ -526,8 +567,8 @@ class SessionDriver(
                     endedBy = reason ?: "error"
                     // a short rest says less about the clock than the points before it
                     if (sampleRate != null && samples > syncAt && (sync.isEmpty() || samples - syncAt >= SYNC_S * sampleRate / 2)) sync(sampleRate)
-                    for (w in files.values.map { it.out } + listOfNotNull(locationOut, audioOut)) try { w.close() } catch (e: Exception) { failed("storage", e) }
-                    audioOut = null; locationOut = null
+                    for (w in files.values.map { it.out } + listOfNotNull(locationOut, signalOut, audioOut)) try { w.close() } catch (e: Exception) { failed("storage", e) }
+                    audioOut = null; locationOut = null; signalOut = null
                     if (sampleRate != null) File(folder, SessionStore.AUDIO).takeIf { it.isFile }?.let { SessionStore.finishWav(it, sampleRate) }
                 }
                 save()
@@ -556,6 +597,7 @@ class SessionDriver(
                     if (sensorRate != null) add("sensors")
                     if (sampleRate != null) add("audio")
                     if (location) add("location")
+                    if (signal != null) add("signal")
                 }
                 put("kept", kept)
                 sensorRate?.let { put("rate_hz", it) }
@@ -566,6 +608,7 @@ class SessionDriver(
                     }
                 }
                 if (location) put("positions", fixes)
+                signal?.let { putJsonObject("signal") { put("device", it); put("readings", readings) } }
                 sampleRate?.let { rate ->
                     put("sample_rate", rate)
                     put("audio_s", r3(samples.toDouble() / rate))
@@ -599,15 +642,14 @@ class SessionDriver(
         }
     }
 
-    private suspend fun readSensor(a: JsonObject): JsonObject = withContext(Dispatchers.IO) {
+    /** A file with [columns] of numbers over a time range; [key]: [name] says in the answer what it is. */
+    private suspend fun readColumns(a: JsonObject, key: String, name: String, file: String, columns: List<String>): JsonObject = withContext(Dispatchers.IO) {
         val id = id(a)
-        val name = a.str("sensor")
-        val s = SENSORS.values.first { it.name == name }
         current?.takeIf { it.id == id }?.flush()
-        val f = store.files(id).firstOrNull { it.name == "$name.csv" } ?: throw ActionException("session $id has no $name")
+        val f = store.files(id).firstOrNull { it.name == "$file.csv" } ?: throw ActionException("session $id has no $name")
         val (from, to) = window(a, meta(id).num("duration_s") ?: 0.0)
         val points = (a.num("max_points")?.toInt() ?: DEFAULT_POINTS).coerceIn(10, MAX_POINTS)
-        val cols = s.columns.size
+        val cols = columns.size
         // the readings themselves while there are at most max_points; beyond that, stretches of equal length
         val raw = ArrayList<DoubleArray>()
         val binS = (to - from) / points
@@ -626,13 +668,13 @@ class SessionDriver(
             for (c in 0 until cols) { sum[c][b] += v[c]; lo[c][b] = min(lo[c][b], v[c]); hi[c][b] = max(hi[c][b], v[c]) }
         }
         buildJsonObject {
-            put("session", id); put("sensor", name); put("from_s", r3(from)); put("to_s", r3(to)); put("samples", count)
+            put("session", id); put(key, name); put("from_s", r3(from)); put("to_s", r3(to)); put("samples", count)
             putJsonObject("channels") {
                 if (raw.size <= points) {
-                    for (c in 0 until cols) put(s.columns[c], JsonArray(raw.map { sig(it[c + 1]) }))
+                    for (c in 0 until cols) put(columns[c], JsonArray(raw.map { sig(it[c + 1]) }))
                 } else {
                     val used = n.indices.filter { n[it] > 0 }
-                    for (c in 0 until cols) putJsonObject(s.columns[c]) {
+                    for (c in 0 until cols) putJsonObject(columns[c]) {
                         put("mean", JsonArray(used.map { sig(sum[c][it] / n[it]) }))
                         put("min", JsonArray(used.map { sig(lo[c][it]) }))
                         put("max", JsonArray(used.map { sig(hi[c][it]) }))

@@ -12,12 +12,17 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothSocket
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
+import io.github.angeeinstein.benchlink.core.BluetoothDriver
 import io.github.angeeinstein.benchlink.core.BluetoothSource
 import io.github.angeeinstein.benchlink.core.BtDevice
 import io.github.angeeinstein.benchlink.core.BtNotification
@@ -28,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -119,6 +125,76 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         return found.values.toList()
     }
 
+    override val wifi: Boolean = ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_WIFI)
+
+    /**
+     * A device is heard in a scan for it alone (which also runs with the screen off), or while this app
+     * is connected to it, asked for its signal: many devices do not advertise then.
+     */
+    override fun trackSignal(target: String, failed: (String) -> Unit, sink: (Int) -> Unit): AutoCloseable {
+        val job = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { if (target == BluetoothDriver.WIFI) wifiSignal(failed, sink) else leSignal(target, failed, sink) }
+        return AutoCloseable { job.cancel() }
+    }
+
+    private suspend fun wifiSignal(failed: (String) -> Unit, sink: (Int) -> Unit) {
+        val wm = ctx.applicationContext.service<WifiManager>(Context.WIFI_SERVICE)
+        while (true) {
+            try {
+                @Suppress("DEPRECATION") // its replacement needs a callback that also asks for the position
+                wm?.connectionInfo?.rssi?.let(sink) // not connected: -127, which the driver leaves out
+            } catch (e: Exception) {
+                failed("Wi-Fi: ${e.message ?: e.javaClass.simpleName}")
+            }
+            delay(SIGNAL_EVERY_MS * 2)
+        }
+    }
+
+    private suspend fun leSignal(address: String, failed: (String) -> Unit, sink: (Int) -> Unit) {
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, r: ScanResult) = sink(r.rssi)
+            override fun onBatchScanResults(results: MutableList<ScanResult>) = results.forEach { sink(it.rssi) }
+            override fun onScanFailed(errorCode: Int) = failed("Android refused the Bluetooth scan (error $errorCode)")
+        }
+        val filter = listOf(ScanFilter.Builder().setDeviceAddress(address).build())
+        val fast = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        var asked: Gatt? = null
+        var since = 0L // when the running scan began; 0: none runs
+        fun stop() {
+            if (since != 0L) try { adapter?.bluetoothLeScanner?.stopScan(cb) } catch (e: Exception) {}
+            since = 0
+        }
+        try {
+            while (true) {
+                val g = gatts[address]?.takeIf { !it.dead }
+                val now = SystemClock.elapsedRealtime()
+                if (g != null) {
+                    stop()
+                    if (g !== asked) { asked?.signals?.remove(sink); asked = g; g.signals += sink }
+                    // the answer goes to everyone: with several of them, one asks
+                    if (now - g.signalAsked >= SIGNAL_EVERY_MS * 4 / 5) {
+                        g.signalAsked = now
+                        try { g.g.readRemoteRssi() } catch (e: Exception) {} // disconnected this moment: scanned for next
+                    }
+                } else if (since == 0L || now - since > SCAN_FOR_MS) {
+                    // Android slows down a scan that runs for long: a new one now and then
+                    stop()
+                    try {
+                        val s = problem()?.let { throw IOException(it) } ?: adapter?.bluetoothLeScanner ?: throw IOException("this phone cannot scan for Bluetooth LE devices")
+                        s.startScan(filter, fast, cb)
+                        since = now
+                    } catch (e: Exception) {
+                        failed(e.message ?: e.javaClass.simpleName)
+                        delay(SCAN_AGAIN_MS)
+                    }
+                }
+                delay(SIGNAL_EVERY_MS)
+            }
+        } finally {
+            stop()
+            asked?.signals?.remove(sink)
+        }
+    }
+
     private fun typeOf(d: BluetoothDevice) = when (d.type) {
         BluetoothDevice.DEVICE_TYPE_LE -> "le"
         BluetoothDevice.DEVICE_TYPE_DUAL -> "dual"
@@ -142,6 +218,14 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         /** The characteristic listened to, and where its notifications go. */
         @Volatile var sinkUuid: UUID? = null
         @Volatile var sink: ((ByteArray) -> Unit)? = null
+
+        /** Everyone who wants this connection's signal strength (trackSignal), and when it was last asked for. */
+        val signals: MutableSet<(Int) -> Unit> = java.util.concurrent.CopyOnWriteArraySet()
+        @Volatile var signalAsked = 0L
+
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) signals.forEach { it(rssi) }
+        }
 
         /** Closed or disconnected: never used again (the next call connects anew). */
         @Volatile var dead = false
@@ -445,6 +529,10 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
     }
 
     companion object {
+        private const val SIGNAL_EVERY_MS = 500L
+        private const val SCAN_FOR_MS = 240_000L
+        private const val SCAN_AGAIN_MS = 5000L
+
         /** The sources of this app (one per running bluetooth driver), for the app's list of connections. */
         private val live: MutableSet<PhoneBluetooth> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
         /** Names seen in scans (address -> name), so the list of connections can show them. */

@@ -331,12 +331,14 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   more steps and inputs (the proximity sensor, a colour or a position in the camera's area),
   perhaps a step running a script for complex setups; the engine takes new kinds of steps by name.
 - In progress (owner, December 2026): what the first field tests asked for, on any phone and with what
-  its hardware offers. Done: the hardware report (`get_hardware`), motion sensors at the phone's fastest
+  its hardware offers. Built: the hardware report (`get_hardware`), motion sensors at the phone's fastest
   rate, **session recordings** ([docs/SESSIONS.md](SESSIONS.md)), and **picture series** of a display over hours,
-  read as contact sheets ([docs/SERIES.md](SERIES.md)). The camera by hand (exposure time, ISO, focus, white balance; later maybe RAW)
-  and the frequency of a flickering light (`measure_flicker`). Recordings in
-  stereo (`channels: 2`) where a phone gives an app two microphones. Next, in this order: high-speed
-  video where a phone has it; the signal strength of one radio device over time.
+  read as contact sheets ([docs/SERIES.md](SERIES.md)); the camera by hand (exposure time, ISO, focus,
+  white balance; later maybe RAW); the frequency of a flickering light (`measure_flicker`); recordings
+  in stereo (`channels: 2`) where a phone gives an app two microphones; **video clips**, high-speed where
+  a phone gives it to apps, read frame by frame (`clip_record`); the signal strength of one Bluetooth LE
+  device or the Wi-Fi over time (`signal_strength`, or in a session with the position). Next: testing
+  all of it on phones.
 - Later, not needed now (owner, December 2026):
   - **Notifications**, opt-in per kind of event and none by default: not for a device going
     offline or a power supply's protection tripping on the bench, which happen in everyday use.

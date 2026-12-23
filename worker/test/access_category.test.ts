@@ -23,9 +23,10 @@ describe("an action that uses other categories", () => {
       act("record_audio", { access: "explicit", access_min: "normal", category: "microphone" }),
       act("mic_admin", { access: "dashboard", category: "microphone" }),
       act("record", { category: "sensors" }),
+      act("scan", { category: "bluetooth" }),
       act("session_start", {
-        mutating: true, category: "sessions", uses: { audio: "microphone", sensors: "sensors", bad: "No Name", odd: 3 },
-        input_schema: { type: "object", properties: { audio: { type: "boolean", default: false }, sensors: { type: "boolean", default: true } } },
+        mutating: true, category: "sessions", uses: { audio: "microphone", sensors: "sensors", signal: "bluetooth", bad: "No Name", odd: 3 },
+        input_schema: { type: "object", properties: { audio: { type: "boolean", default: false }, sensors: { type: "boolean", default: true }, signal: { type: "string" } } },
       }),
       act("emergency_stop", { mutating: true, uses: { x: "microphone" } }),
     ],
@@ -36,7 +37,7 @@ describe("an action that uses other categories", () => {
   };
 
   it("keeps only valid names, none on emergency_stop", () => {
-    expect(p.actions.find((a) => a.name === "session_start")!.uses).toEqual({ audio: "microphone", sensors: "sensors" });
+    expect(p.actions.find((a) => a.name === "session_start")!.uses).toEqual({ audio: "microphone", sensors: "sensors", signal: "bluetooth" });
     expect(p.actions.find((a) => a.name === "emergency_stop")!.uses).toBeUndefined();
   });
 
@@ -48,6 +49,12 @@ describe("an action that uses other categories", () => {
     expect(start("microphone", "dashboard", { audio: true }, "dashboard")).toBeNull();
     expect(start("microphone", "explicit", { audio: true })).toContain("confirm: true");
     expect(start("microphone", "explicit", { audio: true }, "mcp", true)).toBeNull();
+  });
+
+  it("an argument with a text counts when it is given", () => {
+    expect(start("bluetooth", "dashboard", { signal: "wifi" })).toContain("dashboard");
+    expect(start("bluetooth", "dashboard", {})).toBeNull();
+    expect(start("bluetooth", "dashboard", { signal: "" })).toBeNull();
   });
 
   it("an argument left out counts with its default", () => {

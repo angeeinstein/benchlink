@@ -50,6 +50,14 @@ interface BluetoothSource {
     fun connected(): List<String>
     /** Closes [address]'s connections, or all. */
     suspend fun disconnect(address: String?)
+    /** Whether this phone has Wi-Fi, for its signal ([trackSignal] with [BluetoothDriver.WIFI]). */
+    val wifi: Boolean get() = false
+    /**
+     * Every reading of [target]'s signal in dBm from now on, until the handle is closed: a Bluetooth LE
+     * device as often as it is heard, or ([BluetoothDriver.WIFI]) the Wi-Fi network the phone is in.
+     * [failed] hears why there are none.
+     */
+    fun trackSignal(target: String, failed: (String) -> Unit, sink: (Int) -> Unit): AutoCloseable = throw UnsupportedOperationException("no signal strength on this device")
 }
 
 /**
@@ -222,6 +230,23 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
             call { bt.disconnect(addr) }
             buildJsonObject { put("connected", JsonArray(bt.connected().map { JsonPrimitive(it) })) }
         }
+        action(ActionSpec(
+            "signal_strength",
+            "The signal of one ${if (hasWifi) "device (Bluetooth LE) or of the phone's Wi-Fi" else "Bluetooth LE device"} over some seconds, in dBm: mean, smallest, largest and " +
+                "its course, e.g. to compare antennas or places. A Bluetooth LE device is measured as often as it sends; classic " +
+                "devices only appear in scan. Longer, or while walking around with the position: session_start with signal.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("device") { put("type", "string"); put("maxLength", 17); put("description", signalText) }
+                    putJsonObject("seconds") { put("type", "number"); put("minimum", 1); put("maximum", MAX_LISTEN_S); put("description", "default 10") }
+                }
+                putJsonArray("required") { if (bound == null) add(JsonPrimitive("device")) }
+                put("additionalProperties", false)
+            },
+            category = "bluetooth",
+            ui = group(),
+        )) { a -> signalStrength(a) }
         action(ActionSpec("get_info", "Whether Bluetooth is ready, and the open connections.", ui = group())) {
             buildJsonObject {
                 put("backend", bt.backend)
@@ -277,6 +302,47 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
         }
     }
 
+    /** Whether the phone's Wi-Fi can be measured too (an instrument of its own is only itself). */
+    private val hasWifi: Boolean get() = bound == null && bt.wifi
+    val signalText: String get() = "a Bluetooth LE device's address (from scan)" + if (hasWifi) ", or \"$WIFI\": the network the phone is in (Android refreshes it every few seconds)" else ""
+
+    /** What a request means by the device whose signal it wants, checked: an address, or [WIFI]. */
+    fun signalTarget(device: String?): String = if (hasWifi && device.equals(WIFI, ignoreCase = true)) WIFI else address(device, "device")
+
+    /** Every reading of [target] (from [signalTarget]) until the handle is closed, see [BluetoothSource.trackSignal]. */
+    fun trackSignal(target: String, failed: (String) -> Unit, sink: (Int) -> Unit): AutoCloseable = bt.trackSignal(target, failed) { if (it in -126..20) sink(it) }
+
+    private suspend fun signalStrength(a: JsonObject): JsonObject {
+        val target = signalTarget(a.strOrNull("device"))
+        val seconds = (a.num("seconds") ?: 10.0).coerceIn(1.0, MAX_LISTEN_S)
+        val got = ArrayList<Pair<Double, Int>>()
+        var why = ""
+        val t0 = System.nanoTime()
+        call { trackSignal(target, { why = it }) { v -> synchronized(got) { got += (System.nanoTime() - t0) / 1e9 to v } } }
+            .use { kotlinx.coroutines.delay((seconds * 1000).toLong()) }
+        val all = synchronized(got) { got.toList() }
+        if (all.isEmpty()) throw ActionException(when {
+            why.isNotEmpty() -> why
+            target == WIFI -> "the phone is not connected to a Wi-Fi network"
+            else -> "nothing heard from $target in ${Protocol.num(seconds)} s: is it switched on and near? Only Bluetooth LE devices that advertise, or are connected here, can be measured"
+        })
+        fun r(v: Double, k: Double) = Protocol.num(Math.round(v * k) / k)
+        // at most SIGNAL_POINTS points: beyond that the mean of stretches of equal length
+        val points = if (all.size <= SIGNAL_POINTS) all.map { it.first to it.second.toDouble() }
+            else all.groupBy { (it.first / seconds * SIGNAL_POINTS).toInt() }.toSortedMap().values.map { g -> g.sumOf { it.first } / g.size to g.sumOf { it.second }.toDouble() / g.size }
+        val times = listOf(0.0) + all.map { it.first } + seconds
+        return buildJsonObject {
+            put("device", target)
+            put("readings", all.size)
+            put("mean_dbm", r(all.sumOf { it.second }.toDouble() / all.size, 10.0))
+            put("min_dbm", all.minOf { it.second }); put("max_dbm", all.maxOf { it.second })
+            put("longest_gap_s", r(times.zipWithNext { x, y -> y - x }.max(), 100.0))
+            put("unit", "dBm")
+            put("t_s", JsonArray(points.map { r(it.first, 1000.0) }))
+            put("v", JsonArray(points.map { r(it.second, 10.0) }))
+        }
+    }
+
     /** The signal in dBm; Bluetooth's 127 means "not available". */
     private fun rssi(d: BtDevice): Int? = d.rssi?.takeIf { it < 127 }
 
@@ -290,10 +356,12 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
         return if (s > RECENT_SCAN_S || addr in seen) "" else "; the last scan ($s s ago) did not hear it: is it switched on and near?"
     }
 
-    private fun address(a: JsonObject): String {
+    private fun address(a: JsonObject): String = address(a.strOrNull("address"), "address")
+
+    private fun address(given: String?, name: String): String {
         bt.problem()?.let { throw ActionException(it) }
-        val addr = (a.strOrNull("address")?.takeIf { it.isNotBlank() } ?: bound ?: throw ActionException("address is required")).uppercase()
-        if (!ADDRESS_RE.matches(addr)) throw ActionException("address must look like AA:BB:CC:DD:EE:FF")
+        val addr = (given?.takeIf { it.isNotBlank() } ?: bound ?: throw ActionException("$name is required")).uppercase()
+        if (!ADDRESS_RE.matches(addr)) throw ActionException("$name must look like AA:BB:CC:DD:EE:FF")
         if (bound != null && addr != bound) throw ActionException("this device is $bound only; other Bluetooth devices are reached through the phone's own Bluetooth")
         return addr
     }
@@ -319,6 +387,9 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
 
     companion object {
         const val MAX_LISTEN_S = 120.0
+        /** Instead of a Bluetooth address: the Wi-Fi network the phone is in. */
+        const val WIFI = "wifi"
+        const val SIGNAL_POINTS = 200
         /** A scan older than this says nothing about who is near now. */
         const val RECENT_SCAN_S = 600
         val ADDRESS_RE = Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
@@ -398,6 +469,19 @@ class SimBluetooth : BluetoothSource {
     }
     override fun connected() = open.toList()
     override suspend fun disconnect(address: String?) { if (address == null) open.clear() else open -= address }
+    override val wifi = true
+    @Volatile var tracking = 0
+    /** The thermometer every 20 ms between -62 and -58 dBm, the Wi-Fi at -50; nobody else is heard. */
+    override fun trackSignal(target: String, failed: (String) -> Unit, sink: (Int) -> Unit): AutoCloseable {
+        tracking++
+        val t = Thread {
+            try {
+                var i = 0
+                while (true) { if (target == THERMO) sink(-62 + i++ % 5) else if (target == BluetoothDriver.WIFI) sink(-50); Thread.sleep(20) }
+            } catch (_: InterruptedException) {}
+        }.apply { isDaemon = true; name = "sim-signal"; start() }
+        return AutoCloseable { tracking--; t.interrupt() }
+    }
 
     companion object {
         const val THERMO = "A4:C1:38:00:00:01"

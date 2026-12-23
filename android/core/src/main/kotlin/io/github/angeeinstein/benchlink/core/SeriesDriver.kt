@@ -35,6 +35,9 @@ import kotlin.math.min
  * phone. It goes on without a connection and with the screen off. They are read as contact sheets:
  * many pictures with their times on one; single pictures at full size.
  *
+ * A video clip (clip_record) is kept and read the same way: its pictures are the frames of its video,
+ * at the highest rate the camera offers, each with its exact time.
+ *
  * Everything here is the camera's: its choice for AI agents and its switch in the app count.
  */
 class SeriesDriver(
@@ -86,6 +89,27 @@ class SeriesDriver(
             accessMin = "normal",
             ui = group(),
         )) { a -> startSeries(a) }
+        if (camera.canVideo) action(ActionSpec(
+            "clip_record",
+            "Film a short clip, as fast as the phone's camera can (see fps), to see a quick movement frame by frame: a relay, a spring, " +
+                "a drop, a display that flickers past. Answers with an overview of its frames; look closer with series_sheet " +
+                "(from_s/to_s or from_n/to_n, crop) and series_picture: every frame has its number and exact time. The video (MP4, no sound) stays " +
+                "on the phone with the picture series, for download in the dashboard. High rates need much light. " +
+                "Pass timeout_ms of at least seconds × 1000 + 45000.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("name") { put("type", "string"); put("maxLength", MAX_NAME); put("description", "what it shows, e.g. \"relay switching\"") }
+                    putJsonObject("seconds") { put("type", "number"); put("minimum", 0.1); put("maximum", MAX_CLIP_S); put("description", "length (default ${DEFAULT_CLIP_S.toInt()}); it begins about 2 s after the call") }
+                    camera.videoProperties(this)
+                }
+                put("additionalProperties", false)
+            },
+            mutating = true,
+            access = "explicit",
+            accessMin = "normal",
+            ui = group(),
+        )) { a -> recordClip(a) }
         action(ActionSpec("series_stop", "End the running picture series; its pictures stay on the phone.", mutating = true, ui = group())) {
             val r = current ?: throw ActionException("no picture series is running")
             r.finish("stopped")
@@ -119,6 +143,7 @@ class SeriesDriver(
                 putJsonObject("count") { put("type", "integer"); put("minimum", 1); put("maximum", MAX_ON_SHEET); put("description", "at most so many pictures, spread evenly over the range (default $DEFAULT_ON_SHEET)") }
                 putJsonObject("columns") { put("type", "integer"); put("minimum", 1); put("maximum", 12); put("description", "default: so that the pictures get largest") }
                 putJsonObject("size") { put("type", "integer"); put("minimum", 400); put("maximum", 2400); put("description", "the sheet's longest side in pixels (default $DEFAULT_SIDE)") }
+                clipCrop()
             },
             access = "explicit",
             accessMin = "normal",
@@ -131,6 +156,7 @@ class SeriesDriver(
                 series()
                 putJsonObject("n") { put("type", "integer"); put("minimum", 1) }
                 putJsonObject("at_s") { put("type", "number"); put("minimum", 0); put("description", "the last picture up to this time since the start") }
+                clipCrop()
             },
             access = "explicit",
             accessMin = "normal",
@@ -172,6 +198,7 @@ class SeriesDriver(
         action(ActionSpec("get_info", "Whether a picture series runs, and the limits.", ui = group())) {
             buildJsonObject {
                 put("on_change", camera.canWatchSeries)
+                put("video", camera.canVideo)
                 put("max_hours", MAX_HOURS)
                 put("max_pictures", MAX_PICTURES)
                 put("running", current?.id?.let { JsonPrimitive(it) } ?: JsonNull)
@@ -215,12 +242,19 @@ class SeriesDriver(
 
     private fun JsonObjectBuilder.series() = putJsonObject("series") { put("type", "string"); put("maxLength", 32); put("description", "from series_list (default: the newest)") }
 
+    private fun JsonObjectBuilder.clipCrop() {
+        if (camera.canVideo) put("crop", CameraDriver.cropSchema("of a video clip: only this part of its frames, fractions 0..1"))
+    }
+
+    // a clip that is just being filmed has no series.json yet
     private fun id(a: JsonObject): String = a.strOrNull("series")?.takeIf { it.isNotEmpty() }?.also { store.folder(it) }
-        ?: store.ids().lastOrNull() ?: throw ActionException("no picture series on this phone yet (series_start takes one)")
+        ?: store.ids().lastOrNull { i -> current?.id == i || runCatching { store.meta(i) }.isSuccess } ?: throw ActionException("no picture series on this phone yet (series_start takes one)")
 
     private fun r3(v: Double) = Protocol.num(Math.round(v * 1000) / 1000.0)
+    /** A picture's time: a clip's frames are only some ms apart. */
+    private fun time(p: Pic) = if (p.bytes == 0) Protocol.num(Math.round(p.t * 1e5) / 1e5) else r3(p.t)
 
-    /** One picture: where it lies in pictures.mjpeg, and when it was taken. */
+    /** One picture: where it lies in pictures.mjpeg (0 bytes: a frame of the clip's video), and when it was taken. */
     private class Pic(val n: Int, val t: Double, val offset: Long, val bytes: Int, val w: Int, val h: Int)
 
     /** The index of a series that has ended, kept while its sheets are looked through. */
@@ -229,6 +263,11 @@ class SeriesDriver(
     private fun pics(id: String): List<Pic> {
         current?.takeIf { it.id == id }?.let { return it.list() }
         cached?.takeIf { it.first == id }?.let { return it.second }
+        if (isClip(id)) {
+            val m = store.meta(id)
+            val (w, h) = (m.num("width")?.toInt() ?: 0) to (m.num("height")?.toInt() ?: 0)
+            return File(store.folder(id), FRAMES).readLines().drop(1).mapIndexedNotNull { i, l -> l.toDoubleOrNull()?.let { Pic(i + 1, it, 0, 0, w, h) } }.also { cached = id to it }
+        }
         val f = File(store.folder(id), INDEX)
         val size = File(store.folder(id), PICTURES).length()
         val out = ArrayList<Pic>()
@@ -245,6 +284,17 @@ class SeriesDriver(
         return out
     }
 
+    private fun isClip(id: String) = File(store.folder(id), VIDEO).isFile
+
+    /** Frames of a clip, no larger than [maxSide]. */
+    private fun frames(id: String, all: List<Pic>, which: List<Pic>, crop: Crop?, maxSide: Int): List<ByteArray> =
+        camera.videoFrames(File(store.folder(id), VIDEO), DoubleArray(all.size) { all[it].t }, which.map { it.n - 1 }, crop, maxSide)
+
+    /** The part of a clip's frames asked for. */
+    private fun cropOf(a: JsonObject, id: String): Crop? = Crop.parse(a["crop"] as? JsonObject)?.also {
+        if (!isClip(id)) throw ActionException("crop is for video clips: a picture series was cropped when it was taken")
+    }
+
     private fun load(id: String, p: Pic): ByteArray = ByteArray(p.bytes).also { b ->
         RandomAccessFile(File(store.folder(id), PICTURES), "r").use { it.seek(p.offset); it.readFully(b) }
     }
@@ -255,7 +305,7 @@ class SeriesDriver(
         val m = meta(id)
         return buildJsonObject {
             put("series", id)
-            for (k in listOf("name", "started", "state", "duration_s", "ended_by", "every_s", "on_change", "kept")) m[k]?.let { put(k, it) }
+            for (k in listOf("name", "started", "state", "duration_s", "ended_by", "every_s", "on_change", "video", "fps", "kept")) m[k]?.let { put(k, it) }
             put("pictures", if (id == cached?.first || current?.id == id || m.str("ended_by").startsWith("interrupted")) pics(id).size else m.num("pictures")?.toInt() ?: 0)
             put("bytes", store.bytes(id))
         }
@@ -270,7 +320,7 @@ class SeriesDriver(
             for ((k, v) in m) put(k, v)
             put("pictures", list.size)
             list.firstOrNull()?.let { put("width", it.w); put("height", it.h) }
-            putJsonArray("times_s") { for (p in spread(list, MAX_TIMES)) add(r3(p.t)) }
+            putJsonArray("times_s") { for (p in spread(list, MAX_TIMES)) add(time(p)) }
             putJsonArray("files") { for (f in files) add(buildJsonObject { put("name", f.name); put("bytes", f.length()) }) }
             put("bytes", files.sumOf { it.length() })
         }
@@ -283,14 +333,69 @@ class SeriesDriver(
         else -> (0 until n).map { l[Math.round(it.toDouble() * (l.size - 1) / (n - 1)).toInt()] }
     }
 
+    // -- filming -----------------------------------------------------------------------------------
+    /** Room for [bytes] more, or why not. */
+    private fun room(bytes: Long = 0) {
+        if (!store.makeRoom() || !store.fits(bytes)) throw ActionException("the kept series ${if (bytes > 0) "leave too little of" else "already take all"} the space series may have: download and delete some, or let some go (series_keep keep: false)${if (bytes > 0) ", or film for a shorter time" else ""}")
+        if (store.free() < SessionDriver.MIN_FREE + bytes) throw ActionException("the phone has less than ${(SessionDriver.MIN_FREE + bytes) shr 20} MB of free storage")
+    }
+
+    private suspend fun recordClip(a: JsonObject): List<JsonObject> {
+        val c = camera.clipShot(a)
+        val seconds = (a.num("seconds") ?: DEFAULT_CLIP_S).coerceIn(0.1, MAX_CLIP_S)
+        room((c.mode.bitrate / 8 * seconds * 1.5).toLong())
+        val by = kotlin.coroutines.coroutineContext[ActivityLog.Caller]?.by
+        val started = Protocol.isoNow()
+        val id = store.create()
+        store.begun(id)
+        var ok = false
+        val info = try {
+            val folder = store.folder(id)
+            val v = camera.video(c, seconds, File(folder, VIDEO))
+            val t = v.timesS
+            if (t.size < 2) throw ActionException("the camera delivered no video")
+            val fps = (t.size - 1) / (t.last() - t.first())
+            File(folder, FRAMES).writeText(t.joinToString("\n", "t_s\n", "\n") { "%.6f".format(java.util.Locale.ROOT, it) })
+            store.writeMeta(id, buildJsonObject {
+                put("name", a.strOrNull("name")?.trim().orEmpty())
+                put("device", deviceId)
+                put("started", started)
+                by?.let { put("started_by", it.text()) }
+                put("state", "done")
+                put("duration_s", r3(t.last() + 1 / fps))
+                put("video", true)
+                put("fps", Protocol.num(Math.round(fps * 100) / 100.0))
+                put("fps_asked", c.mode.fps)
+                // gaps where the phone could not keep up (or a long exposure by hand)
+                put("missed_frames", (1 until t.size).sumOf { maxOf(0, Math.round((t[it] - t[it - 1]) * c.mode.fps).toInt() - 1) })
+                put("camera", c.name)
+                put("width", v.w); put("height", v.h)
+                for (k in listOf("focus_m", "exposure_ev", "exposure_ms", "iso", "white_balance", "light")) a[k]?.let { put(k, it) }
+                put("kept", false)
+                put("pictures", t.size)
+            })
+            ok = true
+            store.makeRoom() // while this one counts as running: the older ones go
+            JsonObject(short(id) + store.meta(id).filterKeys { it in setOf("fps_asked", "missed_frames", "camera", "width", "height") })
+        } finally {
+            store.ended(id)
+            if (!ok) runCatching { store.delete(id) }
+        }
+        return try {
+            val s = sheet(buildJsonObject { put("series", id); put("count", CLIP_OVERVIEW) })
+            listOf(s[0], Protocol.jsonContent(JsonObject(info + ("shown" to (s[1]["data"] as JsonObject).getValue("shown")))))
+        } catch (e: ActionException) { // the video itself is there
+            listOf(Protocol.jsonContent(JsonObject(info + ("note" to JsonPrimitive("${e.message} (the video can be downloaded in the dashboard)")))))
+        }
+    }
+
     // -- taking ------------------------------------------------------------------------------------
     private suspend fun startSeries(a: JsonObject): List<JsonObject> {
         val onChange = camera.canWatchSeries && (a["on_change"] as? JsonPrimitive)?.booleanOrNull == true
         val shot = camera.seriesShot(a)
         fun busy() = current?.let { throw ActionException("the picture series ${it.id} is running already: series_stop first") }
         busy()
-        if (!store.makeRoom()) throw ActionException("the kept series already take all the space series may have: download and delete some, or let some go (series_keep keep: false)")
-        if (store.free() < SessionDriver.MIN_FREE) throw ActionException("the phone has less than ${SessionDriver.MIN_FREE shr 20} MB of free storage")
+        room()
         val caller = kotlin.coroutines.coroutineContext[ActivityLog.Caller]
         // the first picture before anything else: a camera that cannot be used says so here
         val first = camera.seriesPicture(shot)
@@ -502,9 +607,14 @@ class SeriesDriver(
         val part = all.filter { it.t in fromS..toS && it.n in fromN..toN }
         if (part.isEmpty()) throw ActionException(if (all.isEmpty()) "series $id has no pictures" else "no pictures in this range: series $id has ${all.size}, from ${r3(all.first().t)} to ${r3(all.last().t)} s")
         val shown = spread(part, (a.num("count")?.toInt() ?: DEFAULT_ON_SHEET).coerceIn(1, MAX_ON_SHEET))
-        val layout = SheetLayout.of(shown.size, max(1, shown[0].w), max(1, shown[0].h), (a.num("size")?.toInt() ?: DEFAULT_SIDE).coerceIn(400, 2400), a.num("columns")?.toInt())
+        val crop = cropOf(a, id)
+        val (pw, ph) = max(1, ((crop?.w ?: 1.0) * shown[0].w).toInt()) to max(1, ((crop?.h ?: 1.0) * shown[0].h).toInt())
+        val layout = SheetLayout.of(shown.size, pw, ph, (a.num("size")?.toInt() ?: DEFAULT_SIDE).coerceIn(400, 2400), a.num("columns")?.toInt())
         val image = try {
-            camera.sheet(layout, shown.map { p -> "${p.n}  ${clock(p.t)}" to { load(id, p) } })
+            if (isClip(id)) {
+                val f = frames(id, all, shown, crop, max(layout.cellW, layout.cellH))
+                camera.sheet(layout, shown.mapIndexed { i, p -> "${p.n}  ${"%.1f".format(java.util.Locale.ROOT, p.t * 1000)} ms" to { f[i] } })
+            } else camera.sheet(layout, shown.map { p -> "${p.n}  ${clock(p.t)}" to { load(id, p) } })
         } catch (e: OutOfMemoryError) {
             throw ActionException("the phone has too little memory for this sheet: ask for a smaller size")
         }
@@ -517,7 +627,7 @@ class SeriesDriver(
                 put("columns", layout.columns)
                 put("width", layout.width); put("height", layout.height)
                 put("cell_width", layout.cellW); put("cell_height", layout.cellH)
-                putJsonArray("shown") { for (p in shown) add(buildJsonObject { put("n", p.n); put("t_s", r3(p.t)) }) }
+                putJsonArray("shown") { for (p in shown) add(buildJsonObject { put("n", p.n); put("t_s", time(p)) }) }
                 put("started", meta(id).str("started"))
             }),
         )
@@ -533,8 +643,10 @@ class SeriesDriver(
             at != null -> all.lastOrNull { it.t <= at } ?: all.firstOrNull()
             else -> all.lastOrNull()
         }) ?: throw ActionException("series $id has no picture ${n ?: ""} (it has ${all.size})")
-        val b = load(id, p)
-        listOf(Protocol.image(b, mime(b)), Protocol.jsonContent(buildJsonObject { put("series", id); put("n", p.n); put("t_s", r3(p.t)); put("pictures", all.size); put("width", p.w); put("height", p.h) }))
+        val crop = cropOf(a, id)
+        val b = if (isClip(id)) frames(id, all, listOf(p), crop, max(p.w, p.h)).single() else load(id, p)
+        val (w, h) = if (crop == null) p.w to p.h else CameraDriver.imageSize(b) ?: (p.w to p.h)
+        listOf(Protocol.image(b, mime(b)), Protocol.jsonContent(buildJsonObject { put("series", id); put("n", p.n); put("t_s", time(p)); put("pictures", all.size); put("width", w); put("height", h) }))
     }
 
     private suspend fun readFile(a: JsonObject): List<JsonObject> = withContext(Dispatchers.IO) {
@@ -549,6 +661,12 @@ class SeriesDriver(
         const val PICTURES = "pictures.mjpeg"
         const val INDEX = "pictures.csv"
         const val COLUMNS = "t_s,offset,bytes,width,height,changed_percent"
+        /** A clip's video, and the times of its frames. */
+        const val VIDEO = "video.mp4"
+        const val FRAMES = "frames.csv"
+        const val DEFAULT_CLIP_S = 2.0
+        const val MAX_CLIP_S = 30.0
+        const val CLIP_OVERVIEW = 12
         const val MAX_NAME = 200
         const val MIN_EVERY_S = 0.5
         const val DEFAULT_EVERY_S = 10.0

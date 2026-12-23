@@ -420,7 +420,20 @@ try:
         last = call("series_picture", device=CAM, confirmed=True)
         return began and jpeg_ok(shot, 320, 320) and jpeg_ok(last, 320, 320) and done.get("ended_by") == "stopped" and not done.get("problems"), json.dumps(shot)[:200] + json.dumps(done)[:700] + size_of(last)
 
-    for label, fn in (("series: pictures by themselves, read as a contact sheet and one by one", take_series),
+    def film_clip() -> tuple[bool, str]:
+        res = call("clip_record", {"seconds": 1, "name": "clip"}, device=CAM, confirmed=True, timeout_ms=90_000)
+        m = data_of(res)
+        if not has_jpeg(res) or m.get("pictures", 0) < 5:
+            return False, "film: " + json.dumps(res)[-700:]
+        n = m["pictures"]
+        sheet = call("series_sheet", {"from_n": 2, "to_n": 4, "crop": {"x": 0, "y": 0, "w": 0.5, "h": 0.5}}, device=CAM, confirmed=True, timeout_ms=60_000)
+        last = call("series_picture", {"n": n}, device=CAM, confirmed=True, timeout_ms=60_000)
+        ok = 0.5 < m["duration_s"] < 1.5 and len(m["shown"]) == min(12, n) and has_jpeg(sheet) and [p["n"] for p in data_of(sheet)["shown"]] == [2, 3, 4] and jpeg_ok(last, 1920, 1920)
+        return ok, json.dumps([m, data_of(sheet), data_of(last)])[:1200] + size_of(last) + str(sheet.get("error")) + str(last.get("error"))
+
+    films = "clip_record" in actions
+    check("clips: offered where a camera has video sizes", films, json.dumps(lenses)[:600])
+    for label, fn in ((("clips: a short video, read frame by frame", film_clip),) if films else ()) + (("series: pictures by themselves, read as a contact sheet and one by one", take_series),
                       ("series: watching for changes, with the camera free for others in between", watch_series)):
         good, said = fn()
         if not good:

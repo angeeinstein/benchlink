@@ -1,5 +1,6 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -211,6 +212,116 @@ class SeriesDriverTest {
         assertEquals(4, SheetLayout.of(20, 1280, 720, 1600).columns)
         val px = ByteArray(5 * 3 * 3) { it.toByte() }
         assertContentEquals(px, Png.decodeRgb(Png.rgb(5, 3, px)).third)
+    }
+
+    /** A phone that films: high speed on one camera, up to 30 fps on the other. Its frames are pictures of their number's size. */
+    private class Film(val sim: SimCameraSource = SimCameraSource(light = true)) : CameraSource by sim {
+        override val features = setOf("crop", "focus", "exposure", "sheet", "video")
+        override fun cameras() = listOf(
+            CameraInfo("0", "back", video = listOf(VideoMode(1920, 1080, 30), VideoMode(1280, 720, 30), VideoMode(1280, 720, 240, true), VideoMode(1920, 1080, 120, true))),
+            CameraInfo("1", "front", video = listOf(VideoMode(640, 480, 30))), CameraInfo("2", "back2"),
+        )
+        override fun hasLight(camera: CameraInfo) = camera.name == "back"
+        var asked: VideoMode? = null
+        var broken = false
+        var hang = false
+        var size = 1000
+        val read = mutableListOf<Triple<List<Int>, Crop?, Int>>()
+        override suspend fun video(camera: CameraInfo, rotation: Int, shot: Shot, mode: VideoMode, seconds: Double, light: Boolean, file: File, shouldStop: () -> Boolean): VideoTaken {
+            asked = mode
+            file.writeBytes(ByteArray(size))
+            if (hang) delay(60_000)
+            if (broken) throw java.io.IOException("the camera refused this high-speed video")
+            // every frame but one
+            return VideoTaken(DoubleArray((seconds * mode.fps).toInt() - 1) { (if (it < 10) it else it + 1) / mode.fps.toDouble() }, mode.h, mode.w)
+        }
+        override fun videoFrames(file: File, timesS: DoubleArray, n: List<Int>, crop: Crop?, maxSide: Int): List<ByteArray> {
+            read += Triple(n, crop, maxSide)
+            return n.map { Png.rgb(9, 16, ByteArray(9 * 16 * 3)) }
+        }
+    }
+
+    @Test fun aNewClipIsNeverWhatMakesRoom() = runBlocking<Unit> {
+        val src = Film()
+        val opts = buildJsonObject { put("options", buildJsonObject { put("width", 64); put("height", 48) }) }
+        val cam = CameraDriver("p", DeviceConfig("p", "k", "camera", opts), src)
+        val st = SessionStore(dir, maxBytes = 10_000_000, what = "series")
+        val d = SeriesDriver("p", DeviceConfig("p", "k", "series", opts), st, cam)
+        suspend fun clip(args: String = """{"seconds": 1}""") = d.handle("clip_record", Json.parseToJsonElement(args)).first { it.s("type") == "json" }["data"]!!.jsonObject.s("series")
+        src.size = 5_000_000
+        val kept = clip()
+        d.handle("series_keep", Json.parseToJsonElement("""{"series": "$kept"}"""))
+        src.size = 3_000_000
+        val old = clip()
+        // larger than expected: the older one goes, the new one stays, also when it does not fit beside the kept one
+        src.size = 6_000_000
+        val new = clip()
+        assertEquals(listOf(kept, new), st.ids())
+        assertTrue(old !in st.ids())
+        // no room beside the kept one: said before filming, and nothing is deleted for it
+        src.asked = null
+        src.size = 1000
+        assertTrue("leave too little" in assertFailsWith<ActionException> { clip("""{"seconds": 10}""") }.message!!)
+        assertEquals(null, src.asked)
+        assertTrue(kept in st.ids())
+        d.close(); cam.close()
+    }
+
+    @Test fun aVideoClipIsReadLikeASeries() = runBlocking<Unit> {
+        val src = Film()
+        val opts = buildJsonObject { put("options", buildJsonObject { put("width", 64); put("height", 48) }) }
+        val cam = CameraDriver("p", DeviceConfig("p", "k", "camera", opts), src)
+        val st = store()
+        val d = SeriesDriver("p", DeviceConfig("p", "k", "series", opts), st, cam)
+        suspend fun call(a: String, args: String = "{}") = d.handle(a, Json.parseToJsonElement(args))
+        suspend fun json(a: String, args: String = "{}") = call(a, args).first { it.s("type") == "json" }["data"]!!.jsonObject
+
+        val out = call("clip_record", """{"name": "relay", "seconds": 1}""")
+        assertEquals(listOf("image", "json"), out.map { it.s("type") })
+        assertEquals(VideoMode(1280, 720, 240, true), src.asked) // the fastest, by itself
+        val m = out[1]["data"]!!.jsonObject
+        assertEquals(239, m["pictures"]!!.jsonPrimitive.int)
+        assertEquals(1, m["missed_frames"]!!.jsonPrimitive.int)
+        assertEquals(12, m["shown"]!!.jsonArray.size)
+        assertEquals(listOf(720, 1280), listOf(m["width"]!!.jsonPrimitive.int, m["height"]!!.jsonPrimitive.int))
+        // a frame's exact time, a part of the clip, a part of its frames
+        val some = json("series_sheet", """{"from_s": 0.02, "to_s": 0.03, "crop": {"x": 0.5, "y": 0.5, "w": 0.5, "h": 0.1}}""")
+        assertEquals(listOf(6 to 0.02083, 7 to 0.025, 8 to 0.02917), some["shown"]!!.jsonArray.map { it.jsonObject["n"]!!.jsonPrimitive.int to it.jsonObject["t_s"]!!.jsonPrimitive.double })
+        assertEquals(listOf(5, 6, 7) to 0.1, src.read.last().let { it.first to it.second!!.h })
+        val one = json("series_picture", """{"n": 12}""")
+        assertEquals(0.05, one["t_s"]!!.jsonPrimitive.double)
+        assertEquals(1280, src.read.last().third)
+        val id = m.s("series")
+        assertEquals(listOf("frames.csv", "series.json", "video.mp4"), json("series_info")["files"]!!.jsonArray.map { it.jsonObject.s("name") })
+        assertEquals("t_s\n0.000000\n0.004167\n", File(dir, "$id/frames.csv").readText().take(22))
+        assertEquals("true", json("series_list")["series"]!!.jsonArray.single().jsonObject["video"]!!.jsonPrimitive.content)
+
+        // what is chosen, and what a camera does not have
+        call("clip_record", """{"fps": 30, "seconds": 0.5, "focus_m": 0.1}""")
+        assertEquals(VideoMode(1920, 1080, 30), src.asked)
+        call("clip_record", """{"camera": "front", "seconds": 0.5}""")
+        assertEquals(VideoMode(640, 480, 30), src.asked)
+        assertTrue("30 fps or less" in assertFailsWith<ActionException> { call("clip_record", """{"focus_m": 0.1}""") }.message!!)
+        assertFailsWith<ActionException> { call("clip_record", """{"camera": "front", "fps": 240}""") }
+        assertFailsWith<ActionException> { call("clip_record", """{"fps": 240, "height": 1080}""") }
+        assertFailsWith<ActionException> { call("clip_record", """{"camera": "back2"}""") }
+        // one that fails, or is cut off, leaves nothing behind
+        val before = st.ids()
+        src.broken = true
+        assertTrue("refused" in assertFailsWith<ActionException> { call("clip_record") }.message!!)
+        assertEquals(before, st.ids())
+        src.broken = false; src.hang = true
+        val filming = async(kotlinx.coroutines.Dispatchers.Default) { runCatching { call("clip_record", """{"light": true}""") } }
+        while (st.ids().size == before.size) delay(5)
+        assertEquals(before.last(), json("series_info").s("series")) // the one being filmed is not there yet
+        delay(50)
+        cam.handle("emergency_stop", JsonNull)
+        assertTrue("emergency stop" in filming.await().exceptionOrNull()!!.message!!)
+        assertEquals(before, st.ids())
+        // a picture series has no crop when it is read; a camera that does not film offers no clips
+        val p = Phone(SessionStore(File(dir, "other"), what = "series"))
+        assertTrue("clip_record" !in p.s.manifest().toString() && "crop" !in p.s.actionSpecs().getValue("series_sheet").inputSchema.toString())
+        p.close(); d.close(); cam.close()
     }
 }
 

@@ -69,6 +69,9 @@ class SessionStore(val dir: File, private val maxBytes: Long = MAX_BYTES, privat
         if (!folder(id).deleteRecursively()) throw ActionException("$what $id could not be deleted completely")
     }
 
+    /** Whether [bytes] more fit beside what cannot be deleted (kept ones, the running one). */
+    fun fits(bytes: Long): Boolean = synchronized(this) { ids().filter { isActive(it) || isKept(it) }.sumOf { bytes(it) } + bytes <= limit() }
+
     /** Deletes the oldest sessions until they fit; false: what is left (kept ones, the running one) still does not. */
     fun makeRoom(): Boolean = synchronized(this) {
         while (total() > limit()) {

@@ -61,6 +61,36 @@ class SessionDriverTest {
     private fun JsonObject.s(k: String) = this[k]!!.jsonPrimitive.content
     private fun JsonObject.d(k: String) = this[k]!!.jsonPrimitive.double
 
+    @Test fun recordsTheSignalOfADevice() = runBlocking<Unit> {
+        val bt = SimBluetooth()
+        val radio = BluetoothDriver("p", DeviceConfig("p", "k", "bluetooth", buildJsonObject {}), bt)
+        val s = SessionDriver("p", DeviceConfig("p", "k", "sessions", buildJsonObject {}), SessionStore(dir), null, null, MicrophoneLock(), radio)
+        suspend fun json(a: String, args: String = "{}") = s.handle(a, Json.parseToJsonElement(args)).first { it.s("type") == "json" }["data"]!!.jsonObject
+        assertEquals("bluetooth", s.actionSpecs().getValue("session_start").uses.getValue("signal"))
+        assertFailsWith<ActionException> { json("session_start") } // nothing to record
+        assertFailsWith<ActionException> { json("session_start", """{"signal": "kitchen"}""") }
+        assertEquals(null, s.running())
+        json("session_start", """{"signal": "${SimBluetooth.THERMO}", "name": "range"}""")
+        assertEquals(listOf("signal"), s.running()!!.inputs)
+        delay(1200)
+        assertTrue(json("session_signal")["samples"]!!.jsonPrimitive.int > 10) // while it runs
+        val done = json("session_stop")
+        assertEquals(0, bt.tracking)
+        assertEquals(SimBluetooth.THERMO, done["signal"]!!.jsonObject.s("device"))
+        val n = done["signal"]!!.jsonObject["readings"]!!.jsonPrimitive.int
+        val lines = File(dir, "${done.s("session")}/signal.csv").readLines()
+        assertEquals("t_s,dbm", lines[0])
+        assertEquals(n, lines.size - 1)
+        val r = json("session_signal", """{"from_s": 0.5, "max_points": 10}""")
+        val v = r["channels"]!!.jsonObject["dbm"]!!.jsonObject
+        assertTrue(v["mean"]!!.jsonArray.size in 8..10 && v["min"]!!.jsonArray.all { it.jsonPrimitive.double == -62.0 || it.jsonPrimitive.double > -62 }, "$r")
+        s.close()
+        // without Bluetooth there is no signal to choose
+        val plain = Phone(SessionStore(dir))
+        assertTrue("signal" !in plain.s.actionSpecs().getValue("session_start").inputSchema.toString() && "session_signal" !in plain.s.actionSpecs())
+        plain.close()
+    }
+
     @Test fun recordsEverythingOnOneClock() = runBlocking<Unit> {
         val p = Phone(SessionStore(dir))
         val started = p.json("session_start", """{"name": "bench run", "audio": true, "location": true, "rate_hz": 50}""")

@@ -178,6 +178,7 @@ consent); every action is in the category `bluetooth`.
 | `ble_write` | **explicit** (`access_min` normal), mutating | `address`, `service`, `characteristic`, `hex` or `text`, `with_response`? | `{"written": n}` |
 | `ble_listen` | normal | `address`, `service`, `characteristic`, `seconds`?, `max`? | `{"notifications": [{"t_s", "hex", "text"?}]}` |
 | `serial` (classic SPP) | **explicit** (`access_min` normal), mutating | `address`, `hex` or `text`?, `read_s`?, `until`? | what came back: `{"bytes", "hex", "text"?}`; the connection stays open |
+| `signal_strength` | normal | `device` (an LE device's address, or `wifi`: the network the phone is in), `seconds`? (1..120, default 10) | `{"device", "readings", "mean_dbm", "min_dbm", "max_dbm", "longest_gap_s", "t_s": [...], "v": [...]}` (at most 200 points: means of stretches beyond that) |
 | `disconnect` | normal | `address`? (none: all) | `{"connected": [...]}` |
 
 `scan` lists the devices it heard, strongest first, then those that are only paired with the phone
@@ -229,4 +230,5 @@ change, read as contact sheets. Actions, files and limits: [docs/SERIES.md](../S
 dashboard shows a card for them (*Picture series*). `series_sheet` answers with an image and
 `{"columns", "width", "height", "cell_width", "cell_height", "shown": [{"n", "t_s"}, ...]}`, row by row:
 that places each picture on the sheet. `series_read` works as `session_read`. `emergency_stop` ends
-only a series that uses the camera's light.
+only a series that uses the camera's light. Where a phone's camera films, `clip_record` adds video
+clips, read with the same actions (`video: true` in `series_list`).

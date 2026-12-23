@@ -75,6 +75,28 @@ class BluetoothDriverTest {
         assertTrue(bt.connected().isEmpty())
     }
 
+    @Test fun theSignalOfOneDeviceOverTime() = runBlocking<Unit> {
+        val bt = SimBluetooth()
+        val d = BluetoothDriver("bt", cfg(), bt)
+        val r = data(d.handle("signal_strength", args("""{"device": "${thermo.lowercase()}", "seconds": 1}""")))
+        assertEquals(thermo, r["device"]!!.jsonPrimitive.content)
+        assertEquals(listOf(-62, -58), listOf(r["min_dbm"]!!.jsonPrimitive.int, r["max_dbm"]!!.jsonPrimitive.int))
+        assertEquals(-60.0, r["mean_dbm"]!!.jsonPrimitive.content.toDouble(), 0.5)
+        assertTrue(r["readings"]!!.jsonPrimitive.int in 20..51 && r["t_s"]!!.jsonArray.size == r["v"]!!.jsonArray.size && r["longest_gap_s"]!!.jsonPrimitive.content.toDouble() < 0.5, "$r")
+        // the Wi-Fi the phone is in; a device nobody hears; no device at all
+        assertEquals(-50.0, data(d.handle("signal_strength", args("""{"device": "wifi", "seconds": 1}""")))["mean_dbm"]!!.jsonPrimitive.content.toDouble())
+        assertTrue("nothing heard" in assertFailsWith<ActionException> { d.handle("signal_strength", args("""{"device": "$serial", "seconds": 1}""")) }.message!!)
+        for (bad in listOf("{}", """{"device": "kitchen"}""")) assertFailsWith<ActionException> { d.handle("signal_strength", args(bad)) }
+        assertEquals(0, bt.tracking)
+        // a long measurement is reduced to stretches
+        val many = data(d.handle("signal_strength", args("""{"device": "$thermo", "seconds": 5}""")))
+        assertTrue(many["readings"]!!.jsonPrimitive.int > many["v"]!!.jsonArray.size && many["v"]!!.jsonArray.size <= 200, "${many["readings"]}")
+        // an instrument of its own is only itself: no Wi-Fi
+        val own = BluetoothDriver("bt", DeviceConfig("bt", "k", "bluetooth", args("""{"options": {"address": "$thermo"}}""")), bt)
+        assertEquals(thermo, data(own.handle("signal_strength", args("""{"seconds": 1}""")))["device"]!!.jsonPrimitive.content)
+        assertFailsWith<ActionException> { own.handle("signal_strength", args("""{"device": "wifi"}""")) }
+    }
+
     @Test fun writingIsExplicitAndEverythingIsCategoryBluetooth() {
         val acts = BluetoothDriver("bt", cfg(), SimBluetooth()).manifest()["actions"]!!.jsonArray.associate { it.jsonObject["name"]!!.jsonPrimitive.content to it.jsonObject }
         for (w in listOf("ble_write", "serial")) assertEquals("explicit", acts[w]!!["access"]!!.jsonPrimitive.content, w)

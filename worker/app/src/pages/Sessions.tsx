@@ -12,9 +12,12 @@ interface Session { session: string; name: string; started: string; state: strin
 interface Listing { recording: string | null; sessions: Session[]; bytes: number; bytes_limit: number }
 interface Info { files: { name: string; bytes: number }[]; marks: { t_s: number; text: string; by?: string }[]; problems?: string[]; silent_ranges?: unknown[] }
 
+interface Heard { address: string; name: string | null; rssi: number | null; type?: string; seen: boolean }
+const LOOK = "?";
+
 /** While a session runs the card asks the phone this often whether it still does. */
 const POLL_MS = 15_000;
-const INPUTS: [string, string, string][] = [["sensors", "Sensors", "sensors"], ["audio", "Sound", "sound"], ["location", "Position", "position"]];
+const INPUTS: [string, string, string][] = [["sensors", "Sensors", "sensors"], ["audio", "Sound", "sound"], ["location", "Position", "position"], ["signal", "Signal", "signal strength"]];
 const json = <T,>(r: CallResult) => (r.content?.find((c) => c.type === "json") as { data: T } | undefined)?.data;
 
 export function Sessions({ id, actions, online, readOnly }: { id: string; actions: ActionSpec[]; online: boolean; readOnly: boolean }) {
@@ -26,12 +29,15 @@ export function Sessions({ id, actions, online, readOnly }: { id: string; action
   const [name, setName] = useState("");
   const [on, setOn] = useState<Record<string, boolean>>({ sensors: true });
   const [mark, setMark] = useState("");
+  const [signal, setSignal] = useState("");
+  const [heard, setHeard] = useState<Heard[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [, tick] = useState(0);
   const current = useRef(id);
   current.current = id;
   const start = actions.find((a) => a.name === "session_start");
-  const inputs = INPUTS.filter(([k]) => start?.input_schema?.properties?.[k]);
+  const inputs = INPUTS.filter(([k]) => k !== "signal" && start?.input_schema?.properties?.[k]);
+  const canSignal = !!start?.input_schema?.properties?.signal && actions.some((a) => a.name === "scan");
   const off = readOnly ? "The device is read-only" : !online ? "The device is offline" : "";
 
   /** [quiet]: a look in the background says nothing when it fails. */
@@ -41,7 +47,7 @@ export function Sessions({ id, actions, online, readOnly }: { id: string; action
     const l = json<Listing>(r);
     if (r.ok && l) { setList(l); setAt(seen.current = Date.now()); } else if (!quiet) setMsg({ ok: false, text: r.error ?? "no answer" });
   }
-  useEffect(() => { setList(null); setOpen(null); setMsg(null); }, [id]);
+  useEffect(() => { setList(null); setOpen(null); setMsg(null); setSignal(""); setHeard([]); }, [id]);
   useEffect(() => { if (online) load(); }, [id, online]);
   const running = list?.sessions.find((s) => s.session === list.recording);
   // it can end elsewhere (its time is up, the app, an AI agent) or begin there: looked at now and then
@@ -56,6 +62,17 @@ export function Sessions({ id, actions, online, readOnly }: { id: string; action
   }, [id, online, runs]);
   // the time runs here: no request to the phone for it
   useEffect(() => { if (!running) return; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [running?.session]);
+
+  /** The Bluetooth LE devices near the phone, to choose from. */
+  async function look() {
+    setSignal(""); setBusy("scan"); setMsg(null);
+    const r = await api.call(id, "scan", {}, { history: false });
+    if (current.current !== id) return;
+    setBusy("");
+    const near = (json<{ devices: Heard[] }>(r)?.devices ?? []).filter((d) => d.seen && d.type !== "classic");
+    if (r.ok) setHeard(near);
+    setMsg(!r.ok ? { ok: false, text: r.error ?? "error" } : near.length ? { ok: true, text: `${near.length} Bluetooth device${near.length === 1 ? "" : "s"} heard: choose one` } : { ok: false, text: "No Bluetooth LE device heard" });
+  }
 
   async function act(action: string, args: Record<string, unknown>, done: string) {
     setBusy(action); setMsg(null);
@@ -84,14 +101,21 @@ export function Sessions({ id, actions, online, readOnly }: { id: string; action
           e.preventDefault();
           const args: Record<string, unknown> = Object.fromEntries(inputs.map(([k]) => [k, !!on[k]]));
           if (name.trim()) args.name = name.trim();
+          if (signal) args.signal = signal;
           if (await act("session_start", args, "")) setName("");
         }}>
           <div class="row">
             {inputs.map(([k, label]) => <label class="row" style="gap:4px"><input type="checkbox" name={k} checked={!!on[k]} onChange={(e) => setOn({ ...on, [k]: (e.target as HTMLInputElement).checked })} />{label}</label>)}
+            {canSignal && <select aria-label="Signal strength of" value={signal} disabled={!!busy || !!off} onChange={(e) => { const v = (e.target as HTMLSelectElement).value; if (v === LOOK) look(); else setSignal(v); }}>
+              <option value="">{busy === "scan" ? "Looking for devices…" : "No signal strength"}</option>
+              <option value="wifi">Signal of the Wi-Fi</option>
+              {heard.map((d) => <option value={d.address}>Signal of {d.name || d.address}{d.rssi == null ? "" : ` (${d.rssi} dBm)`}</option>)}
+              <option value={LOOK}>Look for Bluetooth devices…</option>
+            </select>}
           </div>
           <div class="row">
             <input type="text" aria-label="Name of the session" placeholder="name (optional)" maxLength={200} value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} style="flex:1 1 140px;min-width:0" />
-            <button type="submit" class="primary" disabled={!!busy || !!off || !inputs.some(([k]) => on[k])} title={off}>{busy === "session_start" ? "Starting…" : "Start recording"}</button>
+            <button type="submit" class="primary" disabled={!!busy || !!off || !(signal || inputs.some(([k]) => on[k]))} title={off}>{busy === "session_start" ? "Starting…" : "Start recording"}</button>
           </div>
         </form>
       )}

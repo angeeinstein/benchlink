@@ -1,4 +1,4 @@
-# Picture series on the phone
+# Picture series and video clips on the phone
 
 A phone with the benchlink app watches a display for hours by itself: it takes a picture every few
 seconds, or only when the watched part changes, and keeps them on the phone. It goes on with the
@@ -16,6 +16,7 @@ camera count for them.
 | Action | Access | What it does |
 |---|---|---|
 | `series_start` | explicit, free allowed, mutating | Starts one and answers with its first picture. `every_s` (default 10), `max_hours` (default 12, most 72), `max_pictures` (default and most 10000), `name`, and the picture itself as in `capture`: `camera`, `width`, `height`, `quality`, `light`, `crop`, `focus_m`, `exposure_ev`, `exposure_ms`, `iso`, `white_balance`. |
+| `clip_record` | explicit, free allowed, mutating | Films a short video (phones whose camera can; below) and answers with an overview of its frames. |
 | `series_stop` | normal, mutating | Ends it. |
 | `series_list` | normal | The series, newest first, and the space they take. |
 | `series_info` | normal | One series: how it was taken, when each picture was, problems. |
@@ -42,6 +43,24 @@ the phone and needs power: connect a charger for hours of it.
 regular series leaves out the pictures it could not take. A camera that is in use by another app is
 tried again; `series_info` lists such problems and how many pictures failed.
 
+## Video clips
+
+`clip_record` films up to 30 s (default 2) to look at a quick movement frame by frame: a relay, a
+spring, a drop. A clip is kept, listed, read and deleted like a picture series; its pictures are the
+frames of its video.
+
+- `fps` and `height` offer what the phone's cameras report: their steady frame rates (often 30 and 60)
+  and Android's high-speed video (120, 240 or more) where the phone gives it to apps. Some phones keep
+  it for their own camera app. Default: the fastest, at the largest size up to 1080 lines.
+- `light`, `exposure_ev` and `white_balance` work at every rate; `focus_m`, `exposure_ms` and `iso` only
+  at the normal ones: in high-speed video the camera sets focus and exposure itself.
+- High rates need much light: a frame at 240 fps gets at most 4 ms of it.
+- Every frame has the time the camera gave it (`frames.csv`). `fps` in the answer is the rate measured
+  from them, `missed_frames` the gaps in them.
+- `series_sheet` with `from_n`/`to_n` or `from_s`/`to_s` shows the frames of a moment with their times in
+  ms, `crop` only a part of them, larger; `series_picture` gives one frame.
+- The dashboard downloads the video itself (MP4, without sound).
+
 ## Files
 
 | File | Content |
@@ -49,6 +68,8 @@ tried again; `series_info` lists such problems and how many pictures failed.
 | `series.json` | name, start, length, why it ended, how it was taken, problems |
 | `pictures.mjpeg` | the pictures (JPEG), one after the other |
 | `pictures.csv` | `t_s,offset,bytes,width,height,changed_percent`: when each was taken and where it lies in `pictures.mjpeg` |
+
+A video clip has `series.json`, `video.mp4` and `frames.csv` (`t_s` per frame) instead.
 
 The dashboard's *Download all* cuts them into single files again and saves a ZIP.
 

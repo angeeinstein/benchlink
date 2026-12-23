@@ -189,6 +189,8 @@ AI agents and the dashboard can scan for Bluetooth devices in range and connect 
 Bluetooth LE (services, read, write, notifications) and classic serial (SPP) as raw bytes
 (docs/traits/README.md, `bluetooth/1`). There is no list of allowed devices: switching Bluetooth on
 is the consent (docs/DEVICE_MODEL.md section 3).
+- `signal_strength` measures the signal of one Bluetooth LE device, or of the Wi-Fi the phone is in, over
+  up to two minutes; a session recording takes it along for longer (docs/SESSIONS.md).
 - The Bluetooth page lists the connections open now, each with *Disconnect*; the Activity tab shows
   who connected. Pause and STOP disconnect everything.
 - **Add as instrument…** (for a connected device, or one paired with the phone): a device used again
@@ -212,8 +214,8 @@ is the consent (docs/DEVICE_MODEL.md section 3).
 - The level is a share of full scale; the phone's media volume scales it. AC only, about 1 V at
   most: for audio circuits and a scope's input, not instead of a real generator.
 
-**Session recordings** (docs/SESSIONS.md): the phone records its sensors, and its sound and position where
-asked, for up to an hour into files on the phone, also with the screen off. Start one in the app
+**Session recordings** (docs/SESSIONS.md): the phone records its sensors, and its sound, its position and
+the signal strength of one Bluetooth LE device or the Wi-Fi where asked, for up to an hour into files on the phone, also with the screen off. Start one in the app
 (*This phone*, with a large *Mark this moment* button while it runs), in the dashboard or through an AI
 agent; download the files in the dashboard (*Sessions*).
 
@@ -221,6 +223,10 @@ agent; download the files in the dashboard (*Sessions*).
 every so often or at every change, and keeps them; look at them as contact sheets in the dashboard
 (*Picture series*) or let an AI agent read them. While one runs, the phone's page shows it with a
 button to stop it.
+
+**Video clips** (docs/SERIES.md): `clip_record` films a few seconds, at 120, 240 or more frames per
+second on phones that give apps high-speed video, else at the camera's normal rates (often 30 or 60).
+Look at the frames with their exact times in the same card, or download the video.
 
 **Measurements** (the phone measures on its own, Android 5 or later; docs/MEASURE.md): offered
 whenever the phone shares its sensors, microphone or camera, in their own category `measure`.
