@@ -209,6 +209,8 @@ class MicrophoneDriver(
     private val stops = java.util.concurrent.atomic.AtomicInteger()
     private val active = java.util.concurrent.atomic.AtomicInteger() // recordings waiting or running
     @Volatile private var recording = false // this driver's own recording
+    /** The inputs found to give two different channels so far (check_stereo, earlier recordings). */
+    private val realStereo = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     override val telemetryChannels: List<JsonObject> = if (!level) emptyList() else listOf(
         channel("sound.level", "dBFS", "Sound level"),
@@ -235,6 +237,16 @@ class MicrophoneDriver(
                     }
                     putJsonObject("audio") { put("type", "boolean"); put("description", "include the WAV file (default true)") }
                     putJsonObject("spectrogram") { put("type", "boolean"); put("description", "include the spectrogram picture (default true)") }
+                    if (source.stereoInputs.isNotEmpty()) {
+                        putJsonObject("channels") {
+                            put("type", "integer"); put("enum", JsonArray(listOf(JsonPrimitive(1), JsonPrimitive(2))))
+                            put("description", "2: two microphones as left and right, where the phone has them; stereo in the summary says whether they really differ, and by how much the sound reaches the right one later (delay_us). Default 1")
+                        }
+                        putJsonObject("input") {
+                            put("type", "string"); put("enum", JsonArray(source.stereoInputs.map { JsonPrimitive(it) }))
+                            put("description", "with channels 2: which of Android's inputs (default: the first that gives two different channels)")
+                        }
+                    }
                 }
                 put("additionalProperties", false)
             },
@@ -318,7 +330,7 @@ class MicrophoneDriver(
                 for (input in source.stereoInputs) {
                     if (shouldStop()) throw ActionException("stopped by an emergency stop")
                     val result = try {
-                        val r = Stereo.compare(source.recordStereo(input, STEREO_CHECK_S, STEREO_RATE, shouldStop), STEREO_RATE)
+                        val r = compared(input, source.recordStereo(input, STEREO_CHECK_S, STEREO_RATE, shouldStop), STEREO_RATE)
                         if (source.silenced == true) JsonObject(r + ("silenced" to JsonPrimitive(true))) else r
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
@@ -331,17 +343,62 @@ class MicrophoneDriver(
         }
     }
 
+    /** [Stereo.compare], remembering which inputs have two microphones. */
+    private suspend fun compared(input: String, s: ShortArray, rate: Int): JsonObject {
+        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Stereo.compare(s, rate) }
+        if ((r["verdict"] as? JsonPrimitive)?.content == Stereo.TWO) realStereo += input
+        return r
+    }
+
+    /** The first input with two different channels: known already, or a moment of each is compared. None: the first that records at all. */
+    private suspend fun stereoInput(shouldStop: () -> Boolean): String {
+        source.stereoInputs.firstOrNull { it in realStereo }?.let { return it }
+        var works: String? = null
+        for (input in source.stereoInputs) {
+            if (shouldStop()) throw ActionException("stopped by an emergency stop")
+            try {
+                compared(input, source.recordStereo(input, STEREO_PROBE_S, STEREO_RATE, shouldStop), STEREO_RATE)
+                if (input in realStereo) return input
+                if (works == null) works = input
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // this phone refuses the input: the next one
+            }
+        }
+        return works ?: source.stereoInputs.first()
+    }
+
     private suspend fun recordAudio(a: JsonObject): List<JsonObject> {
         val seconds = (a.num("seconds") ?: 5.0).coerceIn(0.1, MAX_SECONDS)
         val rate = a.num("sample_rate")?.toInt() ?: sampleRate
         if (rate !in rates) throw ActionException("sample_rate must be one of ${rates.joinToString(", ")}")
         val withAudio = (a["audio"] as? JsonPrimitive)?.booleanOrNull != false
         val withPicture = (a["spectrogram"] as? JsonPrimitive)?.booleanOrNull != false
-        val (samples, told) = withMicrophone { shouldStop -> source.record(seconds, rate, shouldStop) to (source.silenced == true) }
-        if (samples.isEmpty()) throw ActionException("the microphone gave no sound")
-        val summary = analyze(samples, rate, stopped = samples.size < (seconds * rate).toInt() - rate / 10, silenced = told)
+        val channels = a.num("channels")?.toInt() ?: 1
+        val wanted = a.strOrNull("input")
+        if (channels != 1 && (channels != 2 || source.stereoInputs.isEmpty())) throw ActionException("channels must be 1" + if (source.stereoInputs.isEmpty()) ": this microphone records mono only" else " or 2")
+        if (wanted != null && channels != 2) throw ActionException("input goes with channels 2 only")
+        if (wanted != null && wanted !in source.stereoInputs) throw ActionException("input must be one of ${source.stereoInputs.joinToString(", ")}")
+        // the hub leaves larger recordings out for AI agents
+        val longest = (MAX_WAV_BYTES - 44) / (rate * 2 * channels)
+        if (withAudio && seconds > longest) throw ActionException("at most $longest s with $channels channels at $rate Hz: record shorter, at a lower sample_rate, or with audio false")
+        var input = wanted
+        val (all, told) = withMicrophone { shouldStop ->
+            if (channels == 1) source.record(seconds, rate, shouldStop) to (source.silenced == true)
+            else {
+                val from = wanted ?: stereoInput(shouldStop)
+                input = from
+                source.recordStereo(from, seconds, rate, shouldStop) to (source.silenced == true)
+            }
+        }
+        if (all.size < channels) throw ActionException("the microphone gave no sound")
+        // two channels: the summary and the picture are of the louder one
+        val samples = if (channels == 1) all else Stereo.louder(all)
+        var summary = analyze(samples, rate, stopped = samples.size < (seconds * rate).toInt() - rate / 10, silenced = told)
+        if (channels == 2) summary = JsonObject(summary + mapOf("channels" to JsonPrimitive(2), "input" to JsonPrimitive(input), "stereo" to compared(input!!, all, rate)))
         val out = mutableListOf<JsonObject>()
-        if (withAudio) out += Protocol.audio(wav(samples, rate), "audio/wav")
+        if (withAudio) out += Protocol.audio(wav(all, rate, channels), "audio/wav")
         out += Protocol.jsonContent(summary)
         if (withPicture) out += Protocol.image(Spectrum.spectrogram(samples, rate), "image/png")
         return out
@@ -355,6 +412,8 @@ class MicrophoneDriver(
         const val MAX_FRAMES = 400
         const val STEREO_RATE = 48000
         const val STEREO_CHECK_S = 1.0
+        const val STEREO_PROBE_S = 0.4
+        const val MAX_WAV_BYTES = 5 * 1024 * 1024
         const val DESCRIPTION = "A microphone for short recordings, e.g. to hear a beeper, a relay or a motor while debugging."
 
         private fun channel(name: String, unit: String, label: String) = buildJsonObject { put("name", name); put("unit", unit); put("label", label) }
@@ -376,14 +435,14 @@ class MicrophoneDriver(
         /** Level relative to full scale; silence is -120 dBFS. */
         fun dbfs(v: Double): Double = if (v <= 1e-6) -120.0 else 20 * log10(v)
 
-        /** 16-bit mono PCM as a WAV file. */
-        fun wav(s: ShortArray, rate: Int): ByteArray {
+        /** 16-bit PCM as a WAV file; two [channels]: left, right, left, ... */
+        fun wav(s: ShortArray, rate: Int, channels: Int = 1): ByteArray {
             val out = ByteArrayOutputStream(44 + s.size * 2)
             val d = DataOutputStream(out)
             fun le32(v: Int) { d.write(v and 0xff); d.write((v shr 8) and 0xff); d.write((v shr 16) and 0xff); d.write((v ushr 24) and 0xff) }
             fun le16(v: Int) { d.write(v and 0xff); d.write((v shr 8) and 0xff) }
             d.writeBytes("RIFF"); le32(36 + s.size * 2); d.writeBytes("WAVE")
-            d.writeBytes("fmt "); le32(16); le16(1); le16(1); le32(rate); le32(rate * 2); le16(2); le16(16)
+            d.writeBytes("fmt "); le32(16); le16(1); le16(channels); le32(rate); le32(rate * 2 * channels); le16(2 * channels); le16(16)
             d.writeBytes("data"); le32(s.size * 2)
             val b = ByteArray(s.size * 2)
             for (i in s.indices) { b[2 * i] = (s[i].toInt() and 0xff).toByte(); b[2 * i + 1] = ((s[i].toInt() shr 8) and 0xff).toByte() }
@@ -463,6 +522,14 @@ object Stereo {
     const val MAX_DELAY_S = 0.001
     /** Channels that differ by less than this share of their level count as the same sound. */
     const val SAME = 0.05
+    /** The verdict for two microphones. */
+    const val TWO = "two different channels"
+
+    /** The louder channel of [s] (left, right, left, ...) by itself. */
+    fun louder(s: ShortArray): ShortArray {
+        val (l, r) = List(2) { c -> ShortArray(s.size / 2) { s[2 * it + c] } }
+        return if (MicrophoneDriver.rms(r, 0, r.size) > MicrophoneDriver.rms(l, 0, l.size)) r else l
+    }
 
     /** [s]: left, right, left, ... `delay_us`: how much later the right channel hears the sound. */
     fun compare(s: ShortArray, rate: Int): JsonObject {
@@ -491,7 +558,7 @@ object Stereo {
             el == 0.0 || er == 0.0 -> "one channel is silent"
             identical -> "the same sound on both channels"
             diff < SAME * max(el, er) -> "almost the same sound on both channels"
-            else -> "two different channels"
+            else -> TWO
         }
         fun db(v: Double) = Protocol.num((MicrophoneDriver.dbfs(v) * 10).roundToInt() / 10.0)
         return buildJsonObject {

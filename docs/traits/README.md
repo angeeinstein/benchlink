@@ -65,6 +65,7 @@ shows after each change while debugging.
 | `capture` | **explicit**, with `access_min: "normal"`; not mutating | `width`?, `height`? (largest size, the aspect ratio is kept), `quality`? (JPEG, 1–100), `delay_s`? (wait before taking it, 0–30), `camera`? (devices with several cameras), `light`? (only where a camera has a light: on for this picture) | one `image` item (`image/jpeg`, or `image/png`), and a `json` item `{"width", "height", "taken_at", "camera"}` |
 | `get_info` | normal, not mutating | none | `{"cameras": [{"id", "name"}], "default_size": [w, h], "light": bool, "zoom": bool}` |
 | `set_light` (optional, only where a camera has a light) | normal, mutating | `on`, `camera`? | `{"light": bool, "camera"}`; stays so until switched again; `emergency_stop` switches it off |
+| `measure_flicker` (optional: a camera with exposure by hand that tells its row time) | as `capture` | `camera`?, `crop`?, `exposure_ms`? | `{"flicker", "frequency_hz"?, "error_hz"?, "flicker_percent"?, "duty_percent"?, "period"?, "range_hz", "notes"?, ...}` (below) |
 | `wait_for_change` (optional: a phone's camera) | as `capture` | `timeout_s`? (1–280, default 60), `sensitivity_percent`?, `level`?, and `capture`'s `crop`, `focus_m`, `exposure_ev`, `width`, `height`, `camera` | one `image` of the moment it changed (or of the end), and `{"changed", "after_s", "changed_percent"?}` |
 
 Optional arguments of `capture` where the camera offers them (a phone's camera, for watching an
@@ -78,6 +79,15 @@ What can be set by hand differs from camera to camera: `get_info` lists each one
 `iso` range and its `white_balance` names, and a camera refuses what it cannot do. Where the camera
 reports it, the result says how the picture was exposed: `exposure_ms`, `iso`, `focus_m`, and
 `brightness_ev` when it had to get brighter (+) or darker (-) than automatic.
+
+`measure_flicker` tells how fast a light flickers, far faster than the camera's frames: the sensor
+reads its rows one after the other, so a flickering light makes stripes, and the time per row (which
+the camera reports) turns their distance into a frequency. The exact start of 40 frames, each of
+another length, then narrows it to a fraction of a hertz; where several frequencies fit, `error_hz`
+says how wide. `flicker_percent` is (max − min) / (max + min), `duty_percent` the part of a period
+above the middle, `period` one period of the brightness (40 values, 1 is the mean), `range_hz` what
+this camera can tell. Fill the picture with the light: a few cm from the LED, out of focus, or a
+white sheet lit by nothing else.
 
 - **AI agents**: `capture` declares `explicit` with `access_min: "normal"`, so it is free by default
   and the owner can choose *Ask first* or *No* (the camera card's switch, or device page → *Manage* →
@@ -100,7 +110,7 @@ beeper's pattern, a relay clicking, a motor's hum, a tone it should decode.
 
 | Action | Access | Arguments | Result |
 |---|---|---|---|
-| `record_audio` | **explicit**, with `access_min: "normal"`; not mutating | `seconds`? (0.1–30, default 5), `sample_rate`? (of 8000, 16000, 22050, 44100, 48000 those the phone supports), `audio`? (the WAV, default true), `spectrogram`? (the picture, default true) | an `audio` item (`audio/wav`, 16-bit mono), a `json` summary and an `image` item (the spectrogram, PNG) |
+| `record_audio` | **explicit**, with `access_min: "normal"`; not mutating | `seconds`? (0.1–30, default 5), `sample_rate`? (of 8000, 16000, 22050, 44100, 48000 those the phone supports), `audio`? (the WAV, default true), `spectrogram`? (the picture, default true); phones: `channels`? (1 or 2), `input`? (with 2 channels: `mic`, `camcorder`, `unprocessed`) | an `audio` item (`audio/wav`, 16-bit; mono, or left and right), a `json` summary and an `image` item (the spectrogram, PNG) |
 | `check_stereo` (phones) | as `record_audio` | none | whether the phone gives an app two different channels: per input (`mic`, `camcorder`, `unprocessed`) a `verdict`, the channels' levels, how `alike` they are and the delay between them (`delay_us`); numbers only |
 | `get_info` | normal, not mutating | none | `{"backend", "sample_rates", "default_sample_rate", "max_seconds", "level_telemetry", "recording"}` |
 

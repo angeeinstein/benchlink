@@ -60,8 +60,8 @@ data class Shot(
     val byHand get() = exposureMs != null || iso != null
 }
 
-/** What a camera lets one set by hand, as its hardware says: its exposure times (ms), its ISO values, its fixed white balances. */
-data class CameraManual(val exposureMs: ClosedFloatingPointRange<Double>? = null, val iso: IntRange? = null, val whiteBalance: List<String> = emptyList()) {
+/** What a camera lets one set by hand, as its hardware says: its exposure times (ms), its ISO values, its fixed white balances; [rowTime]: whether it tells how long its rows take ([Flicker]). */
+data class CameraManual(val exposureMs: ClosedFloatingPointRange<Double>? = null, val iso: IntRange? = null, val whiteBalance: List<String> = emptyList(), val rowTime: Boolean = false) {
     val exposure get() = exposureMs != null && iso != null
 }
 

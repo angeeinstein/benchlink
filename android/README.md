@@ -144,6 +144,10 @@ The camera is opened only for a picture and closed right after.
   - By hand, on phones whose camera allows it: `exposure_ms`, `iso` and `white_balance` (in the
     dashboard: *By hand* in the camera card). 20 or 40 ms avoid stripes from lamps and displays that
     flicker with 50 Hz mains; a short time freezes a movement. The app asks each camera what it can do.
+  - `measure_flicker` tells the frequency of a flickering light (PWM of an LED or a backlight, a lamp
+    on the mains) from a few Hz to some 10 kHz: hold the camera close to the light, so that it fills
+    the picture, and keep the phone still. Only on phones whose camera reports how fast it reads its
+    rows and allows exposure by hand.
   - With `count` and `interval_s` it returns up to 10 pictures in one answer.
   - `wait_for_change` watches the cropped area and answers only when it changes (a reading, an LED),
     with a picture of that moment: the phone compares small frames itself, Claude reads the picture.
@@ -236,6 +240,11 @@ whenever the phone shares its sensors, microphone or camera, in their own catego
   frequencies, the level and loudest frequency over time, and the tones it found: start, end,
   frequency) and a spectrogram picture (docs/traits/README.md, `audio/1`). In the dashboard: the
   *Microphone* card records and plays it back.
+- `channels = 2` records two microphones as left and right (*stereo* in the dashboard's card). Which
+  of Android's inputs gives an app two different channels depends on the phone: the app listens to
+  each for a moment and takes the first that does. The summary's `stereo` says whether they really
+  differ, their levels and the delay between them; phones without a second channel for apps give the
+  same sound twice. At 48 kHz up to 27 s per recording. Session recordings stay mono.
 - AI agents may record freely unless you set the microphone to *Ask first* or *No* in the dashboard. Every recording is in the audit log (and in the history up to 2 MiB), and
   Android shows its microphone indicator while the app listens.
 - The app asks for the permission (*Allow microphone*). Android 9 and later give a background app

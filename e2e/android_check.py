@@ -378,6 +378,19 @@ try:
         res = call("capture", {"white_balance": back["white_balance"][0], "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
         check("camera: a fixed white balance", jpeg_ok(res, 320, 320), json.dumps(res)[-300:])
 
+    # the flicker of a light: only on cameras that tell their row time; the emulated scene has no lamp, so
+    # this checks that the frames come and are worked through, not what is found
+    actions = [a["name"] for a in json.loads(body)["manifest"]["actions"]]
+    lenses = data_of(call("get_hardware", device=CAM, timeout_ms=60_000)).get("camera", {})
+    tells = [n for n, c in lenses.items() if c.get("rolling_shutter_time") and c.get("manual_exposure")]
+    if "measure_flicker" in actions:
+        res = call("measure_flicker", device=CAM, confirmed=True, timeout_ms=60_000)
+        m = data_of(res)
+        check("camera: measure_flicker looks at the light", bool(tells) and res.get("ok") is True and m.get("flicker") in (True, False) and m.get("row_time_us", 0) > 0 and m.get("range_hz", [0, 0])[1] > 1000,
+              json.dumps(res)[:700] + ("" if res.get("ok") else cam_log()))
+    else:
+        check("camera: no measure_flicker where no camera tells its row time", not tells, json.dumps(lenses)[:500])
+
     # a picture series (docs/SERIES.md): the app's camera again and again, its contact sheet, a single picture;
     # then one that watches for changes, with a picture for somebody else in between
     def has_jpeg(res: dict) -> bool:

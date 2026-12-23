@@ -830,6 +830,19 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
       && await wait(async () => /exposed 20 ms/.test(await cam.textContent())), JSON.stringify(asked) + await cam.textContent());
     if (process.env.BENCHLINK_SCREENSHOTS) await cam.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/byhand.png` });
 
+    // its microphone in stereo (audio/1 with channels): only when ticked
+    const micRow = page.locator('[data-panel="microphone"]');
+    const record = async () => {
+      const [q] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/dashboard/api/call") && /"record_audio"/.test(r.postData() ?? "")), micRow.locator("button", { hasText: "Record" }).click()]);
+      await wait(async () => /dBFS/.test(await micRow.textContent()) && !(await micRow.locator("button", { hasText: "Record" }).isDisabled()));
+      return JSON.parse(q.postData()).args.channels;
+    };
+    const mono = await record();
+    await micRow.locator("[data-stereo]").check();
+    const stereo = await record();
+    check("browser: the microphone card records in stereo where the phone offers it, and says what it got", mono === undefined && stereo === 2 && /two different channels/.test(await micRow.textContent()), `${mono} ${stereo} ${await micRow.textContent()}`);
+    if (process.env.BENCHLINK_SCREENSHOTS) await micRow.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/stereo.png` });
+
     // the same phone's picture series (series/1): sheets, single pictures, the ZIP, a new one with an area
     const sc = page.locator("[data-series-card]");
     const done = sc.locator('[data-series="20261201-120000"]');

@@ -96,6 +96,14 @@ interface CameraSource {
      */
     suspend fun frames(camera: CameraInfo, rotation: Int, shot: Shot, light: Boolean, shouldStop: () -> Boolean, frame: (CamFrame) -> Unit): Unit =
         throw UnsupportedOperationException("this camera cannot deliver frames")
+
+    /**
+     * [count] frames of [shot]'s area as the brightness of their rows (feature "rows", cameras with
+     * [CameraManual.exposure] and [CameraManual.rowTime]): briefly exposed, bright enough but not cut
+     * off, each frame as long as [Flicker.frameMs] says.
+     */
+    suspend fun rows(camera: CameraInfo, rotation: Int, shot: Shot, count: Int): RowFrames =
+        throw UnsupportedOperationException("this camera cannot deliver rows")
 }
 
 /**
@@ -243,6 +251,26 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             accessMin = "normal",
             ui = buildJsonObject { put("group", "Camera") },
         )) { a -> waitForChange(a) }
+        val flicker = if ("rows" in source.features) cameras.filterValues { it.manual.exposure && it.manual.rowTime }.keys.toList() else emptyList()
+        if (flicker.isNotEmpty()) action(ActionSpec(
+            "measure_flicker",
+            "How fast a light flickers (PWM of an LED or a display's backlight, a lamp on the mains), from a few Hz to some 10 kHz, " +
+                "with its depth, its duty cycle and one period of its brightness. The camera reads its rows one after the other, so a fast " +
+                "light makes stripes. Fill the picture with the light: the camera a few cm from the LED (out of focus is best), or a " +
+                "white sheet lit by nothing else; or crop to it. Takes about 5 s. The phone must be still.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("camera") { put("type", "string"); put("enum", JsonArray(flicker.map { JsonPrimitive(it) })); put("description", "which camera (default: ${flicker.first()})") }
+                    if ("crop" in source.features) put("crop", cropSchema("only this part of the picture as shown, fractions 0..1: where the light is"))
+                    putJsonObject("exposure_ms") { put("type", "number"); put("minimum", 0.001); put("maximum", MAX_FLICKER_MS); put("description", "exposure time (default: chosen, about 0.1); at most a fifth of the light's period shows its course well") }
+                }
+                put("additionalProperties", false)
+            },
+            access = "explicit",
+            accessMin = "normal",
+            ui = buildJsonObject { put("group", "Camera") },
+        )) { a -> measureFlicker(a, flicker) }
         action(ActionSpec("get_info", "The cameras of this device, the default picture size and what they can do.", ui = buildJsonObject { put("group", "Camera") })) {
             buildJsonObject {
                 put("cameras", JsonArray(cameras.map { (n, c) ->
@@ -367,10 +395,15 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val cam = cameras.getValue(name)
         if (!canStream) throw ActionException("the ${source.backend} camera cannot deliver frames for measuring")
         if (light && name !in lit) throw ActionException("camera '$name' has no light that may be used (the app's light switch)")
+        stoppable(name, light) { source.frames(cam, source.chosenRotation ?: rotation, shot, light, shouldStop, frame) }
+    }
+
+    /** [block] with the camera [name] to itself, as a job an emergency stop can end while its light is on; its errors as answers. */
+    private suspend fun <T> stoppable(name: String, light: Boolean, block: suspend () -> T): T {
         val gen = estops.get()
-        try {
+        val out = try {
             kotlinx.coroutines.coroutineScope {
-                val job = async { use { source.frames(cam, source.chosenRotation ?: rotation, shot, light, shouldStop, frame) } }
+                val job = async { use(block) }
                 val r = Running(job, light || name in lightsOn())
                 running += r
                 try {
@@ -390,6 +423,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             throw ActionException("camera '$name': ${e.message ?: e.javaClass.simpleName}")
         }
         if (estops.get() != gen) throw ActionException("the camera was stopped by an emergency stop")
+        return out
     }
 
     // -- for picture series ------------------------------------------------------------------------
@@ -457,13 +491,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
 
     /** crop, focus and exposure, for the sources (and cameras) that have them (a phone's camera). */
     private fun shotProperties(b: kotlinx.serialization.json.JsonObjectBuilder) {
-        if ("crop" in source.features) b.putJsonObject("crop") {
-            put("type", "object")
-            put("description", "only this part of the picture as shown, fractions 0..1 (e.g. a display: {x: 0.3, y: 0.4, w: 0.4, h: 0.2}); taken at a higher resolution, so it stays sharp")
-            putJsonObject("properties") { for (k in listOf("x", "y", "w", "h")) putJsonObject(k) { put("type", "number"); put("minimum", 0); put("maximum", 1) } }
-            putJsonArray("required") { for (k in listOf("x", "y", "w", "h")) add(k) }
-            put("additionalProperties", false)
-        }
+        if ("crop" in source.features) b.put("crop", cropSchema("only this part of the picture as shown, fractions 0..1 (e.g. a display: {x: 0.3, y: 0.4, w: 0.4, h: 0.2}); taken at a higher resolution, so it stays sharp"))
         if ("focus" in source.features) b.putJsonObject("focus_m") { put("type", "number"); put("minimum", 0.02); put("maximum", 100); put("description", "fixed focus at this distance in metres (default: autofocus); where the camera has manual focus") }
         if ("exposure" in source.features) b.putJsonObject("exposure_ev") { put("type", "number"); put("minimum", -4); put("maximum", 4); put("description", "brighter (+) or darker (-) than automatic, in EV steps (e.g. -1 for a bright display)") }
         if (byHand.isNotEmpty()) {
@@ -480,6 +508,52 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         if (balances.isNotEmpty()) b.putJsonObject("white_balance") {
             put("type", "string"); put("enum", JsonArray(balances.values.flatten().distinct().map { JsonPrimitive(it) }))
             put("description", "a fixed white balance (default: automatic), so that colours can be compared between pictures")
+        }
+    }
+
+    private fun cropSchema(text: String) = buildJsonObject {
+        put("type", "object")
+        put("description", text)
+        putJsonObject("properties") { for (k in listOf("x", "y", "w", "h")) putJsonObject(k) { put("type", "number"); put("minimum", 0); put("maximum", 1) } }
+        putJsonArray("required") { for (k in listOf("x", "y", "w", "h")) add(k) }
+        put("additionalProperties", false)
+    }
+
+    private suspend fun measureFlicker(a: JsonObject, able: List<String>): JsonObject {
+        val name = a.strOrNull("camera") ?: defaultCamera().takeIf { it in able } ?: able.first()
+        if (name !in able) throw ActionException("camera '$name' does not tell how fast it reads its rows (cameras that do: ${able.joinToString(", ")})")
+        val cam = cameras.getValue(name)
+        val shot = shotOf(JsonObject(a.filterKeys { it == "crop" || it == "exposure_ms" }), name)
+        val got = stoppable(name, false) {
+            withTimeoutOrNull((CAPTURE_TIMEOUT_S * 1000).toLong()) { source.rows(cam, source.chosenRotation ?: rotation, shot, FLICKER_FRAMES) }
+        } ?: throw ActionException("the camera did not deliver its frames within ${CAPTURE_TIMEOUT_S.toInt()} s")
+        if (got.frames.size < FLICKER_FRAMES / 2) throw ActionException("the camera delivered only ${got.frames.size} of $FLICKER_FRAMES frames: try again")
+        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Flicker.analyse(got.frames, got.lineS) }
+        fun round(v: Double, digits: Int) = Protocol.num(java.math.BigDecimal(v).round(java.math.MathContext(digits)).toDouble())
+        val bright = got.frames.sumOf { f -> f.rows.average() } / got.frames.size
+        val cut = got.frames.sumOf { it.clipped.toDouble() } / got.frames.size
+        val notes = buildList {
+            if (bright < 0.01) add("too dark to tell: bring the light closer, or give a longer exposure_ms")
+            if (cut > 0.02) add("the brightest parts are overexposed: the depth and the duty cycle are not exact")
+            if (r.hz != null && !r.exact) add("several frequencies fit: true to within error_hz only; measure again with the phone still, or with the light filling the picture")
+            if (r.hz != null && r.hz * got.exposureMs / 1000 > 0.3) add("the exposure is long for this frequency: the light flickers deeper than flicker_percent says; try a shorter exposure_ms")
+            if (r.hz != null && !got.linear) add("this camera brightens dark parts by itself: the depth is an estimate")
+        }
+        return buildJsonObject {
+            put("flicker", r.hz != null)
+            if (r.hz != null) {
+                put("frequency_hz", round(r.hz, if (r.exact) 7 else 3))
+                put("error_hz", round(r.errorHz, 1))
+                put("flicker_percent", round(r.percent, 3))
+                put("duty_percent", Math.round(100 * r.duty))
+                putJsonArray("period") { for (v in r.wave) add(Protocol.num(Math.round(v * 1000) / 1000.0)) }
+            }
+            putJsonArray("range_hz") { add(round(r.minHz, 2)); add(round(r.maxHz, 2)) }
+            put("exposure_ms", round(got.exposureMs, 3))
+            put("iso", got.iso)
+            put("row_time_us", round(got.lineS * 1e6, 4))
+            put("camera", name)
+            if (notes.isNotEmpty()) putJsonArray("notes") { notes.forEach { add(it) } }
         }
     }
 
@@ -668,6 +742,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         const val MAX_WATCH_S = 280.0
         const val MAX_DELAY_S = 30.0
         const val CAPTURE_TIMEOUT_S = 30.0
+        const val FLICKER_FRAMES = 40
+        const val MAX_FLICKER_MS = 10.0
         /** How long emergency_stop waits for the camera when switching its light off (the hub allows 10 s). */
         const val STOP_WAIT_MS = 6000L
         val ROTATIONS = listOf(0, 90, 180, 270)
