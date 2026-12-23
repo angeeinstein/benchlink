@@ -32,6 +32,8 @@ are seconds since its start.
 the phone compares small brightness grids about five times a second. A change of `sensitivity_percent`
 of the area (default 2 %) by more than `level` gives a picture: the frame of the change itself, at most
 one per `every_s` (default 1). Changes that come faster wait: the last state always gets its picture.
+The second picture shows how the area looked when the watching began (a few seconds after the first one),
+whether it changed or not.
 Give a `crop` around the display, else anything that moves counts. The exposure is held for ten
 minutes at a time and then set again, so daylight does not matter much. The camera staying on warms
 the phone and needs power: connect a charger for hours of it.

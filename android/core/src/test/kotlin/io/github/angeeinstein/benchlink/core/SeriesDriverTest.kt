@@ -113,10 +113,10 @@ class SeriesDriverTest {
         p.src.sim.scene = { level }
         p.call("series_start", """{"on_change": true, "every_s": 0.5}""")
         delay(1200)
-        assertEquals(1, p.s.running()!!.pictures, "nothing changed yet")
+        assertEquals(2, p.s.running()!!.pictures, "the start, and how it looks when the watching begins")
         level = 0.8
         delay(500)
-        assertEquals(2, p.s.running()!!.pictures)
+        assertEquals(3, p.s.running()!!.pictures)
         // others get the camera in between; what changes meanwhile is found too
         val before = p.src.watched
         val t0 = System.nanoTime()
@@ -124,7 +124,7 @@ class SeriesDriverTest {
         assertTrue((System.nanoTime() - t0) / 1e9 < 1.0)
         delay(900)
         assertTrue(p.src.watched > before)
-        assertEquals(2, p.s.running()!!.pictures)
+        assertEquals(3, p.s.running()!!.pictures)
         val info = p.json("series_stop")
         assertEquals("true", info.s("on_change"))
         assertTrue(File(dir, "${info.s("series")}/pictures.csv").readLines().last().endsWith(",100.0"))
@@ -181,6 +181,10 @@ class SeriesDriverTest {
         val d = SeriesDetector(settle = 2)
         fun g(v: Double, digit: Double = v) = FloatArray(100) { (if (it < 5) digit else v).toFloat() }
         d.feed(g(0.4), true); assertNull(d.feed(g(0.4), true))
+        // the picture of the start may show something else: this state gets one as well, once
+        assertNull(d.feed(g(0.4), false))
+        d.restart(); repeat(2) { assertNull(d.feed(g(0.4), true)) }
+        assertEquals(0.0, d.feed(g(0.4), true)!!, 0.01)
         assertNull(d.feed(g(0.45), true))
         assertNull(d.feed(g(0.4, 0.9), false), "too soon after the last picture: it waits")
         assertEquals(5.0, d.feed(g(0.4, 0.9), true)!!, 0.01)

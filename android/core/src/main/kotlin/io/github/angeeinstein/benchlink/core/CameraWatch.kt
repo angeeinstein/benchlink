@@ -90,11 +90,15 @@ data class SheetLayout(val columns: Int, val rows: Int, val cellW: Int, val pict
  * [ChangeDetector], it compares each with how the area looked at the last picture. Watching goes in
  * rounds ([restart]): the camera is opened again and sets its exposure anew, so the first grids of a
  * round are compared in proportion to their mean brightness, and what changed between two rounds counts.
+ * How the area looks when the watching begins gets a picture too: it may have changed since the one
+ * taken at the start.
  */
 class SeriesDetector(private val level: Double = 0.12, private val percent: Double = 2.0, private val settle: Int = 5) {
     private var base: DoubleArray? = null
     private var sum: DoubleArray? = null
     private var seen = 0
+    /** Whether [base] still needs its picture. */
+    private var fresh = false
 
     fun restart() { seen = 0; sum = null }
 
@@ -112,12 +116,14 @@ class SeriesDetector(private val level: Double = 0.12, private val percent: Doub
             val old = base
             val gain = if (old == null || old.average() < 0.01) 1.0 else now.average() / old.average()
             val was = old?.let { o -> DoubleArray(o.size) { minOf(1.0, o[it] * gain) } }
+            if (old == null) fresh = true
             // changed meanwhile: the next grid finds it
             base = if (was != null && share(was) { now[it] } >= percent) was else now
             return null
         }
         val moved = share(base!!) { grid[it].toDouble() }
-        if (moved < percent || !allowed) return null
+        if ((moved < percent && !fresh) || !allowed) return null
+        fresh = false
         base = DoubleArray(grid.size) { grid[it].toDouble() }
         return moved
     }
