@@ -24,7 +24,7 @@ class DimLightTest {
     @Test
     fun `only as long as needed, and first the time`() {
         val h = assertNotNull(DimLight.plan(90.0, 40.0, 1000.0, tele, 250.0))
-        assertEquals(40 * Math.pow(150 / 90.0, 1.5), h.ms, 0.1)
+        assertEquals(40 * Math.pow(130 / 90.0, 1.5), h.ms, 0.1)
         assertEquals(1000, h.iso)
     }
 
@@ -55,10 +55,12 @@ class DimLightTest {
 
     @Test
     fun `a picture with something bright in it stays as it is, also a mostly dark one`() {
-        val a = FloatArray(1000) { if (it < 30) 250f else 5f }
+        val a = FloatArray(1000) { if (it < 5) 250f else 5f }
         val b = DimLight.brightest(Sharpness.Small(100, 10, a))
         assertEquals(250.0, b)
         assertNull(DimLight.plan(b, 40.0, 2141.0, tele, 250.0))
+        // hardly too dark: not worth another exposure
+        assertNull(DimLight.plan(115.0, 40.0, 1000.0, tele, 250.0))
         // a single bright pixel is noise
         assertEquals(5.0, DimLight.brightest(Sharpness.Small(100, 10, FloatArray(1000) { if (it == 7) 255f else 5f })))
         assertNull(DimLight.plan(30.0, 40.0, 1000.0, CameraManual(), 250.0))
