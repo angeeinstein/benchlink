@@ -721,7 +721,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == ASK_STORAGE) {
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) AppUpdate.save(this) else AppUpdate.storageRefused()
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) AppUpdate.save(this) else AppUpdate.storageRefused()
             page?.refresh()
             return
         }
@@ -732,7 +732,7 @@ class MainActivity : Activity() {
 
     /** Settings, Download: saves the newer version's APK in Downloads (before Android 10 that needs a permission). */
     internal fun saveUpdate() {
-        if (Build.VERSION.SDK_INT >= 23 && AppUpdate.needsStoragePermission(this)) requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), ASK_STORAGE)
+        if (Build.VERSION.SDK_INT >= 23 && AppUpdate.needsStoragePermission(this)) requestPermissions(AppUpdate.STORAGE, ASK_STORAGE)
         else AppUpdate.save(this)
     }
 

@@ -738,7 +738,8 @@ try:
         check("app: Settings says that a newer version is available", found and f"version {UPDATE_NAME} is available" in app_ui[0],
               " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
         if 23 <= api <= 28:  # the storage permission of these versions (asked for by the app; its dialog is Android's own)
-            adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", "android.permission.WRITE_EXTERNAL_STORAGE")
+            for p in ("READ", "WRITE"):  # writing works only with both; the dialog grants them together
+                adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", f"android.permission.{p}_EXTERNAL_STORAGE")
         wait_for(lambda: ui_has(r'content-desc="Download the update"', tap=True), 30)
         saved = wait_for(lambda: ui_has(r'content-desc="Open Downloads"', unless="downloading|saved|not saved"), 90)
         name = f"/sdcard/Download/benchlink-{UPDATE_NAME}.apk"

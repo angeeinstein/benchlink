@@ -257,9 +257,11 @@ object AppUpdate {
         }
     }
 
-    /** Below Android 10 the Downloads folder needs the storage permission; asked for when it is used. */
+    /** Below Android 10 the Downloads folder needs these, and writing works only with both; Android asks one question for them. */
+    val STORAGE = arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE, android.Manifest.permission.READ_EXTERNAL_STORAGE)
+
     fun needsStoragePermission(ctx: Context): Boolean = Build.VERSION.SDK_INT in 23..28 &&
-        ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        STORAGE.any { ctx.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
 
     fun storageRefused() {
         shown = Shown("Android has to allow storage to save the file in Downloads", Step.DOWNLOAD, shown.release)
