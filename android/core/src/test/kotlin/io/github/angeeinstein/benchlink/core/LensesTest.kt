@@ -60,6 +60,8 @@ class LensesTest {
         val s = Settling(700)
         assertEquals(false, s.done(2650, true, null))
         assertEquals(true, s.done(2700, true, null))
+        // longer for a lens that is slow to focus
+        assertEquals(listOf(false, true), listOf(3950L, 4000L).map { Settling(500, 3500).done(it, true, null) })
     }
 
     /** A phone that changes to its lens from the zoom [from] on; what it was asked for. */
@@ -161,9 +163,10 @@ class LensesTest {
     private class App(var broken: Exception? = null) {
         val lens = DirectLens()
         var tried = 0
-        fun take(nowMs: Long, name: String = "back_5x:picture", why: (Exception) -> DirectLens.Why? = { if (it is java.io.IOException) DirectLens.Why.valueOf(it.message!!) else null }): String {
+        var note = ""
+        fun take(nowMs: Long, name: String = "back_5x:picture", focusGiven: Boolean = false, why: (Exception) -> DirectLens.Why? = { if (it is java.io.IOException) DirectLens.Why.valueOf(it.message!!) else null }): String {
             tried = 0
-            return kotlinx.coroutines.runBlocking { lens.first(name, { nowMs }, { tried++; broken?.let { throw it }; "direct" }, why) { "zoom" } }
+            return kotlinx.coroutines.runBlocking { lens.first(name, { nowMs }, focusGiven, { tried++; broken?.let { throw it }; "direct" }, why) { _, n -> note = n; "zoom" } }
         }
     }
 
@@ -184,6 +187,29 @@ class LensesTest {
         assertEquals("zoom" to 0, a.take(3 * DirectLens.SHORT_MS - 1) to a.tried)
     }
 
+    @Test fun aFocusNotFoundDoesNotMatterAtASetDistance() {
+        val a = App(java.io.IOException("UNFOCUSED"))
+        assertEquals("zoom", a.take(0))
+        a.broken = null
+        assertEquals("zoom" to 0, a.take(1) to a.tried)
+        assertEquals("direct", a.take(2, focusGiven = true))
+        // which says nothing about the lens's own focus
+        assertEquals("zoom" to 0, a.take(3) to a.tried)
+        // a lens the phone refuses is of no use at any distance
+        a.broken = java.io.IOException("REFUSED")
+        assertEquals("zoom" to 1, a.take(DirectLens.SHORT_MS) to a.tried)
+        assertEquals("zoom" to 0, a.take(DirectLens.SHORT_MS + 1, focusGiven = true) to a.tried)
+    }
+
+    @Test fun whyALensWasNotAskedDirectlyIsTold() {
+        val a = App(java.io.IOException("the lens found no focus (still searching)"))
+        val why = { _: Exception -> DirectLens.Why.UNFOCUSED }
+        a.take(0, why = why)
+        assertEquals("the lens found no focus (still searching)", a.note)
+        a.take(12_400, why = why)
+        assertEquals("not asked directly now: 12 s ago the lens found no focus (still searching)", a.note)
+    }
+
     @Test fun aCameraThatFailsTwiceBecauseOfTheLensIsSparedIt() {
         val a = App(java.io.IOException("CAMERA"))
         val again = DirectLens.SHORT_MS
@@ -201,7 +227,7 @@ class LensesTest {
         val a = App(IllegalStateException("its frames were in use already"))
         assertEquals("its frames were in use already", kotlin.test.assertFailsWith<IllegalStateException> { a.take(0) }.message)
         a.broken = kotlinx.coroutines.CancellationException("stopped")
-        kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> { a.take(0) { DirectLens.Why.REFUSED } }
+        kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> { a.take(0, why = { DirectLens.Why.REFUSED }) }
         a.broken = null
         assertEquals("direct", a.take(0))
     }

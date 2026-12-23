@@ -159,7 +159,7 @@ shows after each change while debugging.
 | `get_info` | normal, not mutating | none | `{"cameras": [{"id", "name"}], "default_size": [w, h], "light": bool, "zoom": bool}` |
 | `set_light` (optional, only where a camera has a light) | normal, mutating | `on`, `camera`? | `{"light": bool, "camera"}`; stays so until switched again; `emergency_stop` switches it off |
 | `measure_flicker` (optional: a camera with exposure by hand) | as `capture` | `camera`?, `crop`?, `exposure_ms`?, `known_hz`? (calibrate) | `{"flicker", "frequency_hz"?, "error_hz"?, "flicker_percent"?, "duty_percent"?, "period"?, "range_hz", "notes"?, ...}` (below) |
-| `wait_for_change` (optional: a phone's camera) | as `capture` | `timeout_s`? (1–280, default 60), `sensitivity_percent`?, `level`?, and `capture`'s `crop`, `focus_m`, `exposure_ev`, `width`, `height`, `camera` | one `image` of the moment it changed (or of the end), and `{"changed", "after_s", "changed_percent"?}` |
+| `wait_for_change` (optional: a phone's camera) | as `capture` | `timeout_s`? (1–265, default 60; `timeout_ms` = `timeout_s` × 1000 + 35000), `sensitivity_percent`?, `level`?, and `capture`'s `crop`, `focus_m`, `exposure_ev`, `width`, `height`, `camera` | one `image` of the moment it changed (or of the end), and `{"changed", "after_s", "changed_percent"?}` |
 
 Optional arguments of `capture` where the camera offers them (a phone's camera, for watching an
 instrument's display): `crop` `{x, y, w, h}` (part of the picture as shown, fractions 0..1; taken
@@ -178,7 +178,7 @@ they enlarge: `back_3x`, `back_5x` (in `get_info` with `telephoto`, the zoom rat
 rounded as phone makers do it (2.7 times: `back_3x`). `lens` in the result says whose lens took the
 picture (`back_5x`, or e.g. `back`), and `lens_by` how the app got it:
 - `direct`: the app asked for this very lens, and the lens delivered.
-- `zoom`: the phone refused that, or the lens found no focus (mostly: too near). The app then zooms the
+- `zoom`: the phone refused that, or the lens found no focus (too near, too dark, nothing to focus on). The app then zooms the
   camera and the phone decides: for something too near or too dark it enlarges another lens's picture.
   Phones often change to the lens only somewhat above its own ratio, so the app raises the zoom in small
   steps until they do, and tries that one first the next time.
@@ -186,8 +186,11 @@ picture (`back_5x`, or e.g. `back`), and `lens_by` how the app got it:
 `zoom` in the result is the ratio the picture was taken with. By zoom it can be up to a third more than
 directly, so the picture shows less around the edges and a `crop` lies elsewhere: compare `zoom` before
 comparing pictures.
-Falling back to zoom makes that one picture take up to about 10 s. A lens the phone refused is asked for
-again after 10 minutes, one without focus after 30 s.
+Falling back to zoom makes that one picture take up to about 18 s. A lens the phone refused is asked for
+again after 10 minutes, one without focus after 30 s (at once with `focus_m`, as it then needs no focus of its own).
+`lens_note` says why the lens was not used directly, and how far its focus got. Where the lens keeps
+searching or gives up, the app first asks it for one more search and holds what that finds;
+`lens_note` then says that too, and the focus stays there while the camera runs.
 
 `measure_flicker` tells how fast a light flickers, far faster than the camera's frames: the sensor
 reads its rows one after the other, so a flickering light makes stripes, and the time per row (which

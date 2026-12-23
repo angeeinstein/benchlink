@@ -100,7 +100,7 @@ class SeriesDriver(
                 put("type", "object")
                 putJsonObject("properties") {
                     putJsonObject("name") { put("type", "string"); put("maxLength", MAX_NAME); put("description", "what it shows, e.g. \"relay switching\"") }
-                    putJsonObject("seconds") { put("type", "number"); put("minimum", 0.1); put("maximum", MAX_CLIP_S); put("description", "length (default ${DEFAULT_CLIP_S.toInt()}); it begins about 2 s after the call") }
+                    putJsonObject("seconds") { put("type", "number"); put("minimum", 0.1); put("maximum", MAX_CLIP_S); put("description", "length (default ${DEFAULT_CLIP_S.toInt()}); it begins about 2 s after the call (a telephoto lens that searches its focus: up to 15 s; sooner with focus_m)") }
                     camera.videoProperties(this)
                 }
                 put("additionalProperties", false)
@@ -373,6 +373,7 @@ class SeriesDriver(
                 put("missed_frames", (1 until t.size).sumOf { maxOf(0, Math.round((t[it] - t[it - 1]) * c.mode.fps).toInt() - 1) })
                 put("camera", c.name)
                 put("width", v.w); put("height", v.h)
+                v.lens?.forEach { (k, x) -> put(k, x) }
                 for (k in listOf("focus_m", "exposure_ev", "exposure_ms", "iso", "white_balance", "light")) a[k]?.let { put(k, it) }
                 warned?.let { w -> putJsonArray("problems") { add(w) } }
                 put("kept", false)
@@ -380,7 +381,7 @@ class SeriesDriver(
             })
             ok = true
             store.makeRoom() // while this one counts as running: the older ones go
-            JsonObject(short(id) + store.meta(id).filterKeys { it in setOf("fps_asked", "missed_frames", "camera", "width", "height", "problems") })
+            JsonObject(short(id) + store.meta(id).filterKeys { it in setOf("fps_asked", "missed_frames", "camera", "width", "height", "lens", "lens_by", "zoom", "lens_note", "problems") })
         } finally {
             store.ended(id)
             if (!ok) runCatching { store.delete(id) }

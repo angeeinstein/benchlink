@@ -38,9 +38,9 @@ data class Telephoto(val lens: Lens, val zoom: Double, val label: String) {
 /**
  * When a camera that has just started has come to rest: its focus no longer searches and the phone has
  * stayed with one lens for [HOLD_MS]. A phone with several lenses first starts one and may then change to
- * another, which has to focus anew. Not before [leastMs], and no longer than [EXTRA_MS] after that.
+ * another, which has to focus anew. Not before [leastMs], and no longer than [extraMs] after that.
  */
-class Settling(private val leastMs: Long) {
+class Settling(private val leastMs: Long, private val extraMs: Long = EXTRA_MS) {
     private var lens: String? = null
     private var restSince: Long? = null
 
@@ -50,7 +50,7 @@ class Settling(private val leastMs: Long) {
         else if (restSince == null || lens != this.lens) restSince = ms
         this.lens = lens
         if (ms < leastMs) return false
-        return ms >= leastMs + EXTRA_MS || restSince?.let { ms - it >= HOLD_MS } == true
+        return ms >= leastMs + extraMs || restSince?.let { ms - it >= HOLD_MS } == true
     }
 
     companion object {
@@ -69,21 +69,28 @@ class DirectLens {
     enum class Why {
         /** The phone refused it, or it delivered nothing. */
         REFUSED,
-        /** The thing is too near for it (or shows nothing to focus on): the phone may enlarge another lens's sharp picture. */
+        /** It found no focus: the thing is too near or too dark for it, or shows nothing to focus on. */
         UNFOCUSED,
         /** The camera as a whole failed: perhaps another app took it, perhaps asking for the lens made it fail. */
         CAMERA,
     }
 
-    private val notBefore = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private class Pause(val since: Long, val until: Long, val why: Why, val reason: String)
+
+    private val pauses = java.util.concurrent.ConcurrentHashMap<String, Pause>()
     private val failedBefore = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     /**
      * What [own] gives, the lens [name] asked for itself; where that fails and [why] names a reason, or the lens did
-     * not work a short while ago, what [otherwise] gives (it gets the failure). [why] null: the failure stands.
+     * not work a short while ago, what [otherwise] gives. It gets the failure (null: not asked now) and what to say
+     * about it. [why] null: the failure stands. [focusGiven]: at a set distance, so that a focus not found before
+     * does not matter.
      */
-    suspend fun <T> first(name: String, nowMs: () -> Long, own: suspend () -> T, why: (Exception) -> Why?, otherwise: suspend (Exception?) -> T): T {
-        if (notBefore[name]?.let { nowMs() < it } == true) return otherwise(null)
+    suspend fun <T> first(name: String, nowMs: () -> Long, focusGiven: Boolean, own: suspend () -> T, why: (Exception) -> Why?, otherwise: suspend (Exception?, String) -> T): T {
+        val now = nowMs()
+        pauses[name]?.takeIf { now < it.until && !(focusGiven && it.why == Why.UNFOCUSED) }?.let {
+            return otherwise(null, "not asked directly now: ${(now - it.since) / 1000} s ago ${it.reason}")
+        }
         val failure = try {
             return own().also { failedBefore.remove(name) }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -94,8 +101,10 @@ class DirectLens {
         val reason = why(failure) ?: throw failure
         // a camera that fails a second time does so because of the lens
         val long = reason == Why.REFUSED || reason == Why.CAMERA && failedBefore.put(name, true) != null
-        notBefore[name] = nowMs() + if (long) LONG_MS else SHORT_MS
-        return otherwise(failure)
+        val text = failure.message ?: failure.toString()
+        val since = nowMs()
+        pauses[name] = Pause(since, since + if (long) LONG_MS else SHORT_MS, reason, text)
+        return otherwise(failure, text)
     }
 
     companion object {
