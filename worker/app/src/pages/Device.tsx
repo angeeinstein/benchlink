@@ -335,7 +335,7 @@ const ADVANCED = "Advanced: testing and service";
 function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string; actions: ActionSpec[]; covered: Set<string>; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult, inline?: boolean) => void }) {
   const groups = useMemo(() => {
     const g = new Map<string, ActionSpec[]>();
-    const grouped = actions.some((a) => a.ui?.group);
+    const grouped = actions.some((a) => a.ui?.group && !a.advanced);
     // what is for testing and service comes last, folded
     for (const a of [...actions].sort((x, y) => +!!x.advanced - +!!y.advanced)) { const k = a.advanced ? ADVANCED : grouped ? a.ui?.group ?? "Other" : a.mutating ? "Changes the instrument" : "Read / measure"; if (!g.has(k)) g.set(k, []); g.get(k)!.push(a); }
     for (const list of g.values()) list.sort((x, y) => (x.ui?.order ?? 0) - (y.ui?.order ?? 0));

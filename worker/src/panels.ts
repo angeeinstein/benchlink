@@ -1597,7 +1597,7 @@ const BLP = (() => {
     match(dev) {
       return (dev.actions || [])
         // the screenshot and a camera's capture have the picture panel
-        .filter((a) => a.name !== "emergency_stop" && (a.access || "normal") !== "none" && a.name !== "screenshot" && !(a.name === "capture" && (dev.traits || []).includes("camera/1")))
+        .filter((a) => a.name !== "emergency_stop" && !a.advanced && (a.access || "normal") !== "none" && a.name !== "screenshot" && !(a.name === "capture" && (dev.traits || []).includes("camera/1")))
         .map((a) => ({ key: a.name, title: (a.ui && a.ui.label) || human(a.name) }));
     },
     render(dev, p) {

@@ -12,7 +12,7 @@ import kotlinx.serialization.json.put
 /*
  * For trying out how a phone's cameras behave without a new version of the app for every idea
  * (docs/CAMERA_TEST.md): camera_test runs one camera session as told step by step, camera_tuning changes the
- * limits the app's own pictures work with. Meant a phone type
+ * limits the app's own pictures work with. Meant for a phone type
  * nobody has tried yet: marked advanced, so they stay out of the way otherwise.
  */
 

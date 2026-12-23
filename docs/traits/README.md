@@ -159,7 +159,7 @@ shows after each change while debugging.
 | `get_info` | normal, not mutating | none | `{"cameras": [{"id", "name"}], "default_size": [w, h], "light": bool, "zoom": bool}` |
 | `set_light` (optional, only where a camera has a light) | normal, mutating | `on`, `camera`? | `{"light": bool, "camera"}`; stays so until switched again; `emergency_stop` switches it off |
 | `measure_flicker` (optional: a camera with exposure by hand) | as `capture` | `camera`?, `crop`?, `exposure_ms`?, `known_hz`? (calibrate) | `{"flicker", "frequency_hz"?, "error_hz"?, "flicker_percent"?, "duty_percent"?, "period"?, "range_hz", "notes"?, ...}` (below) |
-| `wait_for_change` (optional: a phone's camera) | as `capture` | `timeout_s`? (1–265, default 60; `timeout_ms` = `timeout_s` × 1000 + 35000), `sensitivity_percent`?, `level`?, and `capture`'s `crop`, `focus_m`, `exposure_ev`, `width`, `height`, `camera` | one `image` of the moment it changed (or of the end), and `{"changed", "after_s", "changed_percent"?}` |
+| `wait_for_change` (optional: a phone's camera) | as `capture` | `timeout_s`? (1–250, default 60; `timeout_ms` = `timeout_s` × 1000 + 50000), `sensitivity_percent`?, `level`?, and `capture`'s `crop`, `focus_m`, `exposure_ev`, `width`, `height`, `camera` | one `image` of the moment it changed (or of the end), and `{"changed", "after_s", "changed_percent"?}` |
 
 Optional arguments of `capture` where the camera offers them (a phone's camera, for watching an
 instrument's display): `crop` `{x, y, w, h}` (part of the picture as shown, fractions 0..1; taken

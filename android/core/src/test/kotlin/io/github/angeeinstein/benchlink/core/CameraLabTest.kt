@@ -79,6 +79,7 @@ class CameraLabTest {
         // asking does not prolong them, and they end by themselves
         src.clock = TuningFor.KEEP_MS - 60_000
         assertEquals("1", (d.handle("camera_tuning", o("{}")).first()["data"]!!.jsonObject)["normal_again_in_min"].toString())
+        d.handle("camera_tuning", o("""{"set": {}, "reset": false}"""))
         assertEquals(CameraTuning(searchMs = 0), src.limits)
         src.clock = TuningFor.KEEP_MS
         assertEquals(CameraTuning(), src.limits)
