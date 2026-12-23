@@ -395,6 +395,10 @@ try:
             if res.get("ok") is not True and emulator_camera_crashed("capture by hand"):
                 res = call("capture", {"width": 320, "height": 240, **args}, device=CAM, confirmed=True, timeout_ms=60_000)
             return res
+        # an automatic picture says how it was exposed as well
+        res = by_hand({})
+        m = data_of(res)
+        check("camera: an automatic picture says how it was exposed", jpeg_ok(res, 320, 320) and m.get("exposure_ms", 0) > 0 and m.get("iso", 0) > 0, json.dumps(m) + str(res.get("error")))
         res = by_hand(want)
         m = data_of(res)
         check("camera: by hand it exposes as asked (exposure_ms, iso)", jpeg_ok(res, 320, 320) and abs(m.get("exposure_ms", 0) - want["exposure_ms"]) < 0.1 * want["exposure_ms"] and m.get("iso") == want["iso"],

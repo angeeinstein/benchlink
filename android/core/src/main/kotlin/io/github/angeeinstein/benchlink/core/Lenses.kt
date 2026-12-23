@@ -26,10 +26,35 @@ data class Telephoto(val lens: Lens, val zoom: Double, val label: String) {
                 val r = l.reach / main.reach
                 val zoom = Math.ceil(r * 10 - 1e-6) / 10
                 if (r < LEAST || zoom > maxZoom) return@mapNotNull null
-                val half = Math.round(r * 2) / 2.0
+                // named after the zoom, as the phone's maker does: a lens that enlarges 2.7 times is the "3x" one
+                val half = Math.round(zoom * 2) / 2.0
                 Telephoto(l, zoom, (if (half % 1.0 == 0.0) half.toInt().toString() else half.toString()) + "x")
             }
             .sortedBy { it.zoom }
             .distinctBy { it.label }
+    }
+}
+
+/**
+ * When a camera that has just started has come to rest: its focus no longer searches and the phone has
+ * stayed with one lens for [HOLD_MS]. A phone with several lenses first starts one and may then change to
+ * another, which has to focus anew. Not before [leastMs], and no longer than [EXTRA_MS] after that.
+ */
+class Settling(private val leastMs: Long) {
+    private var lens: String? = null
+    private var restSince: Long? = null
+
+    /** Whether to go on, [ms] after the start; [focusing]: the focus searches; [lens]: the one in use (null: not told). */
+    fun done(ms: Long, focusing: Boolean, lens: String?): Boolean {
+        if (focusing) restSince = null
+        else if (restSince == null || lens != this.lens) restSince = ms
+        this.lens = lens
+        if (ms < leastMs) return false
+        return ms >= leastMs + EXTRA_MS || restSince?.let { ms - it >= HOLD_MS } == true
+    }
+
+    companion object {
+        const val HOLD_MS = 300L
+        const val EXTRA_MS = 2000L
     }
 }

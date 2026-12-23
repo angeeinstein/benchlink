@@ -31,4 +31,32 @@ class LensesTest {
     @Test fun halfStepsKeepTheirName() {
         assertEquals("2.5x", Telephoto.of(Lens("0", 5.0, 4.0, 3.0), listOf(Lens("1", 12.5, 4.0, 3.0)), emptySet(), 8.0).single().label)
     }
+
+    @Test fun aLensIsNamedAfterItsZoom() {
+        // enlarges 2.72 times: its maker calls it 3x
+        val t = Telephoto.of(Lens("0", 6.3, 9.792, 7.344), listOf(Lens("6", 7.9, 4.51, 3.39)), emptySet(), 10.0).single()
+        assertEquals(2.8 to "3x", t.zoom to t.label)
+    }
+
+    @Test fun aRestingCameraGoesOnAtOnce() {
+        val s = Settling(700)
+        assertEquals(listOf(false, false, true), listOf(0L, 400L, 700L).map { s.done(it, false, null) })
+    }
+
+    @Test fun aSearchingFocusAndAChangeOfLensAreWaitedFor() {
+        val s = Settling(700)
+        assertEquals(false, s.done(0, false, "6"))
+        assertEquals(false, s.done(700, true, "6"))
+        assertEquals(false, s.done(900, false, "6"))
+        // another lens: starts anew
+        assertEquals(false, s.done(1150, false, "0"))
+        assertEquals(false, s.done(1400, false, "0"))
+        assertEquals(true, s.done(1450, false, "0"))
+    }
+
+    @Test fun aFocusThatNeverRestsIsNotWaitedForForever() {
+        val s = Settling(700)
+        assertEquals(false, s.done(2650, true, null))
+        assertEquals(true, s.done(2700, true, null))
+    }
 }
