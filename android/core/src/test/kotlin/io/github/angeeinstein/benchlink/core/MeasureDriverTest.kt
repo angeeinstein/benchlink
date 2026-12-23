@@ -114,6 +114,16 @@ class MeasureDriverTest {
         val text = phone.handle("emergency_stop", null)[0]["text"]!!.jsonPrimitive.content
         assertTrue("measure: the measurement was stopped" in text, text)
         assertEquals("emergency stop", call("measure_result")["ended_by"]!!.jsonPrimitive.content)
+        // Stop in the phone's notification: one that listens ends, one with the motion sensors only goes on
+        call("measure_start", pipeline)
+        delay(200)
+        assertEquals("the measurement", phone.stopRecording())
+        assertEquals("stopped on the phone", call("measure_result")["ended_by"]!!.jsonPrimitive.content)
+        call("measure_start", """{"pipeline": {"steps": [{"id": "z", "formula": "acc.z"}], "duration_s": 100, "record": ["z"]}}""")
+        delay(200)
+        assertEquals(null, phone.stopRecording())
+        assertEquals("running", call("measure_status")["state"]!!.jsonPrimitive.content)
+        call("measure_stop")
     }
 
     @Test fun aResultSaysWhichMeasurementItIs() = runBlocking<Unit> {

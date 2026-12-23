@@ -108,7 +108,9 @@ class PhoneDriver(
     }
 
     override suspend fun stopRecording(): String? = coroutineScope {
-        val all = parts.map { (feature, part) -> feature to async { runCatching { part.stopRecording() } } }.map { (f, d) -> f to d.await() }
+        // first what takes pictures or records for longer: ended before the camera, it does not take that for a failure
+        val (long, short) = parts.entries.partition { it.value is SeriesDriver || it.value is SessionDriver || it.value is MeasureDriver }
+        val all = listOf(long, short).flatMap { some -> some.map { (feature, part) -> feature to async { runCatching { part.stopRecording() } } }.map { (f, d) -> f to d.await() } }
         val failed = all.filter { it.second.isFailure }
         if (failed.isNotEmpty()) throw ActionException("not all of it stopped (${failed.joinToString("; ") { (f, r) -> "$f: ${r.exceptionOrNull()?.message}" }})")
         all.mapNotNull { it.second.getOrNull() }.joinToString(", ").ifEmpty { null }

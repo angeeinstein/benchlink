@@ -353,7 +353,8 @@ class SeriesDriver(
         var ok = false
         val info = try {
             val folder = store.folder(id)
-            val v = camera.video(c, seconds, File(folder, VIDEO))
+            var warned: String? = null
+            val v = camera.video(c, seconds, File(folder, VIDEO)) { warned = it }
             val t = v.timesS
             if (t.size < 2) throw ActionException("the camera delivered no video")
             val fps = (t.size - 1) / (t.last() - t.first())
@@ -373,12 +374,13 @@ class SeriesDriver(
                 put("camera", c.name)
                 put("width", v.w); put("height", v.h)
                 for (k in listOf("focus_m", "exposure_ev", "exposure_ms", "iso", "white_balance", "light")) a[k]?.let { put(k, it) }
+                warned?.let { w -> putJsonArray("problems") { add(w) } }
                 put("kept", false)
                 put("pictures", t.size)
             })
             ok = true
             store.makeRoom() // while this one counts as running: the older ones go
-            JsonObject(short(id) + store.meta(id).filterKeys { it in setOf("fps_asked", "missed_frames", "camera", "width", "height") })
+            JsonObject(short(id) + store.meta(id).filterKeys { it in setOf("fps_asked", "missed_frames", "camera", "width", "height", "problems") })
         } finally {
             store.ended(id)
             if (!ok) runCatching { store.delete(id) }

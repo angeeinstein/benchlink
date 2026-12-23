@@ -515,8 +515,12 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val gen = estops.get()
         try {
             lock.withLock {
-                source.watchSeries(s.camera, source.chosenRotation ?: rotation, s.shot, s.w, s.h, s.light, { shouldStop() || waiting.get() > 0 || estops.get() != gen }, frame, picture)
-                if (s.shot.byHand) source.exposed?.strOrNull("warning")?.let(warn)
+                // how the camera exposes is known from the first frame on
+                var look = s.shot.byHand
+                source.watchSeries(s.camera, source.chosenRotation ?: rotation, s.shot, s.w, s.h, s.light, { shouldStop() || waiting.get() > 0 || estops.get() != gen }, { grid ->
+                    if (look) { look = false; source.exposed?.strOrNull("warning")?.let(warn) }
+                    frame(grid)
+                }, picture)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -565,10 +569,10 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     }
 
     /** Films [seconds] into [file]. */
-    suspend fun video(c: ClipShot, seconds: Double, file: java.io.File): VideoTaken {
+    suspend fun video(c: ClipShot, seconds: Double, file: java.io.File, warn: (String) -> Unit = {}): VideoTaken {
         val gen = estops.get()
         return stoppable(c.name, c.light) {
-            withTimeoutOrNull(((seconds + CAPTURE_TIMEOUT_S) * 1000).toLong()) { source.video(c.camera, source.chosenRotation ?: rotation, c.shot, c.mode, seconds, c.light, file) { estops.get() != gen } }
+            withTimeoutOrNull(((seconds + CAPTURE_TIMEOUT_S) * 1000).toLong()) { source.video(c.camera, source.chosenRotation ?: rotation, c.shot, c.mode, seconds, c.light, file) { estops.get() != gen } }?.also { if (c.shot.byHand) source.exposed?.strOrNull("warning")?.let(warn) }
         } ?: throw ActionException("camera '${c.name}' did not deliver its video in time")
     }
 

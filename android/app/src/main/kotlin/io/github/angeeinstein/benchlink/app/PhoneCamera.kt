@@ -549,7 +549,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 held.remove(img)
             }
             // and one whose reports never fit its frames too
-            if (late && !picture.isCompleted && held.size == HELD) give(held.last(), null)
+            if (System.nanoTime() - 1_000_000_000L > patience.get() && !picture.isCompleted && held.size == HELD) give(held.last(), null)
             if (picture.isCompleted) { held.forEach { it.close() }; held.clear() }
         }
         reader.setOnImageAvailableListener({ r ->

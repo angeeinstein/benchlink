@@ -207,7 +207,7 @@ def network() -> None:
     def reached() -> bool:
         nonlocal last
         last = adb("shell", f"timeout 5 nc -w 2 {HOST_FROM_EMULATOR} {port} </dev/null 2>&1; echo rc=$?").strip()
-        return "rc=1" not in last and "rc=" in last
+        return "rc=" in last and not last.endswith("rc=1")  # 1: refused or no way there; 124: connected, and nothing more came
 
     if wait_for(reached, 40):
         return

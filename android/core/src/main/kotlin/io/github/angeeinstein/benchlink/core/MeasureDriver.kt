@@ -222,7 +222,7 @@ class MeasureDriver(
         }
     }
 
-    override suspend fun stopRecording(): String? = current?.takeIf { it.job.isActive }?.let { it.stop(SessionDriver.ON_PHONE); "the measurement" }
+    override suspend fun stopRecording(): String? = current?.takeIf { it.job.isActive && it.listens }?.let { it.stop(SessionDriver.ON_PHONE); "the measurement" }
 
     private fun group() = buildJsonObject { put("group", "Measure") }
 
@@ -349,6 +349,8 @@ class MeasureDriver(
 
     private inner class Run(val id: Int, val engine: MeasureEngine, val preset: String?, val spec: JsonObject, val light: Light?) {
         lateinit var job: Job
+        /** Whether it uses the microphone or the camera (others in the room may not want that). */
+        val listens: Boolean get() = engine.clocks.any { it == "mic" || it == "audio" || it == "cam" }
         private val lock = Any()
         private val t0 = System.nanoTime()
         /** When it was started, by the phone's clock. */
