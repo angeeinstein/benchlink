@@ -174,13 +174,20 @@ reports it, the result says how the picture was exposed: `exposure_ms`, `iso`, `
 `brightness_ev` when it had to get brighter (+) or darker (-) than automatic. `warning` says when the
 camera did not expose the picture as asked.
 A phone's telephoto lenses are cameras of their own, named after the camera they belong to and how much
-they enlarge: `back_3x`, `back_5x` (in `get_info` with `telephoto`, the zoom ratio). The phone itself
-decides whether the lens can be used: for something too near or too dark it enlarges another lens's
-picture. `lens` in the result says whose lens took it (`back_5x`, or e.g. `back`). The number is
-rounded as phone makers do it (2.7 times: `back_3x`).
-The first picture with such a lens can take a few seconds longer: phones often change to the lens only
-somewhat above its own ratio, so the app raises the zoom in small steps until they do and keeps that
-(`zoom` in the result).
+they enlarge: `back_3x`, `back_5x` (in `get_info` with `telephoto`, the zoom ratio). The number is
+rounded as phone makers do it (2.7 times: `back_3x`). `lens` in the result says whose lens took the
+picture (`back_5x`, or e.g. `back`), and `lens_by` how the app got it:
+- `direct`: the app asked for this very lens, and the lens delivered.
+- `zoom`: the phone refused that, or the lens found no focus (mostly: too near). The app then zooms the
+  camera and the phone decides: for something too near or too dark it enlarges another lens's picture.
+  Phones often change to the lens only somewhat above its own ratio, so the app raises the zoom in small
+  steps until they do, and tries that one first the next time.
+
+`zoom` in the result is the ratio the picture was taken with. By zoom it can be up to a third more than
+directly, so the picture shows less around the edges and a `crop` lies elsewhere: compare `zoom` before
+comparing pictures.
+Falling back to zoom makes that one picture take up to about 10 s. A lens the phone refused is asked for
+again after 10 minutes, one without focus after 30 s.
 
 `measure_flicker` tells how fast a light flickers, far faster than the camera's frames: the sensor
 reads its rows one after the other, so a flickering light makes stripes, and the time per row (which

@@ -60,11 +60,57 @@ class Settling(private val leastMs: Long) {
 }
 
 /**
+ * Asks the phone for a telephoto lens itself first (Android 9 lets an app name the lens a picture is to come
+ * from), and where that does not work reaches it another way, by zoom ([LensSearch]), where the phone decides.
+ * Not every phone gives apps its lenses, so one that did not work is not asked again for a while.
+ */
+class DirectLens {
+    /** Why a lens did not work. */
+    enum class Why {
+        /** The phone refused it, or it delivered nothing. */
+        REFUSED,
+        /** The thing is too near for it (or shows nothing to focus on): the phone may enlarge another lens's sharp picture. */
+        UNFOCUSED,
+        /** The camera as a whole failed: perhaps another app took it, perhaps asking for the lens made it fail. */
+        CAMERA,
+    }
+
+    private val notBefore = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val failedBefore = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * What [own] gives, the lens [name] asked for itself; where that fails and [why] names a reason, or the lens did
+     * not work a short while ago, what [otherwise] gives (it gets the failure). [why] null: the failure stands.
+     */
+    suspend fun <T> first(name: String, nowMs: () -> Long, own: suspend () -> T, why: (Exception) -> Why?, otherwise: suspend (Exception?) -> T): T {
+        if (notBefore[name]?.let { nowMs() < it } == true) return otherwise(null)
+        val failure = try {
+            return own().also { failedBefore.remove(name) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e
+        }
+        val reason = why(failure) ?: throw failure
+        // a camera that fails a second time does so because of the lens
+        val long = reason == Why.REFUSED || reason == Why.CAMERA && failedBefore.put(name, true) != null
+        notBefore[name] = nowMs() + if (long) LONG_MS else SHORT_MS
+        return otherwise(failure)
+    }
+
+    companion object {
+        const val LONG_MS = 600_000L
+        const val SHORT_MS = 30_000L
+    }
+}
+
+/**
  * The zoom at which a phone really changes to a telephoto lens. Phones do so on their own terms, often only
  * somewhat above the ratio the lenses' sizes give (a Galaxy S24 Ultra still enlarges the main lens's picture at
  * 2.8, though its next lens enlarges 2.7 times). So while the camera runs the zoom is raised in small steps
- * until the lens is in use; that zoom is kept from then on. Where no step brings the lens (the thing is too
- * near or too dark for it) it stays with the first, and is not tried again for [PAUSE_MS].
+ * until the lens is in use; that zoom is tried first the next time. A camera that has just started uses its
+ * main lens first, so the lens is waited for each time, also at a zoom that is known. Where no step brings the
+ * lens (the thing is too near or too dark for it) the zoom stays as it was, and is not raised again for [PAUSE_MS].
  */
 class LensSearch {
     private val reached = java.util.concurrent.ConcurrentHashMap<String, Double>()
@@ -74,25 +120,32 @@ class LensSearch {
     /** The zoom to ask for now for the lens [name], [base] being the one its size gives. */
     fun zoom(name: String, base: Double): Double = trying[name] ?: reached[name] ?: base
 
+    /** The lens cannot be used now, as is known from elsewhere: no search for [PAUSE_MS]. */
+    fun skip(name: String, nowMs: Long) { missed[name] = nowMs }
+
     /**
      * Raises the zoom of [name] until its lens is in use, at most to [most]. [again]: ask the camera anew, with
      * [zoom]; [used]: whether the lens is in use within so many ms (null: the phone does not tell its lenses).
      */
     suspend fun search(name: String, base: Double, most: Double, nowMs: Long, again: () -> Unit, used: suspend (Long) -> Boolean?) {
-        if (reached.containsKey(name) || missed[name]?.let { nowMs - it < PAUSE_MS } == true) return
+        val first = zoom(name, base)
+        val pause = missed[name]?.let { nowMs - it < PAUSE_MS } == true
+        // nothing known to wait for
+        if (pause && !reached.containsKey(name)) return
+        // from the lowest on, also where a higher one was used last: the picture shows no less than it has to
+        val others = if (pause) emptyList() else STEPS.map { Math.ceil(base * it * 10 - 1e-6) / 10 }.filter { it != first && it <= most }.distinct()
         try {
-            val steps = STEPS.map { Math.ceil(base * it * 10 - 1e-6) / 10 }.filter { it <= maxOf(most, base) }.distinct()
-            for (z in steps) {
-                if (z != base) { trying[name] = z; again() }
-                when (used(if (z == base || z == steps.last()) LONG_MS else STEP_MS)) {
-                    true -> { reached[name] = z; return }
+            for (z in listOf(first) + others) {
+                if (z != first) { trying[name] = z; again() }
+                when (used(if (z == first || z == others.last()) LONG_MS else STEP_MS)) {
+                    true -> { reached[name] = z; missed.remove(name); return }
                     null -> break
                     false -> {}
                 }
             }
-            missed[name] = nowMs
+            if (!pause) missed[name] = nowMs
         } finally {
-            if (trying.remove(name) != null && !reached.containsKey(name)) again()
+            trying.remove(name)?.let { last -> if (zoom(name, base) != last) again() }
         }
     }
 

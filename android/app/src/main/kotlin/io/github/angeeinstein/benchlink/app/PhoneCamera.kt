@@ -16,6 +16,8 @@ import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.media.ExifInterface
 import android.media.ImageReader
 import android.os.Build
@@ -23,12 +25,14 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
 import android.view.Surface
+import android.annotation.TargetApi
 import io.github.angeeinstein.benchlink.core.ByHand
 import io.github.angeeinstein.benchlink.core.CamFrame
 import io.github.angeeinstein.benchlink.core.CameraInfo
 import io.github.angeeinstein.benchlink.core.CameraManual
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Crop
+import io.github.angeeinstein.benchlink.core.DirectLens
 import io.github.angeeinstein.benchlink.core.Flicker
 import io.github.angeeinstein.benchlink.core.Lens
 import io.github.angeeinstein.benchlink.core.Telephoto
@@ -140,6 +144,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         put("android_id", id)
                         p.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.let { put("focal_length_mm", it) }
                         p.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)?.let { put("sensor_pixels", size(it)) }
+                        p.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.takeIf { it > 0 }?.let { put("nearest_focus_cm", Math.round(1000 / it) / 10.0) }
                         teles.firstOrNull { it.lensId == id }?.let { put("camera", it.name) }
                     })
                 }
@@ -317,12 +322,86 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         mgr.getCameraCharacteristics(camera.id).get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
     } catch (e: Exception) { 0 }
 
-    /** The camera's telephoto lens (by zoom), and a fixed focus (metres) and exposure (EV) on a request, where this camera has them. */
-    private fun applyShot(b: CaptureRequest.Builder, ch: CameraCharacteristics, camera: CameraInfo, shot: Shot) {
-        if (camera.zoom != null && Build.VERSION.SDK_INT >= 30) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, lenses.zoom(camera.key, camera.zoom!!).toFloat())
+    /**
+     * How a camera's pictures are taken: as the phone gives them ([lens] null; a telephoto lens by zoom, where the
+     * phone decides whether to use it), or from the lens with Android's id [lens] itself.
+     */
+    private class Way(val ch: CameraCharacteristics, val lens: String? = null, val lensCh: CameraCharacteristics = ch) {
+        /** The camera is open: what fails from now on can be the lens's fault. */
+        @Volatile var opened = false
+        /** Its frames are in use: too late to begin anew another way. */
+        @Volatile var ready = false
+        val map get() = lensCh.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+    }
+
+    /** The lens itself delivers, but not sharp (mostly: too near). */
+    private class NoFocus : IOException("the lens finds no focus")
+
+    /** The way to ask for [camera]'s own lens, or null: no telephoto lens, or one the phone does not describe well enough. */
+    private fun directWay(camera: CameraInfo, ch: CameraCharacteristics): Way? {
+        val id = camera.lensId ?: return null
+        if (camera.zoom == null || Build.VERSION.SDK_INT < 30) return null
+        val own = try { mgr.getCameraCharacteristics(id) } catch (e: Exception) { return null }
+        // crops and turns are worked out for the camera
+        val turned = own.get(CameraCharacteristics.SENSOR_ORIENTATION)?.let { it != ch.get(CameraCharacteristics.SENSOR_ORIENTATION) } == true
+        return if (turned) null else Way(ch, id, own)
+    }
+
+    /**
+     * Runs [body] with [camera]'s own lens where the phone gives it to apps and it [can] do what is needed for
+     * [shot]; else, and where that fails before any frame was used, as the phone gives it (by zoom). [kind]: what is
+     * asked of the lens, as a phone may allow one thing and refuse another. After a [stop] nothing is begun anew.
+     */
+    private suspend fun <T> viaLens(camera: CameraInfo, kind: String, shot: Shot, can: (Way) -> Boolean, stop: () -> Boolean = { false }, body: suspend (Way) -> T): T {
+        val ch = mgr.getCameraCharacteristics(camera.id)
+        val own = directWay(camera, ch)?.takeIf { suits(it, shot) && can(it) } ?: return body(Way(ch))
+        return direct.first("${camera.key}:$kind", ::nowMs, { body(own) }, { e ->
+            if (!own.opened || own.ready || stop()) null else when (e) {
+                is NoFocus -> DirectLens.Why.UNFOCUSED
+                is CameraFailed -> DirectLens.Why.CAMERA
+                else -> DirectLens.Why.REFUSED
+            }
+        }) { e ->
+            if (e != null) {
+                // the phone will not use a lens without focus either
+                if (e is NoFocus) lenses.skip(camera.key, nowMs())
+                Log.w("benchlink.$deviceId", "camera ${camera.name}: its lens ${own.lens} did not work directly (${e.message}); by zoom instead")
+                if (e is CameraFailed) delay(1000)
+                waitForCameraService(10_000)
+            }
+            body(Way(ch))
+        }
+    }
+
+    /** Whether the lens itself can take [shot]: not nearer than it can focus, and with time left for another way. */
+    private fun suits(way: Way, shot: Shot): Boolean {
+        val nearest = way.lensCh.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        return (shot.focusM == null || nearest <= 0f || 1 / shot.focusM!! <= nearest * 1.05) && (shot.exposureMs ?: 0.0) <= 5000
+    }
+
+    /** Whether the lens films as [mode] says: the modes are the camera's. */
+    private fun films(way: Way, mode: VideoMode): Boolean {
+        val map = way.map ?: return false
+        val size = map.getOutputSizes(android.media.MediaCodec::class.java)?.firstOrNull { it.width == mode.w && it.height == mode.h } ?: return false
+        return !mode.highSpeed && map.getOutputMinFrameDuration(android.media.MediaCodec::class.java, size) <= 1.02e9 / mode.fps &&
+            way.lensCh.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.none { it.upper >= mode.fps } != true
+    }
+
+    /** Fails where the lens itself is not sharp, or still searches after all the time it had. */
+    private fun checkFocus(way: Way, shot: Shot, newest: Newest) {
+        if (way.lens != null && shot.focusM == null && newest.result?.let { it.unfocused || it.focusing } == true) throw NoFocus()
+    }
+
+    private fun nowMs() = System.nanoTime() / 1_000_000
+
+    /** The camera's telephoto lens where it is reached by zoom, and a fixed focus (metres) and exposure (EV) on a request, where this camera has them. */
+    private fun applyShot(b: CaptureRequest.Builder, way: Way, camera: CameraInfo, shot: Shot) {
+        val ch = way.ch
+        // the lens itself needs the zoom too: focus and exposure are then worked out for what it sees
+        if (camera.zoom != null && Build.VERSION.SDK_INT >= 30) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, (if (way.lens != null) camera.zoom!! else lenses.zoom(camera.key, camera.zoom!!)).toFloat())
         shot.focusM?.let { m ->
             // 0 or none: a fixed-focus camera, nothing to set
-            val nearest = ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+            val nearest = way.lensCh.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
             if (nearest > 0f) {
                 b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
                 b.set(CaptureRequest.LENS_FOCUS_DISTANCE, minOf((1.0 / m).toFloat(), nearest)) // dioptres
@@ -347,10 +426,10 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(ns, 1_000_000_000L / fps))
     }
 
-    /** What the camera chose or did for its newest frame. */
-    private class Newest : CameraCaptureSession.CaptureCallback() {
-        @Volatile var result: TotalCaptureResult? = null
-        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, t: TotalCaptureResult) { result = t }
+    /** What the camera (or its lens [lens], asked for itself) chose or did for its newest frame. */
+    private class Newest(private val lens: String? = null) : CameraCaptureSession.CaptureCallback() {
+        @Volatile var result: CaptureResult? = null
+        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, t: TotalCaptureResult) { t.from(lens)?.let { result = it } }
     }
 
     /** [shot]'s exposure by hand (null: none asked for); [seen] is a frame the camera exposed by itself. */
@@ -374,14 +453,26 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
 
     /**
      * Once the camera delivers frames ([newest]): the zoom that brings [camera]'s own lens, if it is a telephoto one.
-     * Whether the zoom was changed for it, so that exposure and white balance start anew.
+     * Whether the zoom was changed for it, so that exposure and white balance start anew. A lens asked for itself
+     * has to deliver frames ([came]) with its own reports, and sharp ones, or this fails; [slowMs]: how long its exposure is.
      */
-    private suspend fun reachLens(camera: CameraInfo, newest: Newest, again: () -> Unit): Boolean {
+    private suspend fun reachLens(camera: CameraInfo, way: Way, shot: Shot, newest: Newest, came: () -> Boolean, slowMs: Double = 0.0, again: () -> Unit): Boolean {
+        if (way.lens != null) {
+            val start = System.nanoTime()
+            while (newest.result == null || !came()) {
+                if (System.nanoTime() - start > (2500 + 3 * slowMs) * 1e6) throw IOException(if (newest.result == null) "no frame of its own" else "a report, but no picture")
+                delay(50)
+            }
+            rest(newest, start, 500)
+            checkFocus(way, shot, newest)
+            Log.i("benchlink.$deviceId", "camera ${camera.name}: pictures directly from its lens ${way.lens}")
+            return false
+        }
         val base = camera.zoom ?: return false
         if (Build.VERSION.SDK_INT < 30) return false
         val most = mgr.getCameraCharacteristics(camera.id).get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper?.toDouble() ?: return false
         var changed = false
-        lenses.search(camera.key, base, most, System.nanoTime() / 1_000_000, { changed = true; again() }) { ms ->
+        lenses.search(camera.key, base, most, nowMs(), { changed = true; again() }) { ms ->
             val until = System.nanoTime() + ms * 1_000_000
             while (newest.result?.lens != camera.lensId && System.nanoTime() < until) delay(50)
             // no frame yet: not in use; a frame without a lens: this phone does not tell
@@ -405,6 +496,12 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         else -> false
     }
 
+    /** The focus has given up. */
+    private val CaptureResult.unfocused: Boolean get() = when (get(CaptureResult.CONTROL_AF_STATE)) {
+        CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED, CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> true
+        else -> false
+    }
+
     private val CaptureResult.lens: String? get() = if (Build.VERSION.SDK_INT >= 29) get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null
 
     /**
@@ -425,19 +522,24 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             Log.w("benchlink.$deviceId", "the picture does not say how it was exposed: $e")
         }
         (before?.let { lensUsed(it, camera) } ?: lens)?.let { put("lens", it) }
-        camera.zoom?.let { put("zoom", lenses.zoom(camera.key, it)) }
+        byZoom(camera)
     }.takeIf { it.isNotEmpty() }
 
     /** How a picture was exposed, as the camera reports it (older phones report nothing). */
-    private fun exposedAs(t: CaptureResult, h: ByHand?, camera: CameraInfo): JsonObject = buildJsonObject {
+    private fun exposedAs(t: CaptureResult, h: ByHand?, camera: CameraInfo, way: Way): JsonObject = buildJsonObject {
         t.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { put("exposure_ms", Math.round(it / 1e3) / 1e3) }
         t.get(CaptureResult.SENSOR_SENSITIVITY)?.let { put("iso", it) }
         // dioptres; 0: far away
         t.get(CaptureResult.LENS_FOCUS_DISTANCE)?.takeIf { it > 0f }?.let { put("focus_m", Math.round(1000.0 / it) / 1000.0) }
         h?.offEv(t.exposure, t.get(CaptureResult.SENSOR_SENSITIVITY))?.takeIf { kotlin.math.abs(it) > 0.3 }?.let { put("brightness_ev", Math.round(it * 10) / 10.0) }
         h?.warning(t.exposure, t.get(CaptureResult.SENSOR_SENSITIVITY))?.let { put("warning", it) }
-        lensUsed(t, camera)?.let { put("lens", it) }
-        camera.zoom?.let { put("zoom", lenses.zoom(camera.key, it)) }
+        if (way.lens != null) { put("lens", camera.name); put("lens_by", "direct"); put("zoom", camera.zoom) }
+        else { lensUsed(t, camera)?.let { put("lens", it) }; byZoom(camera) }
+    }
+
+    /** For a telephoto camera: that the phone was asked for its lens by zoom, and the zoom. */
+    private fun kotlinx.serialization.json.JsonObjectBuilder.byZoom(camera: CameraInfo) {
+        camera.zoom?.let { put("lens_by", "zoom"); put("zoom", lenses.zoom(camera.key, it)) }
     }
 
     /** The flash LED steadily on for this request (exposure set automatically, without the flash's own flash). */
@@ -472,10 +574,15 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     }
 
     /** One picture and the turn that makes it upright (null: the picture's EXIF says it). */
-    @SuppressLint("MissingPermission") // checked in take()
-    private suspend fun takeOnce(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot = Shot()): Pair<ByteArray, Float?> {
-        if (shot.byHand && camera.manual.exposure) return takeByHand(camera, maxW, maxH, quality, warmupS, rotation, light, shot)
-        val ch = mgr.getCameraCharacteristics(camera.id)
+    private suspend fun takeOnce(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot): Pair<ByteArray, Float?> =
+        viaLens(camera, "picture", shot, { it.map?.getOutputSizes(ImageFormat.YUV_420_888)?.isNotEmpty() == true }) { way ->
+            if (way.lens != null || shot.byHand && camera.manual.exposure) takeFrame(way, camera, maxW, maxH, quality, warmupS, rotation, light, shot)
+            else takeStill(way, camera, maxW, maxH, quality, warmupS, rotation, light, shot)
+        }
+
+    /** The camera's own still picture. */
+    private suspend fun takeStill(way: Way, camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot): Pair<ByteArray, Float?> {
+        val ch = way.ch
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no picture sizes")
         val size = pickSize(map.getOutputSizes(ImageFormat.JPEG).toList(), maxW, maxH) ?: throw IOException("camera ${camera.id} cannot take JPEG pictures")
         val preview = pickSize(map.getOutputSizes(ImageFormat.YUV_420_888).toList(), 640, 480) ?: size
@@ -498,6 +605,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         val state = DeviceState()
         return try {
             val device = open(camera.id, handler, state)
+            way.opened = true
             try {
                 // a camera that fails while the session is set up may never answer: not forever
                 val session = withTimeoutOrNull(10_000) { session(device, listOf(jpegReader.surface, previewReader.surface), handler) }
@@ -506,7 +614,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     fun warm() = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(previewReader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                        applyShot(this, ch, camera, shot)
+                        applyShot(this, way, camera, shot)
                         if (light) torchOn(this)
                     }.build()
                     val newest = Newest()
@@ -515,7 +623,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     val least = (maxOf(0.3, warmupS) * 1000).toLong()
                     if (camera.zoom == null) delay(least)
                     else {
-                        val changed = reachLens(camera, newest) { session.setRepeatingRequest(warm(), newest, handler) }
+                        val changed = reachLens(camera, way, shot, newest, { true }) { session.setRepeatingRequest(warm(), newest, handler) }
                         rest(newest, if (changed) System.nanoTime() else start, least)
                     }
                     val picture = CompletableDeferred<ByteArray>()
@@ -536,14 +644,14 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         addTarget(jpegReader.surface)
                         set(CaptureRequest.JPEG_QUALITY, quality.coerceIn(1, 100).toByte())
                         set(CaptureRequest.JPEG_ORIENTATION, (sensor + rotation) % 360)
-                        applyShot(this, ch, camera, shot)
+                        applyShot(this, way, camera, shot)
                         if (light) torchOn(this)
                     }.build()
                     val report = CompletableDeferred<JsonObject>()
                     session.stopRepeating()
                     session.capture(still, object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, t: TotalCaptureResult) {
-                            report.complete(exposedAs(t, null, camera))
+                            report.complete(exposedAs(t, null, camera, way))
                         }
 
                         override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
@@ -579,41 +687,43 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     }
 
     /**
-     * A picture exposed by hand: a frame of the running camera, as for a video, taken once the camera says
-     * that this very frame has the exposure asked for. Some phones (a Galaxy S24) expose a single still
-     * picture as they like whatever its request says, but keep to it frame after frame.
+     * A picture exposed by hand, or from a telephoto lens itself: a frame of the running camera, as for a video,
+     * taken once the camera says that this very frame has the exposure asked for. Some phones (a Galaxy S24)
+     * expose a single still picture as they like whatever its request says, but keep to it frame after frame;
+     * and frames are what phones deliver from a single lens.
      */
-    @SuppressLint("MissingPermission") // checked in take()
-    private suspend fun takeByHand(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot): Pair<ByteArray, Float?> {
-        val ch = mgr.getCameraCharacteristics(camera.id)
-        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no picture sizes")
+    private suspend fun takeFrame(way: Way, camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot): Pair<ByteArray, Float?> {
+        val ch = way.ch
+        val map = way.map ?: throw IOException("camera ${camera.id} has no picture sizes")
         val size = pickSize(map.getOutputSizes(ImageFormat.YUV_420_888).toList(), maxW, maxH) ?: throw IOException("camera ${camera.id} has no picture size")
         val turn = ((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360
         val thread = HandlerThread("benchlink-camera").apply { start() }
         val handler = Handler(thread.looper)
         val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, HELD + 2)
-        val picture = CompletableDeferred<Pair<ByteArray, TotalCaptureResult?>>()
+        val picture = CompletableDeferred<Pair<ByteArray, CaptureResult?>>()
         // all of this only on the camera's thread: the newest frames, until their reports are there (which can
         // come some frames later), and the reports
         val held = ArrayDeque<android.media.Image>()
-        val reports = LinkedHashMap<Long, TotalCaptureResult>()
-        val asked = java.util.concurrent.atomic.AtomicReference<ByHand?>(null)
+        val reports = LinkedHashMap<Long, CaptureResult>()
+        // which frames will do; none before the camera has come to rest
+        val asked = java.util.concurrent.atomic.AtomicReference<((CaptureResult) -> Boolean)?>(null)
+        val came = java.util.concurrent.atomic.AtomicBoolean(false)
         val patience = java.util.concurrent.atomic.AtomicLong(Long.MAX_VALUE)
         val focusBy = java.util.concurrent.atomic.AtomicLong(Long.MAX_VALUE)
-        fun give(img: android.media.Image, r: TotalCaptureResult?) = try {
+        fun give(img: android.media.Image, r: CaptureResult?) = try {
             picture.complete(frameJpeg(img, if (turn == 0 && shot.crop == null) quality.coerceIn(1, 100) else 95) to r)
         } catch (e: Throwable) {
             picture.completeExceptionally(IOException("the camera's picture could not be read: $e", e))
         }
         fun look() {
-            val hand = asked.get()
+            val fits = asked.get()
             // a camera that never does as asked gives its picture all the same, with a warning
             val late = System.nanoTime() > patience.get()
             // the change to an exposure by hand can start the focus anew; not waited for long, as in a dark picture it finds nothing
             val rested = System.nanoTime() > focusBy.get()
             for (img in held.toList()) {
                 val r = reports[img.timestamp] ?: continue
-                if (hand != null && !picture.isCompleted && (late || (rested || !r.focusing) && hand.met(r.exposure, r.get(CaptureResult.SENSOR_SENSITIVITY)))) give(img, r)
+                if (fits != null && !picture.isCompleted && (late || (rested || !r.focusing) && fits(r))) give(img, r)
                 img.close()
                 held.remove(img)
             }
@@ -625,49 +735,57 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             try {
                 if (held.size == HELD) held.removeFirst().close()
                 val img = r.acquireLatestImage()
-                if (img != null) { held.addLast(img); look() }
+                if (img != null) { came.set(true); held.addLast(img); look() }
             } catch (e: IllegalStateException) {
                 // a frame that arrives while the reader closes: not needed
             }
         }, handler)
         val follow = object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, q: CaptureRequest, t: TotalCaptureResult) {
-                reports[t.get(CaptureResult.SENSOR_TIMESTAMP) ?: return] = t
+                val own = t.from(way.lens) ?: return
+                // a lens may have a time of its own; its frames carry either
+                for (at in setOf(t.get(CaptureResult.SENSOR_TIMESTAMP), own.get(CaptureResult.SENSOR_TIMESTAMP))) if (at != null) reports[at] = own
                 while (reports.size > 20) reports.remove(reports.keys.first())
                 try { look() } catch (e: IllegalStateException) {} // the reader closed meanwhile
             }
         }
-        Log.i("benchlink.$deviceId", "taking a picture by hand: camera ${camera.name} (${camera.id}), ${size.width}x${size.height}")
+        Log.i("benchlink.$deviceId", "taking a picture from the running camera: ${camera.name} (${camera.id}${way.lens?.let { ", lens $it" } ?: ""}), ${size.width}x${size.height}")
         val state = DeviceState()
         return try {
             val device = open(camera.id, handler, state)
+            way.opened = true
             try {
-                val session = withTimeoutOrNull(10_000) { session(device, listOf(reader.surface), handler) }
+                val session = session(device, reader.surface, handler, way)
                     ?: throw CameraFailed(state.error ?: "the camera did not get ready within 10 s")
                 try {
-                    fun request(hand: ByHand?) = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                    fun request(hand: ByHand?) = device.createCaptureRequest(template(shot)).apply {
                         addTarget(reader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                        applyShot(this, ch, camera, shot)
+                        applyShot(this, way, camera, shot)
                         if (light) torchOn(this)
                         if (hand != null) { set(CaptureRequest.CONTROL_AWB_LOCK, true); expose(this, hand) }
                     }.build()
                     // focus, white balance and (for the half not given) the exposure settle by themselves first
-                    val newest = Newest()
+                    val newest = Newest(way.lens)
                     val start = System.nanoTime()
                     session.setRepeatingRequest(request(null), newest, handler)
-                    val changed = reachLens(camera, newest) { session.setRepeatingRequest(request(null), newest, handler) }
+                    val changed = reachLens(camera, way, shot, newest, came::get) { session.setRepeatingRequest(request(null), newest, handler) }
                     rest(newest, if (changed) System.nanoTime() else start, (maxOf(0.7, warmupS) * 1000).toLong())
-                    val hand = byHand(shot, camera, newest.result) ?: throw IOException("camera ${camera.name} has no exposure by hand")
+                    checkFocus(way, shot, newest)
+                    val hand = byHand(shot, camera, newest.result)
+                    if (hand == null && shot.byHand) throw IOException("camera ${camera.name} has no exposure by hand")
+                    val ms = hand?.ms ?: 0.0
                     // within the driver's own limit (30 s and three times the exposure)
-                    val waitMs = 3000 + (2 * hand.ms).toLong()
+                    val waitMs = 3000 + (2 * ms).toLong()
                     patience.set(System.nanoTime() + waitMs * 1_000_000)
-                    focusBy.set(System.nanoTime() + (1000 + hand.ms.toLong()) * 1_000_000)
-                    asked.set(hand)
+                    focusBy.set(System.nanoTime() + (1000 + ms.toLong()) * 1_000_000)
+                    asked.set { r -> hand == null || hand.met(r.exposure, r.get(CaptureResult.SENSOR_SENSITIVITY)) }
                     session.setRepeatingRequest(request(hand), follow, handler)
-                    val (jpeg, r) = withTimeoutOrNull(waitMs + 12_000) { picture.await() }
-                        ?: throw state.error?.let { CameraFailed(it) } ?: IOException("the camera gave no picture within ${(waitMs + 12_000) / 1000} s")
-                    lastExposed = r?.let { exposedAs(it, hand, camera) } ?: buildJsonObject { put("warning", "the camera did not say how it exposed the picture") }
+                    // a lens that does not deliver leaves time to take the picture by zoom
+                    val limitMs = waitMs + if (way.lens != null) 3000 else 12_000
+                    val (jpeg, r) = withTimeoutOrNull(limitMs) { picture.await() }
+                        ?: throw state.error?.let { CameraFailed(it) } ?: IOException("the camera gave no picture within ${limitMs / 1000} s")
+                    lastExposed = r?.let { exposedAs(it, hand, camera, way) } ?: buildJsonObject { put("warning", "the camera did not say how it exposed the picture") }
                     jpeg to turn.toFloat()
                 } finally {
                     try { session.stopRepeating() } catch (e: Exception) {}
@@ -690,7 +808,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         }
     }
 
-    /** So many frames wait for their reports in [takeByHand]. */
+    /** So many frames wait for their reports in [takeFrame]. */
     private val HELD = 3
 
     private val CaptureResult.exposure: Double? get() = get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { it / 1e6 }
@@ -723,7 +841,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         val turn = sensorOrientation(camera) + rotation
         val part = (shot.crop ?: Crop(0.0, 0.0, 1.0, 1.0)).toSensor(turn)
         val want = Size((maxW / maxOf(part.w, 0.05)).toInt().coerceIn(640, 1920), (maxH / maxOf(part.h, 0.05)).toInt().coerceIn(480, 1080))
-        watching(camera, rotation, shot, want, light, frame, { jpeg, t -> if (jpeg != null) picture(process(jpeg, 85, shot.crop, maxOf(maxW, maxH), t.toFloat())) }) { error ->
+        watching(camera, rotation, shot, want, light, frame, { jpeg, t -> if (jpeg != null) picture(process(jpeg, 85, shot.crop, maxOf(maxW, maxH), t.toFloat())) }, shouldStop) { error ->
             while (!shouldStop()) {
                 error()?.let { throw IOException(it) }
                 delay(100)
@@ -737,10 +855,14 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
      * sees it, with the turn that makes it upright (on the camera thread; null: no picture of it).
      */
     @SuppressLint("MissingPermission") // checked first
-    private suspend fun <T> watching(camera: CameraInfo, rotation: Int, shot: Shot, want: Size, light: Boolean, frame: (FloatArray) -> Boolean, hit: (ByteArray?, Int) -> Unit, wait: suspend (error: () -> String?) -> T): T = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
+    private suspend fun <T> watching(camera: CameraInfo, rotation: Int, shot: Shot, want: Size, light: Boolean, frame: (FloatArray) -> Boolean, hit: (ByteArray?, Int) -> Unit, stop: () -> Boolean = { false }, wait: suspend (error: () -> String?) -> T): T = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
-        val ch = mgr.getCameraCharacteristics(camera.id)
-        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no sizes")
+        viaLens(camera, "frames", shot, { it.map?.getOutputSizes(ImageFormat.YUV_420_888)?.isNotEmpty() == true }, stop) { way -> watchingBy(way, camera, rotation, shot, want, light, frame, hit, wait) }
+    } }
+
+    private suspend fun <T> watchingBy(way: Way, camera: CameraInfo, rotation: Int, shot: Shot, want: Size, light: Boolean, frame: (FloatArray) -> Boolean, hit: (ByteArray?, Int) -> Unit, wait: suspend (error: () -> String?) -> T): T {
+        val ch = way.ch
+        val map = way.map ?: throw IOException("camera ${camera.id} has no sizes")
         val size = pickSize(map.getOutputSizes(ImageFormat.YUV_420_888).toList(), want.width, want.height) ?: throw IOException("camera ${camera.id} has no preview size")
         val turn = ((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360
         val area = (shot.crop ?: Crop(0.0, 0.0, 1.0, 1.0)).toSensor(turn)
@@ -751,9 +873,11 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         var lastFed = 0L
         // set on the caller's thread, read on the camera thread
         val locked = java.util.concurrent.atomic.AtomicBoolean(false)
+        val came = java.util.concurrent.atomic.AtomicBoolean(false)
         reader.setOnImageAvailableListener({ r ->
             try {
                 val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                came.set(true)
                 try {
                     val now = System.nanoTime()
                     if (now < settleUntil || !locked.get() || now - lastFed < 200_000_000L) return@setOnImageAvailableListener
@@ -770,22 +894,24 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         val state = DeviceState()
         try {
             val device = open(camera.id, handler, state)
+            way.opened = true
             try {
-                val session = withTimeoutOrNull(10_000) { session(device, listOf(reader.surface), handler) }
+                val session = session(device, reader.surface, handler, way)
                     ?: throw IOException(state.error ?: "the camera did not get ready within 10 s")
                 try {
                     fun request(lock: Boolean, hand: ByHand?) = device.createCaptureRequest(template(shot)).apply {
                         addTarget(reader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                        applyShot(this, ch, camera, shot)
+                        applyShot(this, way, camera, shot)
                         // a light switched on with set_light stays on while watching (the camera switches the torch off when opened)
                         if (light || torch[camera.id] == true) torchOn(this)
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
                         hand?.let { expose(this, it) }
                     }.build()
-                    settle(session, handler, shot, camera) { lock, hand -> request(lock, hand) }
+                    settle(session, handler, shot, camera, way, came::get) { lock, hand -> request(lock, hand) }
+                    way.ready = true
                     locked.set(true)
-                    wait { state.error }
+                    return wait { state.error }
                 } finally {
                     try { session.stopRepeating() } catch (e: Exception) {}
                     session.close()
@@ -804,7 +930,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 try { mgr.setTorchMode(camera.id, true) } catch (e: Exception) { Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e") }
             }
         }
-    } }
+    }
 
     /**
      * Every frame of [shot]'s area for the measurement engine: small YUV frames at the camera's fastest
@@ -815,8 +941,12 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     @SuppressLint("MissingPermission") // checked first
     override suspend fun frames(camera: CameraInfo, rotation: Int, shot: Shot, light: Boolean, shouldStop: () -> Boolean, frame: (CamFrame) -> Unit) = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
-        val ch = mgr.getCameraCharacteristics(camera.id)
-        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no sizes")
+        viaLens(camera, "frames", shot, { it.map?.getOutputSizes(ImageFormat.YUV_420_888)?.isNotEmpty() == true }, shouldStop) { way -> framesBy(way, camera, rotation, shot, light, shouldStop, frame) }
+    } }
+
+    private suspend fun framesBy(way: Way, camera: CameraInfo, rotation: Int, shot: Shot, light: Boolean, shouldStop: () -> Boolean, frame: (CamFrame) -> Unit) {
+        val ch = way.ch
+        val map = way.map ?: throw IOException("camera ${camera.id} has no sizes")
         // small frames: enough for an area's brightness, and the fastest to read
         val size = pickSize(map.getOutputSizes(ImageFormat.YUV_420_888).toList(), 640, 480) ?: throw IOException("camera ${camera.id} has no preview size")
         val turn = ((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360
@@ -834,9 +964,11 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         val failed = CompletableDeferred<Throwable>()
         // frames count from when the lens is chosen: the second the exposure takes (MeasureDriver) starts then
         val chosen = java.util.concurrent.atomic.AtomicBoolean(false)
+        val came = java.util.concurrent.atomic.AtomicBoolean(false)
         reader.setOnImageAvailableListener({ r ->
             try {
                 val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                came.set(true)
                 try {
                     if (chosen.get() && !shouldStop()) {
                         val (grid, u, v) = gridOf(img, area)
@@ -855,20 +987,21 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         val state = DeviceState()
         try {
             val device = open(camera.id, handler, state)
+            way.opened = true
             try {
-                val session = withTimeoutOrNull(10_000) { session(device, listOf(reader.surface), handler) }
+                val session = session(device, reader.surface, handler, way)
                     ?: throw IOException(state.error ?: "the camera did not get ready within 10 s")
                 try {
                     fun request(lock: Boolean, hand: ByHand?) = device.createCaptureRequest(template(shot)).apply {
                         addTarget(reader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                         if (fps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
-                        applyShot(this, ch, camera, shot)
+                        applyShot(this, way, camera, shot)
                         if (light || torch[camera.id] == true) torchOn(this)
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
                         hand?.let { expose(this, it) }
                     }.build()
-                    settle(session, handler, shot, camera, { chosen.set(true) }) { lock, hand -> request(lock, hand) }
+                    settle(session, handler, shot, camera, way, came::get, { way.ready = true; chosen.set(true) }) { lock, hand -> request(lock, hand) }
                     while (!shouldStop()) {
                         if (failed.isCompleted) throw IOException("reading the frames failed: ${failed.getCompleted().message}")
                         state.error?.let { throw IOException(it) }
@@ -891,7 +1024,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 try { mgr.setTorchMode(camera.id, true) } catch (e: Exception) { Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e") }
             }
         }
-    } }
+    }
 
     /**
      * Frames for measuring a flickering light: the whole height of the sensor (its rows are the clock),
@@ -966,7 +1099,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
 
                     var again = false // whether this camera keeps to an exposure by hand only in repeated requests
                     /** [n] frames as [hand] says; those that did not come, or were exposed otherwise, are left out. */
-                    suspend fun burst(n: Int): Pair<List<RowFrame>, TotalCaptureResult?> {
+                    suspend fun burst(n: Int): Pair<List<RowFrame>, CaptureResult?> {
                         val by = hand
                         val done = CompletableDeferred<Unit>()
                         val last = Newest()
@@ -1062,7 +1195,13 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     @SuppressLint("MissingPermission") // checked first
     override suspend fun video(camera: CameraInfo, rotation: Int, shot: Shot, mode: VideoMode, seconds: Double, light: Boolean, file: java.io.File, shouldStop: () -> Boolean): VideoTaken = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
-        val ch = mgr.getCameraCharacteristics(camera.id)
+        viaLens(camera, "video", shot, { films(it, mode) }, shouldStop) { way ->
+            videoBy(way, camera, rotation, shot, mode, seconds, light, file, shouldStop)
+        }
+    } }
+
+    private suspend fun videoBy(way: Way, camera: CameraInfo, rotation: Int, shot: Shot, mode: VideoMode, seconds: Double, light: Boolean, file: java.io.File, shouldStop: () -> Boolean): VideoTaken {
+        val ch = way.ch
         val turn = ((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360
         val writer = VideoWriter(mode, turn, file)
         val thread = HandlerThread("benchlink-video").apply { start() }
@@ -1074,15 +1213,16 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         val state = DeviceState()
         try {
             val device = open(camera.id, handler, state)
+            way.opened = true
             try {
-                val session = withTimeoutOrNull(10_000) { if (mode.highSpeed) fastSession(device, writer.surface, handler) else session(device, listOf(writer.surface), handler) }
+                val session = withTimeoutOrNull(10_000) { if (mode.highSpeed) fastSession(device, writer.surface, handler) else session(device, writer.surface, handler, way) }
                     ?: throw IOException(state.error ?: "the camera did not get ready within 10 s")
                 try {
                     fun request(lock: Boolean, hand: ByHand?) = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                         addTarget(writer.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                         if (fps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
-                        applyShot(this, ch, camera, shot)
+                        applyShot(this, way, camera, shot)
                         if (light || torch[camera.id] == true) torchOn(this)
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
                         hand?.let { expose(this, it) }
@@ -1091,14 +1231,14 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         val fast = session as android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
                         fast.setRepeatingBurst(fast.createHighSpeedRequestList(request(false, null)), null, handler)
                         delay(1000) // exposure, white balance and focus settle
-                    } else settle(session, handler, shot, camera) { lock, hand -> request(lock, hand) }
+                    } else settle(session, handler, shot, camera, way, { true }) { lock, hand -> request(lock, hand) }
                     writer.begin(seconds)
                     var seen = 0
                     var since = System.nanoTime()
                     while (!writer.full && !shouldStop()) {
                         state.error?.let { throw IOException(it) }
                         writer.error?.let { throw IOException("the video could not be written: ${it.message}", it) }
-                        if (writer.frames != seen) { seen = writer.frames; since = System.nanoTime() }
+                        if (writer.frames != seen) { seen = writer.frames; since = System.nanoTime(); way.ready = true }
                         else if (System.nanoTime() - since > 5_000_000_000L) throw IOException("the camera delivered no frames for the video at this size and rate")
                         delay(20)
                     }
@@ -1110,7 +1250,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 device.close()
             }
             val times = writer.finish()
-            if (turn % 180 == 0) VideoTaken(times, mode.w, mode.h) else VideoTaken(times, mode.h, mode.w)
+            return if (turn % 180 == 0) VideoTaken(times, mode.w, mode.h) else VideoTaken(times, mode.h, mode.w)
         } catch (e: CameraAccessException) {
             throw IOException(state.error ?: accessText(e), e)
         } finally {
@@ -1121,7 +1261,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 try { mgr.setTorchMode(camera.id, true) } catch (e: Exception) { Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e") }
             }
         }
-    } }
+    }
 
     @Suppress("DEPRECATION") // as session(): the form Android 6 has
     private suspend fun fastSession(device: CameraDevice, surface: Surface, handler: Handler): CameraCaptureSession {
@@ -1168,22 +1308,22 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     }
 
     /** A second for exposure and white balance to settle, then they are held, or set by hand; the frames go on. */
-    private suspend fun settle(session: CameraCaptureSession, handler: Handler, shot: Shot, camera: CameraInfo, onLens: () -> Unit = {}, request: (lock: Boolean, hand: ByHand?) -> CaptureRequest) {
+    private suspend fun settle(session: CameraCaptureSession, handler: Handler, shot: Shot, camera: CameraInfo, way: Way, came: () -> Boolean, onLens: () -> Unit = {}, request: (lock: Boolean, hand: ByHand?) -> CaptureRequest) {
         lastExposed = null
-        val newest = Newest()
+        val newest = Newest(way.lens)
         // all of it by hand: from the first frame on
         val given = if (shot.exposureMs != null && shot.iso != null) byHand(shot, camera, null) else null
         session.setRepeatingRequest(request(false, given), newest, handler)
-        reachLens(camera, newest) { session.setRepeatingRequest(request(false, given), newest, handler) }
+        reachLens(camera, way, shot, newest, came, given?.ms ?: 0.0) { session.setRepeatingRequest(request(false, given), newest, handler) }
         onLens()
         // the frames already on their way when an exposure by hand is set still have the old one
         val after = if (shot.byHand && given == null) 300L else 0L
         delay(1000 - after)
         val hand = given ?: byHand(shot, camera, newest.result)
-        val then = Newest()
+        val then = Newest(way.lens)
         session.setRepeatingRequest(request(true, hand), if (shot.byHand) then else null, handler)
         delay(after)
-        if (hand != null) (then.result ?: newest.result.takeIf { given != null })?.let { lastExposed = exposedAs(it, hand, camera) }
+        if (hand != null) (then.result ?: newest.result.takeIf { given != null })?.let { lastExposed = exposedAs(it, hand, camera, way) }
     }
 
     /** The brightness grid of [area] (sensor frame) and its mean colour (U, V around 0) from a YUV frame. */
@@ -1271,6 +1411,28 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         }, handler)
     }
 
+    /** A session with one stream, from the camera or (as [way] says) from one of its lenses; null: it did not get ready in time. */
+    private suspend fun session(device: CameraDevice, surface: Surface, handler: Handler, way: Way): CameraCaptureSession? {
+        val lens = way.lens ?: return withTimeoutOrNull(10_000) { session(device, listOf(surface), handler) }
+        return if (Build.VERSION.SDK_INT < 28) null else withTimeoutOrNull(4_000) { lensSession(device, surface, lens, handler) }
+    }
+
+    @TargetApi(28)
+    private suspend fun lensSession(device: CameraDevice, surface: Surface, lens: String, handler: Handler): CameraCaptureSession = suspendCancellableCoroutine { cont ->
+        val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(OutputConfiguration(surface).apply { setPhysicalCameraId(lens) }), { handler.post(it) }, object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(s: CameraCaptureSession) {
+                if (cont.isActive) cont.resume(s) { s.close() } else s.close()
+            }
+
+            override fun onConfigureFailed(s: CameraCaptureSession) {
+                if (cont.isActive) cont.resumeWithException(IOException("the phone refused it"))
+            }
+        })
+        // some phones cannot tell beforehand: then it is tried
+        val can = Build.VERSION.SDK_INT < 29 || try { device.isSessionConfigurationSupported(config) } catch (e: UnsupportedOperationException) { true }
+        if (can) device.createCaptureSession(config) else cont.resumeWithException(IOException("the phone does not offer it"))
+    }
+
     @Suppress("DEPRECATION") // the list-of-surfaces form is the one Android 7 has
     private suspend fun session(device: CameraDevice, surfaces: List<Surface>, handler: Handler): CameraCaptureSession =
         suspendCancellableCoroutine { cont ->
@@ -1349,6 +1511,11 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
 
         /** Shared by all of the app's cameras: a lens found once is known. */
         private val lenses = LensSearch()
+        private val direct = DirectLens()
+
+        /** This report as [lens] itself gives it (null: the camera's). */
+        @Suppress("DEPRECATION") // its successor came with Android 12
+        private fun TotalCaptureResult.from(lens: String?): CaptureResult? = if (lens == null) this else if (Build.VERSION.SDK_INT >= 28) physicalCameraResults[lens] else null
         private val CameraInfo.key get() = "$id:$name"
 
         /** Android's id of the lens a telephoto camera stands for. */
