@@ -575,7 +575,7 @@ class SeriesDriver(
         }
 
         private suspend fun expose(ask: LongAsk) {
-            camera.longExposure(shot, ask, { if (done.isCompleted) "the camera is just finishing a long exposure: try again in some seconds" else "the camera takes a long exposure until about ${until(max(0.0, ask.totalS - nowS()))} (${span(ask.totalS)}): wait, or end it with series_stop, which keeps the picture so far" }, ::over, ::note) { p ->
+            camera.longExposure(shot, ask, { if (done.isCompleted) null else "the camera takes a long exposure until about ${until(max(0.0, ask.totalS - nowS()))} (${span(ask.totalS)}): wait, or end it with series_stop, which keeps the picture so far" }, ::over, ::note) { p ->
                 light = p
                 // the result is kept also where something ended it
                 add(p.data, null, last = p.end != null)

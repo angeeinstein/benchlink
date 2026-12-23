@@ -201,12 +201,18 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     /** How many wait for the camera: a series that watches it lets them in between. */
     private val waiting = java.util.concurrent.atomic.AtomicInteger()
 
-    /** What everybody else is told while something has the camera that must not be interrupted (a long exposure). */
-    @Volatile private var taken: (() -> String)? = null
+    /** What everybody else is told while something has the camera that must not be interrupted (a long exposure); null: it is just ending, wait for it. */
+    @Volatile private var taken: (() -> String?)? = null
 
     /** Runs [block] with the camera to itself. */
     private suspend fun <T> use(block: suspend () -> T): T {
-        taken?.let { throw ActionException(it()) }
+        val patience = System.nanoTime() + ENDING_MS * 1_000_000
+        while (true) {
+            val by = taken ?: break
+            by()?.let { throw ActionException(it) }
+            if (System.nanoTime() > patience) throw ActionException("the camera is just finishing a long exposure: try again in some seconds")
+            delay(50)
+        }
         waiting.incrementAndGet()
         try { lock.lock() } finally { waiting.decrementAndGet() }
         try { return block() } finally { lock.unlock() }
@@ -611,7 +617,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     }
 
     /** The camera does [ask] for a series until [shouldStop]; everybody else is told [others] meanwhile. */
-    suspend fun longExposure(s: SeriesShot, ask: LongAsk, others: () -> String, shouldStop: () -> Boolean, note: (String) -> Unit, picture: (LongPicture) -> Unit) {
+    suspend fun longExposure(s: SeriesShot, ask: LongAsk, others: () -> String?, shouldStop: () -> Boolean, note: (String) -> Unit, picture: (LongPicture) -> Unit) {
         taken = others
         try {
             lock.withLock {
@@ -1021,6 +1027,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     }
 
     companion object {
+        /** A camera that exposes a last frame of up to 10 s closes only after it. */
+        private const val ENDING_MS = 20_000L
         const val MAX_SIDE = 4096
         const val MAX_SERIES = 10
         const val MAX_WATCH_S = 250.0 // and 50 s for the camera's start and the last picture: the hub waits 300 s at most

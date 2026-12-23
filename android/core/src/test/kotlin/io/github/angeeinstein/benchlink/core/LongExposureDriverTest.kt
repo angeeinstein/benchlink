@@ -94,6 +94,18 @@ class LongExposureDriverTest {
         p.close()
     }
 
+    @Test fun `the next one waits until the camera has closed`() = runBlocking<Unit> {
+        val p = Sky()
+        p.json("long_exposure", """{"seconds": 1}""")
+        while (p.s.running() != null) delay(5)
+        // its last picture is there, but the camera takes 300 ms more
+        assertEquals("image", p.cam.handle("capture", JsonNull)[0].s("type"))
+        assertTrue("until" in p.json("long_exposure", """{"seconds": 1}"""), "and so does another one")
+        p.ended()
+        assertEquals("complete", p.json("series_info").s("ended_by"))
+        p.close()
+    }
+
     @Test fun `one that ends early does not count as complete`() = runBlocking<Unit> {
         val p = Sky(Night(end = "error: the camera gives no more frames"))
         p.json("long_exposure", """{"seconds": 1}""")
