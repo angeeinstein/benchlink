@@ -223,6 +223,7 @@ class DeviceLink:
         # current: (id, task) of the running request; hub_cancelled: a task the hub cancelled
         state = {"last_rx": time.monotonic(), "current": None, "hub_cancelled": None}
         side_tasks: set[asyncio.Task] = set()
+        beside: dict[str, asyncio.Task] = {}  # running requests of concurrent actions, by id
 
         async def worker():
             while True:
@@ -328,6 +329,14 @@ class DeviceLink:
                         task = asyncio.ensure_future(self._execute(ws, msg))
                         side_tasks.add(task)
                         task.add_done_callback(side_tasks.discard)
+                    elif self._concurrent(msg["action"]):
+                        # the hub sends at most two of them at a time, beside the one from its queue
+                        rid = msg["id"]
+                        task = asyncio.ensure_future(self._execute(ws, msg))
+                        beside[rid] = task
+                        side_tasks.add(task)
+                        task.add_done_callback(side_tasks.discard)
+                        task.add_done_callback(lambda t, rid=rid: beside.pop(rid, None) if beside.get(rid) is t else None)
                     else:
                         queue.put_nowait(msg)
                 elif t == "cancel":
@@ -336,6 +345,9 @@ class DeviceLink:
                         self.log.info("request %s cancelled by hub (%s)", msg.get("id"), msg.get("reason"))
                         state["hub_cancelled"] = cur[1]
                         cur[1].cancel()
+                    elif msg.get("id") in beside:
+                        self.log.info("request %s cancelled by hub (%s)", msg.get("id"), msg.get("reason"))
+                        beside[msg["id"]].cancel()
                     # also drop it if it is still queued
                     remaining = [m for m in _drain(queue) if m.get("id") != msg.get("id")]
                     for m in remaining:
@@ -382,6 +394,10 @@ class DeviceLink:
             code = ws.close_code
             if code is not None:
                 self.log.info("connection closed: %s %s", code, ws.close_reason or "")
+
+    def _concurrent(self, name: str) -> bool:
+        spec = self.driver.action_specs().get(name)
+        return spec is not None and spec.concurrent
 
     async def _execute(self, ws, msg: dict) -> None:
         rid = msg["id"]

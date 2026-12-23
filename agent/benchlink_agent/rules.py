@@ -133,6 +133,8 @@ def validate_manifest(raw: Any) -> tuple[dict, list[Finding]]:
             spec["confirm"] = True
         if a.get("history") is True:
             spec["history"] = True
+        if a.get("concurrent") is True and name != "emergency_stop":
+            spec["concurrent"] = True
         cat = a.get("category")
         if name != "emergency_stop" and isinstance(cat, str) and _full(CATEGORY_RE, cat):
             spec["category"] = cat

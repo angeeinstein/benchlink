@@ -746,6 +746,20 @@ class Conformance:
                         p.findings.append(("note", "*IDN? should return a text item with the answer (PROTOCOL.md 4)"))
                     self._report("request: scpi", p, f"*IDN? -> {(texts or [''])[0][:80]!r}")
 
+        beside = [a["name"] for a in callable_ if a.get("concurrent")]
+        if beside:
+            # as the hub does it: at most two of them at once, beside one request from its queue
+            names = (beside * 2)[:2] + [a["name"] for a in callable_ if not a.get("concurrent")][:1]
+            sent = [(n, await s.request(n, None, int(self.action_timeout_s * 1000))) for n in names]
+            lost = [n for n, q in sent if not await s.wait(q, self.action_timeout_s + self.reply_timeout_s)]
+            refused = [f"{n}: {q.error}" for n, q in sent if q.done.is_set() and not q.ok and n in durations]
+            if lost:
+                r.add("fail", "concurrent actions", f"sent at the same time: {', '.join(names)}; no answer to {', '.join(lost)}")
+            elif refused:
+                r.add("fail", "concurrent actions", f"work one by one, but not at the same time: {'; '.join(refused)}")
+            else:
+                r.add("pass", "concurrent actions", f"{', '.join(names)} sent at the same time, all answered")
+
         needs_args = [a for a in read_only if rules.required_args(a) and a["name"] not in self.skip]
         if not needs_args:
             r.add("skip", "request: missing argument", "no read-only action with required arguments")

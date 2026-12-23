@@ -61,6 +61,13 @@ class SimPowerSupply {
         .handler([this](benchlink::Args& a, benchlink::Reply& r) { startProfile(a, r); })
         .onCancel([this](benchlink::Reply&) { steps_.clear(); });
 
+    // a wait may take minutes: concurrent, so everything else still works meanwhile
+    bl.action("wait_until_off", "Wait until the output is off (switched off, protection tripped), at most timeout_s; an emergency stop ends it with an error. Other actions keep working meanwhile. Give the call a timeout_ms longer than timeout_s.")
+        .ui("Waiting")
+        .concurrent()
+        .number("timeout_s", 0.1, 280, "s", "Longest wait")
+        .handler([this](benchlink::Args& a, benchlink::Reply& r) { waits_.push_back({r.defer(), clock_(), (uint32_t)(a.number("timeout_s", 20) * 1000)}); });
+
     bl.action("get_limits", "Hard limits enforced by the supply on every setpoint, and the hardware maximum.")
         .ui("Limits")
         .order(0)
@@ -148,6 +155,7 @@ class SimPowerSupply {
     // what was read back decides, not that the "off" was sent
     if (stop_.active() && link_ && !enabled_ && clock_() - stopAt_ >= kReadBackMs) stop_.text("output off, confirmed"), stop_.send();
     runProfile();
+    runWaits();
     if (!ramping_) return;
     if (!ramp_.active()) {  // cancelled by the hub or the connection dropped: stop where it is
       ramping_ = false;
@@ -307,6 +315,24 @@ class SimPowerSupply {
     profile_ = r.defer();
   }
 
+  void runWaits() {
+    for (size_t i = 0; i < waits_.size();) {
+      Wait& w = waits_[i];
+      bool off = link_ && !enabled_;
+      if (w.reply.active() && !off && clock_() - w.start < w.ms) {
+        i++;
+        continue;
+      }
+      if (w.reply.active()) {  // else ended by the hub or an emergency stop
+        JsonObject d = w.reply.json();
+        d["off"] = off;
+        d["protection"] = tripped_ ? "SCP" : nullptr;
+        w.reply.send();
+      }
+      waits_.erase(waits_.begin() + i);
+    }
+  }
+
   void runProfile() {
     if (steps_.empty()) return;
     if (!enabled_) {  // tripped or switched off
@@ -357,6 +383,11 @@ class SimPowerSupply {
   struct Step {
     double v, s;
   };
+  struct Wait {
+    benchlink::Reply reply;
+    uint32_t start, ms;
+  };
+  std::vector<Wait> waits_;
   std::vector<Step> steps_;  // still to do, the first one is held now
   size_t profileCount_ = 0;
   uint32_t stepStart_ = 0;

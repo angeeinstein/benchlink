@@ -131,6 +131,7 @@ ActionBuilder& ActionBuilder::accessMin(Access a) { return spec().accessMin = a,
 ActionBuilder& ActionBuilder::category(const char* c) { return spec().category = c ? c : "", *this; }
 ActionBuilder& ActionBuilder::uses(const char* argument, const char* category) { return spec().uses.emplace_back(argument, category), *this; }
 ActionBuilder& ActionBuilder::history(bool h) { return spec().history = h, *this; }
+ActionBuilder& ActionBuilder::concurrent(bool c) { return spec().concurrent = c, *this; }
 ActionBuilder& ActionBuilder::confirm(bool c) { return spec().confirm = c, *this; }
 ActionBuilder& ActionBuilder::ui(const char* group, const char* widget) {
   spec().uiGroup = group ? group : "";
@@ -403,6 +404,7 @@ void Device::fillManifest(JsonObject m) const {
     if (a.hasAccessMin && a.accessMin < a.access) o["access_min"] = accessName(a.accessMin);
     if (a.confirm) o["confirm"] = true;
     if (a.history) o["history"] = true;
+    if (a.concurrent) o["concurrent"] = true;
     if (!a.category.empty()) o["category"] = a.category;
     for (const auto& u : a.uses) o["uses"][u.first] = u.second;
     if (!a.uiGroup.empty() || !a.uiWidget.empty() || !a.uiUnit.empty() || !a.uiLabel.empty() || a.hasOrder) {
@@ -505,6 +507,7 @@ void Device::loop() {
     connect();  // may block for seconds (TLS): the deadline may have passed meanwhile
     checkSafeState();
   }
+  runWaiting();
   if (state_ == State::AwaitWelcome || state_ == State::Online) {
     ws_.poll(*this);
     // a failed send closes the socket without a close frame: notice it here
@@ -770,8 +773,11 @@ void Device::handleRequest(JsonObjectConst msg) {
   for (ActionSpec& a : actions_)
     if (a.name == name) spec = &a;
   if (inTransfer_ && !(spec && spec->name == kStop)) {
-    // the hub sends one request at a time; only emergency_stop comes in between
-    respondError(id, "busy sending a large answer; try again");
+    // its answer could be large too, and only one goes out at a time: it runs after this one
+    JsonDocument later(&mem_);
+    later.set(msg);
+    if (later.overflowed() || waiting_.size() >= kSlots - 1) respondError(id, "busy sending a large answer; try again");
+    else waiting_.push_back(std::move(later));
     return;
   }
   if (!spec) {
@@ -812,10 +818,22 @@ void Device::handleRequest(JsonObjectConst msg) {
   if (s.used && s.gen == gen && !s.deferred) finish(s, true, "");
 }
 
+/** Requests that arrived while a large answer went out. */
+void Device::runWaiting() {
+  while (!waiting_.empty() && !inTransfer_ && state_ == State::Online) {
+    JsonDocument next = std::move(waiting_.front());
+    waiting_.erase(waiting_.begin());
+    handleRequest(next.as<JsonObjectConst>());
+  }
+}
+
 void Device::runEmergencyStop(Reply& r) {
   if (estop_) estop_();
   else estopReply_(r);
   int ended = 0;
+  // what was asked before the stop must not run after it
+  for (const JsonDocument& w : waiting_) respondError(w["id"] | "", "stopped by emergency_stop"), ended++;
+  waiting_.clear();
   for (int i = 0; i < kSlots; i++) {
     Slot& s = slots_[i];
     if (!s.used || s.sending || i == r.slot_) continue;  // a reply being sent is already answered
@@ -850,6 +868,11 @@ void Device::checkStops() {
 void Device::handleCancel(JsonObjectConst msg) {
   const char* id = msg["id"];
   if (!id) return;
+  for (size_t i = 0; i < waiting_.size(); i++) {
+    if (strcmp(waiting_[i]["id"] | "", id)) continue;
+    waiting_.erase(waiting_.begin() + i);
+    return;
+  }
   for (int i = 0; i < kSlots; i++) {
     Slot& s = slots_[i];
     if (!s.used || s.id != id) continue;
@@ -862,6 +885,7 @@ void Device::handleCancel(JsonObjectConst msg) {
 }
 
 void Device::dropAllSlots(const char* why) {
+  waiting_.clear();
   for (int i = 0; i < kSlots; i++) {
     Slot& s = slots_[i];
     if (!s.used) continue;

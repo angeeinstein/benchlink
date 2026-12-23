@@ -41,6 +41,7 @@ describe("shared manifest cases", () => {
       if ("access_min" in e) {
         expect(Object.fromEntries(m.actions.filter((a) => a.access_min).map((a) => [a.name, a.access_min]))).toEqual(e.access_min);
       }
+      if ("concurrent" in e) expect(m.actions.filter((a) => a.concurrent).map((a) => a.name)).toEqual(e.concurrent);
       if ("category" in e) expect(Object.fromEntries(m.actions.filter((a) => a.category).map((a) => [a.name, a.category]))).toEqual(e.category);
       if ("mutating" in e) expect(Object.fromEntries(m.actions.map((a) => [a.name, a.mutating]))).toEqual(e.mutating);
       if ("schemas" in e) {

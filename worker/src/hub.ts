@@ -1,5 +1,5 @@
 // DeviceHub: one Durable Object per device. Holds the device's WebSocket (hibernation API),
-// stores its manifest and last_seen, queues requests (one at a time) and matches responses.
+// stores its manifest and last_seen, queues requests (one at a time, lane.ts) and matches responses.
 
 import { activeAlert, parseClears } from "./alerts";
 import { telemetryCsvRows } from "./csv";
@@ -30,6 +30,7 @@ import {
   SCREEN_MAX_SESSION_MS,
   parseScreenFrame,
   screenInput,
+  MAX_CONCURRENT,
   QUEUE_WAIT_MS,
   isQuery,
   normalizeContent,
@@ -62,6 +63,7 @@ import {
   parseTelemetry,
   TelemetryAggregator,
 } from "./protocol";
+import { Lane } from "./lane";
 
 const ALARM_INTERVAL_MS = 15_000;
 // Measurement history: successful results of reading actions, newest kept.
@@ -112,12 +114,6 @@ interface Pending {
   head?: { ok: boolean; error?: string };
   /** A reading action: sent once more if a new connection of the device replaces the one it went to. */
   again?: { args: Record<string, unknown>; by?: RequestBy; deadline: number; denied: Denied };
-}
-
-interface Job {
-  run: () => Promise<Omit<DeviceResult, "duration_ms">>;
-  resolve: (r: Omit<DeviceResult, "duration_ms">) => void;
-  timer: ReturnType<typeof setTimeout>;
 }
 
 export interface CallInput {
@@ -190,8 +186,9 @@ function randomId(): string {
 
 export class DeviceHub extends DurableObject<Env> {
   private pending = new Map<string, Pending>();
-  private queue: Job[] = [];
-  private busy = false;
+  private readonly queue = new Lane<Omit<DeviceResult, "duration_ms">>(1, QUEUE_WAIT_MS, fail);
+  /** Actions that the device runs beside another one (manifest: concurrent). */
+  private readonly beside = new Lane<Omit<DeviceResult, "duration_ms">>(MAX_CONCURRENT, QUEUE_WAIT_MS, fail);
   // Telemetry not yet written (lost if the object is evicted: at most one interval).
   private telemetryBuf: TelemetrySample[] = [];
   private telemetryLastFlush = 0;
@@ -694,8 +691,8 @@ export class DeviceHub extends DurableObject<Env> {
       connected_since: ws ? ((stored.get("connected_since") as string) ?? null) : null,
       agent_version: (stored.get("agent_version") as string | undefined) ?? null,
       manifest: await this.effectiveManifest((stored.get("manifest") as Manifest | undefined) ?? null),
-      queue_length: this.queue.length,
-      busy: this.busy,
+      queue_length: this.queue.length + this.beside.length,
+      busy: this.queue.busy,
       last_image_id: this.lastImageId(),
       telemetry_latest: this.latestTelemetry(),
       last_alert: activeAlert((await this.ctx.storage.get<StoredEvent[]>("events")) ?? [], (await this.ctx.storage.get<string>("alerts_ack")) ?? null),
@@ -767,6 +764,7 @@ export class DeviceHub extends DurableObject<Env> {
 
     let args: Record<string, unknown>;
     let mutating: boolean;
+    let concurrent = false;
     if (input.action === "scpi") {
       if (!manifest.supports_scpi) return fail("this device does not support raw SCPI");
       const a = (input.args ?? {}) as Record<string, unknown>;
@@ -785,6 +783,7 @@ export class DeviceHub extends DurableObject<Env> {
       if (denied) return fail(denied);
       args = validateArgs(input.args, spec.input_schema);
       mutating = spec.mutating;
+      concurrent = spec.concurrent === true;
       // Reading actions of the manifest are kept as measurement history (not raw SCPI), and those
       // that declare history although they change something (measure on a scope).
       setRecord((!mutating || spec.history === true) && input.action !== "emergency_stop");
@@ -804,7 +803,7 @@ export class DeviceHub extends DurableObject<Env> {
       }
     }
     const timeout = Math.min(Math.max(Math.floor(input.timeoutMs ?? DEFAULT_TIMEOUT_MS), 100), MAX_TIMEOUT_MS);
-    return this.enqueue(async () => {
+    return (concurrent ? this.beside : this.queue).run(async () => {
       // The owner may have changed who may run it (e.g. a camera switched off) while it waited.
       if (input.action === "scpi") {
         const denied = scpiAccessError(await this.scpiAccess(), !mutating, input.source, input.confirmed === true);
@@ -1143,40 +1142,6 @@ export class DeviceHub extends DurableObject<Env> {
   }
 
   // -- internals ----------------------------------------------------------------------------
-
-  private enqueue(run: Job["run"]): Promise<Omit<DeviceResult, "duration_ms">> {
-    return new Promise((resolve) => {
-      const job: Job = {
-        run,
-        resolve,
-        timer: setTimeout(() => {
-          const i = this.queue.indexOf(job);
-          if (i >= 0) {
-            this.queue.splice(i, 1);
-            resolve(fail(`device busy: request waited more than ${QUEUE_WAIT_MS / 1000} s in the queue`));
-          }
-        }, QUEUE_WAIT_MS),
-      };
-      this.queue.push(job);
-      void this.pump();
-    });
-  }
-
-  private async pump(): Promise<void> {
-    if (this.busy) return;
-    const job = this.queue.shift();
-    if (!job) return;
-    clearTimeout(job.timer);
-    this.busy = true;
-    try {
-      job.resolve(await job.run());
-    } catch (e) {
-      job.resolve(fail(`hub error: ${String(e)}`));
-    } finally {
-      this.busy = false;
-      void this.pump();
-    }
-  }
 
   private send(ws: WebSocket, action: string, args: Record<string, unknown>, timeoutMs: number, by?: RequestBy, repeat?: Denied): Promise<Omit<DeviceResult, "duration_ms">> {
     const id = randomId();

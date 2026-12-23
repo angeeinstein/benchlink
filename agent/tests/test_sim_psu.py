@@ -179,6 +179,23 @@ class TelemetryLinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(s["t"], time.time(), delta=2)
         self.assertEqual(set(s["values"]), {"out1.v", "out1.i", "out1.p", "out1.on", "out1.v_set", "out1.i_set"})
 
+    async def test_a_concurrent_wait_holds_up_nothing(self):
+        await self.start({})
+        spec = {a["name"]: a for a in self.hub.hellos[0]["manifest"]["actions"]}
+        self.assertIs(spec["wait_until_off"]["concurrent"], True)
+        self.assertNotIn("concurrent", spec["get_status"])
+        self.driver.enabled = True
+        for rid in ("w1", "w2"):
+            await self.hub.request(rid, "wait_until_off", {"timeout_s": 30})
+        await self.hub.request("s", "get_status")
+        self.assertTrue((await self.hub.response("s", 2))["ok"])
+        await self.hub.conn.send(json.dumps({"type": "cancel", "id": "w1", "reason": "timeout"}))
+        await self.hub.request("off", "set_output", {"enabled": False})
+        r = await self.hub.response("w2", 2)
+        self.assertEqual(r["content"][0]["data"], {"off": True, "protection": None})
+        await asyncio.sleep(0.1)
+        self.assertFalse([m for m in _drain_inbox(self.hub) if m.get("id") == "w1"])  # cancelled: no answer
+
     async def test_live_values_while_a_page_watches(self):
         await self.start({"features": ["telemetry", "telemetry_live"], "telemetry_interval_s": 5})
         self.assertEqual(self.hub.hellos[0].get("features"), ["telemetry_live"])

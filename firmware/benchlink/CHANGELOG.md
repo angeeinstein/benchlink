@@ -5,6 +5,12 @@ pin it with that tag (see `../README.md`, "Use it from another repository"). Ver
 semantic versioning; while it is 0.x a new minor version (0.2.0) may change the API, a patch
 (0.1.1) never does.
 
+## 0.6.0
+
+- `.concurrent()`: an action that waits long no longer holds up the others. The hub sends it at once,
+  at most two at a time; an emergency stop always gets through.
+- A request that arrives while a large answer is being sent runs after it, instead of being refused.
+
 ## 0.5.0
 
 (0.4.0 was not released.)

@@ -112,7 +112,7 @@ struct ActionSpec {
   std::string name, description;
   bool mutating = false;
   Access access = Access::Normal, accessMin = Access::None;
-  bool confirm = false, history = false, hasAccessMin = false;
+  bool confirm = false, history = false, hasAccessMin = false, concurrent = false;
   std::string category;
   std::vector<std::pair<std::string, std::string>> uses;
   std::string uiGroup, uiWidget, uiUnit, uiLabel;
@@ -139,6 +139,10 @@ class ActionBuilder {
   /** Keep its results in the measurement history although it is mutating (a measurement that also
    *  switches something). Actions that are not mutating are kept anyway. */
   ActionBuilder& history(bool h = true);
+  /** It may run beside another action: for one that waits long (until a program or a charge has ended)
+   *  with Reply::defer(). The hub sends it at once instead of after the running action, at most two at
+   *  a time, so a wait holds up nobody. Handlers still run one after the other in loop(). */
+  ActionBuilder& concurrent(bool c = true);
   /** The dashboard asks before running it. */
   ActionBuilder& confirm(bool c = true);
   /** Dashboard hints: section, widget ("readout": show the result inside the action), unit, label, order. */
@@ -301,6 +305,7 @@ class Device : private WebSocket::Listener {
   bool validateArgs(const ActionSpec& a, JsonObjectConst args, std::string& err) const;
   int allocSlot(const std::string& id, const std::string& action);
   void fillManifest(JsonObject m) const;
+  void runWaiting();
   Slot* slotOf(const Reply& r);
   void finish(Slot& s, bool ok, const std::string& error);
   void freeSlot(Slot& s);
@@ -318,7 +323,7 @@ class Device : private WebSocket::Listener {
   mutable JsonMemory mem_;  // before every document that uses it
   WebSocket ws_;
   Url url_;
-  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = "benchlink-esp32/0.5.0";
+  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = "benchlink-esp32/0.6.0";
   bool keyInHello_ = false, outputs_ = true;
   std::vector<std::string> traits_;
   std::vector<ActionSpec> actions_;
@@ -347,6 +352,7 @@ class Device : private WebSocket::Listener {
   size_t sampleCount_ = 0;
   std::vector<std::string> events_;  // serialized, waiting to be sent
   bool inTransfer_ = false;          // sending the chunks of a large answer
+  std::vector<JsonDocument> waiting_;  // requests that came in meanwhile, handled after it
 };
 
 }  // namespace benchlink
