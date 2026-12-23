@@ -43,7 +43,7 @@ dependencies:
   benchlink:
     git: https://github.com/angeeinstein/benchlink.git
     path: firmware/benchlink
-    version: firmware-v0.10.0   # a tag: a newer library never changes your build unnoticed
+    version: firmware-v0.11.0   # a tag: a newer library never changes your build unnoticed
 ```
 
 Then `PRIV_REQUIRES benchlink` in your component's `CMakeLists.txt`, as below. To move to a newer
@@ -171,7 +171,11 @@ What the library does for you:
   handler runs.
 - **Structured arguments**: `.array("steps", R"({"type":"array","items":{...}})")` and `.object(...)`
   take a JSON schema, which AI agents and the dashboard get as it is; the handler loops over
-  `a.array("steps")` and checks what is in it.
+  `a.array("steps")` and checks what is in it. An argument may have 12 levels of objects and lists; more
+  are refused, or allowed with `bl.maxNesting(20)`. Every level takes stack: about 100 bytes to read it,
+  several hundred if the handler copies the argument into a `JsonDocument` of its own. To keep one,
+  write it as text with `serializeJson(a.array("steps"), text)` instead, and send it back with `r.json()["steps"] = serialized(text)`:
+  an answer is copied once too.
 - **Pairing instead of a key in the firmware**: `#include "benchlink/Pair.h"`, then
   `benchlink::pair(net, link, "RD6024", "supply on the left bench")` with the link from *+ Add device*
   that somebody pasted into the device's page, or with its code of 8 digits and benchlink's address:

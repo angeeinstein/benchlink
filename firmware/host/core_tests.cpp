@@ -7,6 +7,7 @@
 
 #include "PosixPlatform.h"
 #include "benchlink/Device.h"
+#include "benchlink/Pair.h"
 #include "benchlink/Util.h"
 
 #if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
@@ -59,9 +60,10 @@ class FakeBoard : public Platform, public Stream {
     size_t* p = (size_t*)mmap(nullptr, n + 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     big += n;
     if (big > bigPeak) bigPeak = big;
-    return *p = n, p + 2;
+    return p[0] = n, p[1] = n + 16, p + 2;
   }
   void* bigRealloc(void* old, size_t n) override {
+    if (old && n <= ((size_t*)old)[-2]) return big -= ((size_t*)old)[-2] - n, ((size_t*)old)[-2] = n, old;  // smaller: never fails
     void* p = bigAlloc(n);
     if (!p || !old) return p;
     size_t had = ((size_t*)old)[-2];
@@ -73,7 +75,7 @@ class FakeBoard : public Platform, public Stream {
     if (!p) return;
     size_t* b = (size_t*)p - 2;
     big -= *b;
-    munmap(b, *b + 16);
+    munmap(b, b[1]);
   }
 
   bool connect(const std::string&, uint16_t, bool, uint32_t, std::string&) override { return true; }
@@ -166,7 +168,129 @@ static void bigMemoryTests() {
   CHECK(b.big <= before + 4096);  // everything is given back
 }
 
+/** A request as the hub sends it; its argument has this many levels of lists. */
+static std::string nested(const char* id, const char* action, int levels) {
+  return std::string("{\"type\":\"request\",\"id\":\"") + id + "\",\"action\":\"" + action + "\",\"args\":{\"list\":" + std::string(levels, '[') + "7" + std::string(levels, ']') + "}}";
+}
+
+static void nestingTests() {
+  FakeBoard b;
+  Device bl(b);
+  int stops = 0, ran = 0;
+  bl.hub("ws://hub").device("dev1", "key").onEmergencyStop([&] { stops++; }).onLog([](LogLevel, const char*) {});
+  bl.action("deep", "x").array("list", "{\"type\":\"array\"}").handler([&](Args& a, Reply& r) {
+    int n = 0;
+    for (JsonVariantConst v = a.array("list"); v.is<JsonArrayConst>(); v = v[0]) n++;
+    ran++;
+    r.json()["levels"] = n;
+  });
+  // the answer goes out in chunks; meanwhile the hub asks for something else
+  static uint8_t blob[8000];
+  std::string meanwhile;
+  bl.action("large", "x").handler([&](Args&, Reply& r) { r.file("a.bin", "application/octet-stream", blob, sizeof blob), b.hubSays(meanwhile); });
+  CHECK(bl.begin());
+  bl.loop();
+  b.hubSays("{\"type\":\"welcome\",\"protocol\":1,\"device_id\":\"dev1\",\"features\":[\"files\"],\"chunk_bytes\":1024}");
+  bl.loop();
+  CHECK(bl.online());
+  auto ask = [&](const std::string& request) {
+    b.measuring = false, b.out.clear();
+    b.hubSays(request);
+    for (int i = 0; i < 3; i++) bl.loop();
+    return b.out;
+  };
+  auto has = [](const std::string& s, const char* what) { return s.find(what) != std::string::npos; };
+
+  CHECK(has(ask(nested("r1", "deep", 12)), "\"levels\":12"));
+  std::string no = ask(nested("r2", "deep", 13));
+  CHECK(has(no, "\"id\":\"r2\"") && has(no, "\"ok\":false") && has(no, "takes 12 levels") && ran == 1);
+  CHECK(has(ask(nested("r3", "emergency_stop", 40)), "\"ok\":true") && stops == 1);  // whatever its arguments are
+  bl.maxNesting(30);
+  CHECK(has(ask(nested("r4", "deep", 30)), "\"levels\":30"));
+
+  // a request that waits for a large answer keeps its arguments, and is not copied for it
+  meanwhile = nested("r5", "deep", 30);
+  std::string both = ask("{\"type\":\"request\",\"id\":\"big\",\"action\":\"large\",\"args\":{}}");
+  size_t last = both.rfind("\"chunk\""), answer = both.find("\"id\":\"r5\"");
+  CHECK(last != std::string::npos && answer != std::string::npos && answer > last && has(both, "\"levels\":30"));
+
+  std::string list = "[0";
+  for (int i = 0; i < 9000; i++) list += ",7";
+  const std::string longList = "{\"type\":\"request\",\"id\":\"r6\",\"action\":\"deep\",\"args\":{\"list\":" + list + "]}}";
+  auto peak = [&](const std::string& request) { return b.bigPeak = 0, ask(request), b.bigPeak - b.big; };
+  size_t direct = peak(longList);
+  meanwhile = longList;
+  CHECK(peak("{\"type\":\"request\",\"id\":\"big\",\"action\":\"large\",\"args\":{}}") < direct * 3 / 2 && ran == 5);  // one document, not two
+
+  // too little memory for the request: said at once
+  b.bigLimit = b.big + 60000;  // room for its text, not for what is read from it
+  std::string full = ask(longList);
+  CHECK(has(full, "\"id\":\"r6\"") && has(full, "enough memory") && bl.online());
+  std::string stop = ask("{\"type\":\"request\",\"id\":\"r7\",\"action\":\"emergency_stop\",\"args\":{\"list\":" + list + "]}}");
+  CHECK(has(stop, "\"id\":\"r7\"") && has(stop, "safe state applied") && stops == 2);
+  // however little memory there is, a stop that arrives runs
+  const std::string plain = "{\"type\":\"request\",\"id\":\"r8\",\"action\":\"emergency_stop\",\"args\":{}}";
+  int missed = 0;
+  for (size_t left = 200; left < 6000; left += 50) {
+    int before = stops;
+    b.bigLimit = b.big + left;
+    ask(plain);
+    missed += stops != before + 1;
+  }
+  CHECK(missed == 0 && bl.online());
+  b.bigLimit = SIZE_MAX;
+  CHECK(has(ask(plain), "safe state applied"));
+}
+
+/** benchlink over HTTP on a slow network. */
+class SlowHub : public Platform, public Stream {
+ public:
+  uint32_t now = 0, connectMs = 0, answerMs = 0, sentAt = 0;
+  std::string out, in;
+  uint32_t millis() override { return now; }
+  uint32_t random32() override { return 0; }
+  void sleepMs(uint32_t ms) override { now += ms; }
+  Stream& stream() override { return *this; }
+  bool connect(const std::string&, uint16_t, bool, uint32_t, std::string&) override { return now += connectMs, true; }
+  bool connected() override { return true; }
+  bool write(const uint8_t* d, size_t n) override {
+    out.append((const char*)d, n), sentAt = now;
+    std::string body = "{\"device_id\":\"psu\",\"key\":\"secret\",\"label\":\"PSU\",\"hub_url\":\"wss://hub.example.com\"}";
+    in = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    return true;
+  }
+  int read(uint8_t* buf, size_t len) override {
+    if (out.empty() || now - sentAt < answerMs) return 0;
+    size_t n = in.size() < len ? in.size() : len;
+    memcpy(buf, in.data(), n);
+    in.erase(0, n);
+    return (int)n;
+  }
+  void stop() override {}
+};
+
+static void pairTests() {
+  using S = PairResult::Status;
+  auto with = [](SlowHub& h) { return pair(h, "12345678", "PSU", "", "hub.example.com"); };
+  SlowHub fast;
+  PairResult r = with(fast);
+  CHECK(r.ok() && r.key == "secret" && r.deviceId == "psu");
+  SlowHub late;  // connected only when the time was over: the link must not be used up
+  late.connectMs = 15100;
+  r = with(late);
+  CHECK(r.status == S::NotReachable && late.out.empty() && r.error.find("still works") != std::string::npos);
+  SlowHub slow;  // the answer has its own time
+  slow.connectMs = 14000, slow.answerMs = 14000;
+  CHECK(with(slow).ok());
+  SlowHub silent;
+  silent.answerMs = 100000;
+  r = with(silent);
+  CHECK(r.status == S::Failed && !silent.out.empty() && silent.now < 16000);
+}
+
 int main() {
+  nestingTests();
+  pairTests();
   bigMemoryTests();
   // base64
   CHECK(base64Encode((const uint8_t*)"", 0) == "");

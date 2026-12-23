@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,7 +20,7 @@
 namespace benchlink {
 
 /** Who may run an action (PROTOCOL.md 3.1); enforced by the hub. */
-constexpr const char* kLibraryVersion = "benchlink-esp32/0.10.0";
+constexpr const char* kLibraryVersion = "benchlink-esp32/0.11.0";
 
 enum class Access { Normal, Explicit, Dashboard, None };
 /** Event level (PROTOCOL.md 3.9). */
@@ -38,7 +39,9 @@ class Args {
   bool boolean(const char* name, bool def = false) const { return o_[name].is<bool>() ? o_[name].as<bool>() : def; }
   const char* string(const char* name, const char* def = "") const { return o_[name].is<const char*>() ? o_[name].as<const char*>() : def; }
   /** Structured arguments (ActionBuilder::object, array): their type is checked, their content is yours
-   *  to check. Empty when the argument was not given: for (JsonObjectConst step : a.array("steps")) ... */
+   *  to check. Empty when the argument was not given: for (JsonObjectConst step : a.array("steps")) ...
+   *  To keep one, write it as text (serializeJson): copying it into another JsonDocument takes several
+   *  hundred bytes of the task's stack for every level of nesting. */
   JsonObjectConst object(const char* name) const { return o_[name].as<JsonObjectConst>(); }
   JsonArrayConst array(const char* name) const { return o_[name].as<JsonArrayConst>(); }
   JsonObjectConst raw() const { return o_; }
@@ -168,7 +171,8 @@ class ActionBuilder {
   ActionBuilder& choice(const char* name, std::initializer_list<const char*> values, const char* description = nullptr);
   /** A structured argument with its JSON schema, which reaches AI agents and the dashboard as it is:
    *  .array("steps", R"({"type":"array","maxItems":50,"items":{"type":"object",...}})"). The library
-   *  checks that it is an object or a list; its content is the handler's to check. */
+   *  checks that it is an object or a list; its content is the handler's to check. How deep it may be
+   *  nested: Device::maxNesting(). */
   ActionBuilder& object(const char* name, const char* schemaJson);
   ActionBuilder& array(const char* name, const char* schemaJson);
   /** Modifiers for the argument added last (object and array: only required()). */
@@ -269,6 +273,11 @@ class Device : private WebSocket::Listener {
    *  channel is read that often. fastestMs: never read more often than this, for values that take
    *  long to read; 0: always keep the normal rate. */
   Device& liveValues(uint32_t fastestMs) { return liveMinMs_ = fastestMs, *this; }
+  /** How many levels of objects and lists an argument may have (1-100, normally 12); a request with more is
+   *  refused with an error. A list of steps, each with a list of steps, has 4. Reading a request takes
+   *  about 100 bytes of stack for each level, a handler that copies an argument several hundred, and so
+   *  does an answer that is nested as deeply: send stored text with r.json()["program"] = serialized(text). */
+  Device& maxNesting(uint8_t levels) { return nesting_ = levels < 1 ? 1 : levels > 100 ? 100 : levels, *this; }
   ActionBuilder action(const char* name, const char* description);
   TelemetryBuilder telemetry(const char* name, const char* unit = nullptr, const char* label = nullptr);
   /** Required: bring the hardware into its safe state (outputs off). Runs at once, also while a
@@ -327,7 +336,9 @@ class Device : private WebSocket::Listener {
   void connect();
   void scheduleRetry(uint16_t closeCode, const std::string& why);
   void handleWelcome(JsonObjectConst msg);
-  void handleRequest(JsonObjectConst msg);
+  void handleRequest(JsonDocument& doc);
+  ActionSpec* specOf(const char* name);
+  void startAction(ActionSpec& spec, const std::string& id, JsonObjectConst args, JsonVariantConst by);
   void handleCancel(JsonObjectConst msg);
   void runEmergencyStop(Reply& r);
   void checkStops();
@@ -390,7 +401,8 @@ class Device : private WebSocket::Listener {
   bool manifestDirty_ = false;
   uint32_t manifestDue_ = 0;         // not again before this time
   bool inTransfer_ = false;          // sending the chunks of a large answer
-  std::vector<JsonDocument> waiting_;  // requests that came in meanwhile, handled after it
+  std::list<JsonDocument> waiting_;  // requests that came in meanwhile, handled after it; a list never copies them
+  uint8_t nesting_ = 12;
 };
 
 }  // namespace benchlink

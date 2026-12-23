@@ -111,7 +111,7 @@ void loop() { bl.loop(); }                                 // non-blocking
 ```
 
 - **Actions** are described with small builders (`number`, `integer`, `boolean`, `string`,
-  `choice`, `object` and `array` with a JSON schema, then `required`, `widget`, `step`, `optionsFrom` for that argument; `mutating`, `access(Access::Explicit)`,
+  `choice`, `object` and `array` with a JSON schema (the argument may have 12 levels, `bl.maxNesting(n)` for another limit; every level costs stack, see [`firmware/README.md`](../firmware/README.md)), then `required`, `widget`, `step`, `optionsFrom` for that argument; `mutating`, `access(Access::Explicit)`,
   `confirm`, `checkAction`, `ui(group, widget)`, `order`, `unit`, `label` for the action), which produce the JSON
   schema, access level and UI hints of the manifest. Arguments are checked before your handler
   runs. A handler that returns without an error answers `ok`.
