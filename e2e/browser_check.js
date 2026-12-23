@@ -792,9 +792,14 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
       `${got.length} bytes ${dl && dl.suggestedFilename()} ${await old.textContent()}`);
     await card.locator('input[name="audio"]').check();
     await card.locator('input[aria-label="Name of the session"]').fill("second run");
+    // the signal of a Bluetooth device: looked for near the phone, then chosen by its name
+    const signal = card.locator('select[aria-label="Signal strength of"]');
+    await signal.selectOption({ label: "Look for Bluetooth devices…" });
+    check("browser: a session can take the signal of a Bluetooth LE device near the phone", await wait(async () => /Thermo 1 \(-60 dBm\)/.test(await signal.textContent()) && !/HC-05/.test(await signal.textContent())), await card.textContent());
+    await signal.selectOption("A4:C1:38:00:00:01");
     await card.locator("button", { hasText: "Start recording" }).click();
     const run = card.locator("[data-running]");
-    check("browser: Start records with what is ticked", await wait(async () => /Recording.*second run.*sensors, sound.*0 marks/.test(await run.textContent({ timeout: 1000 }))), await card.textContent());
+    check("browser: Start records with what is ticked", await wait(async () => /Recording.*second run.*sensors, sound, signal strength.*0 marks/.test(await run.textContent({ timeout: 1000 }))), await card.textContent());
     const first = await run.textContent().catch(() => "");
     check("browser: the running session's time goes on", await wait(async () => (await run.textContent({ timeout: 1000 })) !== first, 4000));
     await run.locator('input[aria-label="What happens now"]').fill("bump");
@@ -879,13 +884,24 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await sc.locator('input[aria-label="Name of the series"]').fill("display");
     await sc.locator("[data-by-hand] summary").click();
     await sc.locator('[data-by-hand] input[name="iso"]').fill("100");
-    const [begun] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/dashboard/api/call") && /"series_start"/.test(r.postData() ?? "")), sc.locator('button[type="submit"]').click()]);
+    const [begun] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/dashboard/api/call") && /"series_start"/.test(r.postData() ?? "")), sc.locator('form:not([data-film]) button[type="submit"]').click()]);
     check("browser: a series is taken by hand too", JSON.parse(begun.postData()).args.iso === 100, begun.postData());
     const taking = sc.locator("[data-running]");
     check("browser: Start takes pictures, and the new series is open", await wait(async () => /Taking pictures.*display.*when it changes.*1 picture/.test(await taking.textContent({ timeout: 1000 })))
       && await wait(async () => (await sc.locator('[data-series="20261201-130000"] [data-sheet] button').count()) === 1), await sc.textContent());
     await taking.locator("button", { hasText: "Stop" }).click();
     check("browser: Stop ends the series", await wait(async () => (await taking.count()) === 0 && (await sc.locator("[data-series]").count()) === 2), await sc.textContent());
+    // a video clip: filmed at the rate chosen, its frames looked at with their times in ms, one file to download
+    const film = sc.locator("[data-film]"), clip = sc.locator('[data-series="20261201-140000"]');
+    await film.locator('select[aria-label="Frames per second"]').selectOption("240");
+    await film.locator('input[aria-label="Name of the video"]').fill("relay");
+    const [filmed] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/dashboard/api/call") && /"clip_record"/.test(r.postData() ?? "")), film.locator("button", { hasText: "Film" }).click()]);
+    const clipArgs = JSON.parse(filmed.postData()).args;
+    check("browser: a video clip is filmed and opens frame by frame", clipArgs.fps === 240 && clipArgs.seconds === 2 && await wait(async () => /relay.*0\.2 s at 240 fps/.test(await clip.textContent({ timeout: 1000 }))
+      && /^Picture 45, 183\.3 ms/.test(await clip.locator("[data-sheet] button").last().getAttribute("aria-label", { timeout: 1000 }))), JSON.stringify(clipArgs) + await sc.textContent());
+    if (process.env.BENCHLINK_SCREENSHOTS) await sc.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/clip.png` });
+    const [mp4] = await Promise.all([page.waitForEvent("download"), clip.locator("button", { hasText: "Download video" }).click()]);
+    check("browser: the video downloads as one file", mp4.suggestedFilename() === "20261201-140000.mp4", mp4.suggestedFilename());
   }
   // a relay box (sim_relay): switches, a slider, a knob and a chart on a bench, built from what the device declares
   const relay = process.env.BENCHLINK_RELAY_DEVICE;

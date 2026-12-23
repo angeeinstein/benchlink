@@ -34,7 +34,7 @@ def image(b: bytes) -> dict:
 
 # 45 pictures, one every 10 s
 PICTURES = [png(64, 36, i * 5) for i in range(45)]
-SERIES_FILES = {"pictures.mjpeg": b"".join(PICTURES), "series.json": b"{}", "pictures.csv": ("t_s,offset,bytes,width,height,changed_percent\n" + "".join(
+SERIES_FILES = {"video.mp4": b"not really a video", "pictures.mjpeg": b"".join(PICTURES), "series.json": b"{}", "pictures.csv": ("t_s,offset,bytes,width,height,changed_percent\n" + "".join(
     f"{i * 10},{sum(map(len, PICTURES[:i]))},{len(p)},64,36,\n" for i, p in enumerate(PICTURES))).encode()}
 TEXT, FLAG, INT = {"type": "string"}, {"type": "boolean"}, {"type": "integer"}
 BY_HAND = {
@@ -46,7 +46,8 @@ MANIFEST = {
     "vendor": "benchlink", "model": "Session stand-in", "kind": "phone", "description": "", "supports_scpi": False,
     "traits": ["session/1", "series/1", "camera/1", "audio/1"], "outputs": False,
     "actions": [
-        act("session_start", {"name": TEXT, "sensors": FLAG, "audio": FLAG}, mutating=True, uses={"sensors": "sensors", "audio": "microphone"}),
+        act("session_start", {"name": TEXT, "sensors": FLAG, "audio": FLAG, "signal": TEXT}, mutating=True, uses={"sensors": "sensors", "audio": "microphone", "signal": "bluetooth"}),
+        act("scan", category="bluetooth"),
         act("session_mark", {"text": TEXT}, mutating=True), act("session_stop", mutating=True), act("session_list"),
         act("session_info", {"session": TEXT}), act("session_sensors", {"session": TEXT}),
         act("session_keep", {"session": TEXT, "keep": FLAG}, mutating=True),
@@ -55,6 +56,7 @@ MANIFEST = {
         act("capture", BY_HAND, category="camera"),
         act("record_audio", {"seconds": {"type": "number"}, "channels": {"type": "integer", "enum": [1, 2]}}, category="microphone"),
         act("series_start", {"name": TEXT, "every_s": {"type": "number", "minimum": 0.5}, "on_change": FLAG, "light": FLAG, "crop": {"type": "object"}, **BY_HAND}, mutating=True, category="camera"),
+        act("clip_record", {"name": TEXT, "seconds": {"type": "number"}, "fps": {"type": "integer", "enum": [30, 240]}, "light": FLAG}, mutating=True, category="camera"),
         act("series_stop", mutating=True, category="camera"), act("series_list", category="camera"), act("series_info", {"series": TEXT}, category="camera"),
         act("series_sheet", {"series": TEXT, "from_n": INT, "to_n": INT, "count": INT}, category="camera"),
         act("series_picture", {"series": TEXT, "n": INT}, category="camera"),
@@ -86,6 +88,10 @@ class Phone:
             self.series[sid] = dict(name=a.get("name", ""), state="recording", every_s=a["every_s"], on_change=a.get("on_change", False), crop=a.get("crop"), kept=False,
                                     pictures=1, started="2026-12-01T13:00:00Z", duration_s=0, bytes=len(PICTURES[0]))
             return [image(PICTURES[0]), {"type": "json", "data": dict(self.series[sid], series=sid)}]
+        if action == "clip_record":
+            sid = "20261201-140000"
+            self.series[sid] = dict(name=a.get("name", ""), state="done", video=True, fps=239.8, every_s=None, kept=False, pictures=45, started="2026-12-01T14:00:00Z", duration_s=0.19, bytes=5000)
+            return [image(PICTURES[0]), {"type": "json", "data": dict(self.series[sid], series=sid)}]
         if action == "series_stop":
             self.series[sid].update(state="done", ended_by="stopped")
             self.taking = None
@@ -98,7 +104,7 @@ class Phone:
             cols = min(4, k)
             w, h = cols * 100, -(-k // cols) * 80
             return [image(png(w, h, 100)), {"type": "json", "data": {"series": sid, "pictures": self.series[sid]["pictures"], "columns": cols, "width": w, "height": h, "cell_width": 100, "cell_height": 80,
-                                                                     "shown": [{"n": n, "t_s": (n - 1) * 10} for n in shown]}}]
+                                                                     "shown": [{"n": n, "t_s": round((n - 1) / 240, 5) if self.series[sid].get("video") else (n - 1) * 10} for n in shown]}}]
         elif action == "series_picture":
             return [image(PICTURES[a["n"] - 1]), {"type": "json", "data": {"n": a["n"], "t_s": (a["n"] - 1) * 10}}]
         elif action == "series_keep":
@@ -119,19 +125,22 @@ class Phone:
         return s
 
     def run(self, action: str, a: dict) -> list:
+        if action == "scan":
+            return [{"type": "json", "data": {"count": 2, "devices": [{"address": "A4:C1:38:00:00:01", "name": "Thermo 1", "type": "le", "rssi": -60, "seen": True},
+                                                                       {"address": "98:D3:31:00:00:02", "name": "HC-05", "type": "classic", "rssi": -70, "seen": True}]}}]
         if action == "record_audio":
             two = a.get("channels") == 2
             return [{"type": "json", "data": {"rms_dbfs": -20, "peak_dbfs": -10, **({"channels": 2, "stereo": {"verdict": "two different channels"}} if two else {})}}]
         if action == "capture":
             return [image(PICTURES[0]), {"type": "json", "data": {"width": 64, "height": 36, "exposure_ms": a.get("exposure_ms", 10), "iso": a.get("iso", 400)}}]
-        if action.startswith("series_"):
+        if action.startswith("series_") or action == "clip_record":
             return self.run_series(action, a)
         sid = a.get("session") or self.recording or max(self.sessions, default="")
         if action == "session_list":
             return [{"type": "json", "data": {"recording": self.recording, "sessions": [self.short(s) for s in sorted(self.sessions, reverse=True)], "bytes": len(AUDIO), "bytes_limit": 2_000_000_000}}]
         if action == "session_start":
             self.recording, self.t0 = "20261201-110000", time.time()
-            self.sessions[self.recording] = dict(name=a.get("name", ""), state="recording", inputs=[k for k in ("sensors", "audio") if a.get(k)], kept=False, marks=[], started="2026-12-01T11:00:00Z", duration_s=0)
+            self.sessions[self.recording] = dict(name=a.get("name", ""), state="recording", inputs=[k for k in ("sensors", "audio", "signal") if a.get(k)], kept=False, marks=[], started="2026-12-01T11:00:00Z", duration_s=0)
         elif action == "session_mark":
             self.sessions[self.recording]["marks"].append({"t_s": round(time.time() - self.t0, 2), "text": a.get("text", "")})
         elif action == "session_stop":

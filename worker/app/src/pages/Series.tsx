@@ -9,9 +9,9 @@ import { ago, every } from "../util";
 import { seriesZip } from "../zip";
 
 /** The actions this card offers: they are not repeated under Actions. */
-export const SERIES_ACTIONS = new Set(["series_start", "series_stop", "series_list", "series_info", "series_sheet", "series_picture", "series_keep", "series_delete", "series_read"]);
+export const SERIES_ACTIONS = new Set(["series_start", "clip_record", "series_stop", "series_list", "series_info", "series_sheet", "series_picture", "series_keep", "series_delete", "series_read"]);
 
-interface OneSeries { series: string; name: string; started: string; state: string; duration_s: number; ended_by?: string; every_s: number; on_change: boolean; kept?: boolean; pictures: number; bytes: number }
+interface OneSeries { series: string; name: string; started: string; state: string; duration_s: number; ended_by?: string; every_s: number; on_change: boolean; video?: boolean; fps?: number; kept?: boolean; pictures: number; bytes: number }
 interface Listing { running: string | null; series: OneSeries[]; bytes: number; bytes_limit: number }
 interface Sheet { width: number; height: number; columns: number; cell_width: number; cell_height: number; pictures: number; shown: { n: number; t_s: number }[] }
 interface Crop { x: number; y: number; w: number; h: number }
@@ -21,6 +21,8 @@ const json = <T,>(r: CallResult) => (r.content?.find((c) => c.type === "json") a
 const image = (r: CallResult) => { const i = r.content?.find((c) => c.type === "image") as { mime_type: string; data: string } | undefined; return i && `data:${i.mime_type};base64,${i.data}`; };
 const how = (s: OneSeries) => (s.on_change ? "when it changes" : `every ${s.every_s} s`);
 const count = (n: number) => `${n} picture${n === 1 ? "" : "s"}`;
+/** A picture's time: the frames of a video are only some ms apart. */
+const when = (s: OneSeries, t: number) => (s.video ? `${(t * 1000).toFixed(1)} ms` : fmtDuration(t));
 
 export function Series({ id, actions, online, readOnly }: { id: string; actions: ActionSpec[]; online: boolean; readOnly: boolean }) {
   const [list, setList] = useState<Listing | null>(null);
@@ -38,6 +40,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
   const current = useRef(id);
   current.current = id;
   const props = actions.find((a) => a.name === "series_start")?.input_schema?.properties ?? {};
+  const film = actions.find((a) => a.name === "clip_record")?.input_schema?.properties;
   const off = readOnly ? "The device is read-only" : !online ? "The device is offline" : "";
 
   /** [quiet]: a look in the background says nothing when it fails. */
@@ -61,7 +64,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
 
   async function act(action: string, args: Record<string, unknown>, done: string): Promise<CallResult> {
     setBusy(action); setMsg(null);
-    const r = await api.call(id, action, args, { history: false, timeoutMs: action === "series_start" ? Math.max(60_000, handTimeout(hand, props) ?? 0) : undefined });
+    const r = await api.call(id, action, args, { history: false, timeoutMs: action === "clip_record" ? 60_000 + 2000 * Number(args.seconds) : action === "series_start" ? Math.max(60_000, handTimeout(hand, props) ?? 0) : undefined });
     setBusy("");
     setMsg(r.ok ? (done ? { ok: true, text: done } : null) : { ok: false, text: r.error ?? "error" });
     if (r.ok || !r.auth) await load();
@@ -80,7 +83,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
   const least = Number((props.every_s as { minimum?: number } | undefined)?.minimum ?? 1);
   return (
     <section class="card" id="series" data-series-card>
-      <h2>Picture series</h2>
+      <h2>Picture series{film ? " and video clips" : ""}</h2>
       <p class="mut small" style="margin-top:-6px">The phone takes pictures by itself for hours, e.g. of a display, also with its screen off. They stay on the phone until you download them.</p>
       {running ? (
         <div class="sesrun" data-running={running.series}>
@@ -123,18 +126,45 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
           </div>
         </form>
       )}
+      {film && !running && <Film props={film} busy={busy} off={off} onFilm={async (args) => { const r = await act("clip_record", args, ""); if (r.ok) setOpen(json<OneSeries>(r)?.series ?? null); return r.ok; }} />}
       {msg && <p class={"small " + (msg.ok ? "ok" : "bad")} role="status">{msg.text}</p>}
       {!online && !list && <p class="mut">The device is offline: its series show once it is back.</p>}
       {list && !list.series.length && <p class="mut">No picture series yet.</p>}
       {list?.series.map((s) => (
         <details class="group ses" key={s.series} data-series={s.series} open={open === s.series} onToggle={(e) => { const o = (e.target as HTMLDetailsElement).open; if (o) setOpen(s.series); else if (open === s.series) setOpen(null); }}>
-          <summary>{s.name || "Series"} <span class="mut">· {count(s.pictures)} · {fmtDuration(s.duration_s)} · {fmtBytes(s.bytes)} · <span title={new Date(s.started).toLocaleString()}>{ago(s.started)}</span>{s.kept ? " · kept" : ""}</span></summary>
+          <summary>{s.name || (s.video ? "Video" : "Series")} <span class="mut">· {s.video ? `${s.duration_s.toFixed(1)} s at ${Math.round(s.fps ?? 0)} fps` : `${count(s.pictures)} · ${fmtDuration(s.duration_s)}`} · {fmtBytes(s.bytes)} · <span title={new Date(s.started).toLocaleString()}>{ago(s.started)}</span>{s.kept ? " · kept" : ""}</span></summary>
           {open === s.series && <Look id={id} s={s} running={s === running} online={online} off={off} busy={!!busy} onKeep={() => act("series_keep", { series: s.series, keep: !s.kept }, "")}
-            onDelete={() => { if (confirm(`Delete the picture series “${s.name || s.series}” with all its pictures from the phone?`)) act("series_delete", { series: s.series }, "Deleted"); }} />}
+            onDelete={() => { if (confirm(s.video ? `Delete the video “${s.name || s.series}” from the phone?` : `Delete the picture series “${s.name || s.series}” with all its pictures from the phone?`)) act("series_delete", { series: s.series }, "Deleted"); }} />}
         </details>
       ))}
       {list && list.series.length > 0 && <p class="mut small">{fmtBytes(list.bytes)} of {fmtBytes(list.bytes_limit)} used on the phone. When it is full, the oldest go first, except kept ones. <button type="button" class="link" disabled={!online || !!busy} onClick={() => load()}>Refresh</button></p>}
     </section>
+  );
+}
+
+/** A short video as fast as the camera can, looked at frame by frame. */
+function Film({ props, busy, off, onFilm }: { props: NonNullable<ActionSpec["input_schema"]>["properties"] & {}; busy: string; off: string; onFilm: (args: Record<string, unknown>) => Promise<boolean> }) {
+  const rates = [...((props.fps?.enum as number[] | undefined) ?? [])].sort((a, b) => b - a);
+  const [fps, setFps] = useState("");
+  const [secs, setSecs] = useState("2");
+  const [light, setLight] = useState(false);
+  const [name, setName] = useState("");
+  return (
+    <form class="sesnew" data-film onSubmit={async (e) => {
+      e.preventDefault();
+      if (await onFilm({ seconds: Number(secs), ...(fps ? { fps: Number(fps) } : {}), ...(light ? { light: true } : {}), ...(name.trim() ? { name: name.trim() } : {}) })) setName("");
+    }}>
+      <div class="row">
+        <b>Video</b>
+        <select aria-label="Frames per second" value={fps} onChange={(e) => setFps((e.target as HTMLSelectElement).value)}><option value="">fastest</option>{rates.map((r) => <option value={String(r)}>{r} fps</option>)}</select>
+        <label class="row" style="gap:4px"><input type="number" aria-label="Seconds of video" min={0.1} max={(props.seconds as { maximum?: number } | undefined)?.maximum ?? 30} step="any" required value={secs} onInput={(e) => setSecs((e.target as HTMLInputElement).value)} style="width:70px" /> s</label>
+        {!!props.light && <label class="row" style="gap:4px"><input type="checkbox" name="film-light" checked={light} onChange={(e) => setLight((e.target as HTMLInputElement).checked)} />Light</label>}
+      </div>
+      <div class="row">
+        <input type="text" aria-label="Name of the video" placeholder="name (optional)" maxLength={200} value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} style="flex:1 1 140px;min-width:0" />
+        <button type="submit" disabled={!!busy || !!off} title={off}>{busy === "clip_record" ? "Filming…" : "Film"}</button>
+      </div>
+    </form>
   );
 }
 
@@ -205,15 +235,19 @@ function Look({ id, s, running, online, off, busy, onKeep, onDelete }: { id: str
     const ctl = (abort.current = new AbortController());
     setErr(""); setJob({ done: 0, size: s.bytes });
     const file = (name: string, progress: (d: number, n: number) => void) => download((offset, length) => api.call(id, "series_read", { series: s.series, file: name, offset, length }, { history: false }), ctl.signal, progress);
+    const bytes = (done: number, size: number) => setJob({ done, size });
     try {
-      const csv = await file("pictures.csv", () => {});
-      const pics = csv && (await file("pictures.mjpeg", (done, size) => setJob({ done, size })));
-      if (!csv || !pics) return;
-      const blob = await seriesZip(csv, pics, s.started);
+      let blob = s.video ? await file("video.mp4", bytes) : null;
+      if (!s.video) {
+        const csv = await file("pictures.csv", () => {});
+        const pics = csv && (await file("pictures.mjpeg", bytes));
+        if (csv && pics) blob = await seriesZip(csv, pics, s.started);
+      }
+      if (!blob) return;
       if (ctl.signal.aborted) return;
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `${s.series}.zip`;
+      a.download = `${s.series}.${s.video ? "mp4" : "zip"}`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
     } catch (e) {
@@ -238,7 +272,7 @@ function Look({ id, s, running, online, off, busy, onKeep, onDelete }: { id: str
         <div class="sheet" data-sheet style={{ opacity: wait ? 0.6 : 1 }}>
           <img src={sheet.src} alt={`Contact sheet with ${count(m.shown.length)}`} width={m.width} height={m.height} />
           {m.shown.map((p, i) => (
-            <button type="button" aria-label={`Picture ${p.n}, ${fmtDuration(p.t_s)}`} title={`Picture ${p.n}, ${fmtDuration(p.t_s)}`} disabled={!online} onClick={() => show(p.n)}
+            <button type="button" aria-label={`Picture ${p.n}, ${when(s, p.t_s)}`} title={`Picture ${p.n}, ${when(s, p.t_s)}`} disabled={!online} onClick={() => show(p.n)}
               style={{ left: `${((i % m.columns) * m.cell_width * 100) / m.width}%`, top: `${(Math.floor(i / m.columns) * m.cell_height * 100) / m.height}%`, width: `${(m.cell_width * 100) / m.width}%`, height: `${(m.cell_height * 100) / m.height}%` }} />
           ))}
         </div>
@@ -246,7 +280,7 @@ function Look({ id, s, running, online, off, busy, onKeep, onDelete }: { id: str
       {one && (
         <div data-picture={one.n}>
           <div class="row">
-            <b>Picture {one.n}</b> <span class="mut small" title={new Date(Date.parse(s.started) + one.t * 1000).toLocaleString()}>after {fmtDuration(one.t)}</span>
+            <b>Picture {one.n}</b> <span class="mut small" title={new Date(Date.parse(s.started) + one.t * 1000).toLocaleString()}>after {when(s, one.t)}</span>
             <button type="button" aria-label="Picture before" disabled={!online || one.n <= 1} onClick={() => show(one.n - 1)}>‹</button>
             <button type="button" aria-label="Next picture" disabled={!online || one.n >= s.pictures} onClick={() => show(one.n + 1)}>›</button>
             <button type="button" onClick={() => setOne(null)}>Close</button>
@@ -258,7 +292,7 @@ function Look({ id, s, running, online, off, busy, onKeep, onDelete }: { id: str
       <div class="row">
         {job
           ? <><progress max={job.size || 1} value={job.done} aria-label="Download of the pictures" /><button type="button" onClick={() => abort.current?.abort()}>Cancel</button></>
-          : <button type="button" disabled={!online || running} title={running ? "Stop the series first" : ""} onClick={get}>Download all (ZIP)</button>}
+          : <button type="button" disabled={!online || running} title={running ? "Stop the series first" : ""} onClick={get}>{s.video ? "Download video" : "Download all (ZIP)"}</button>}
         <button type="button" disabled={busy || !!off} title={off} onClick={onKeep}>{s.kept ? "Do not keep" : "Keep"}</button>
         <button type="button" class="danger" disabled={busy || !!off || !!job || running} title={off} onClick={onDelete}>Delete</button>
       </div>

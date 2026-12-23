@@ -221,8 +221,8 @@ object Drivers {
         }
         // recordings of an hour, in files on the phone: only where the program has a place for them (the app)
         sessionStore?.let { store ->
-            if (sensors?.sharedKinds?.isNotEmpty() == true || sensors?.canLocate == true || micSource != null) {
-                parts["sessions"] = SessionDriver(id, PhoneDriver.partConfig(dev, "sessions"), store(), sensors, micSource, micLock)
+            if (sensors?.sharedKinds?.isNotEmpty() == true || sensors?.canLocate == true || micSource != null || parts["bluetooth"] != null) {
+                parts["sessions"] = SessionDriver(id, PhoneDriver.partConfig(dev, "sessions"), store(), sensors, micSource, micLock, parts["bluetooth"] as? BluetoothDriver)
             }
         }
         // pictures over hours, in files on the phone too

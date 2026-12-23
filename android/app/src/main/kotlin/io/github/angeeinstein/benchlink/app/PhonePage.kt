@@ -428,7 +428,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
             val s = AgentState.sessions()?.running() ?: return@let
             // whole minutes only: a screen changed every second never looks idle to Android
             val t = if (s.seconds < 60) "started" else "${(s.seconds / 60).toInt()} min"
-            val text = listOf(s.name, t, s.inputs.joinToString(", ") { SESSION_INPUTS.getValue(it).lowercase() }, "${s.marks} mark${if (s.marks == 1) "" else "s"}").filter { it.isNotEmpty() }.joinToString(" · ")
+            val text = listOf(s.name, t, s.inputs.joinToString(", ") { (SESSION_INPUTS[it] ?: "signal strength").lowercase() }, "${s.marks} mark${if (s.marks == 1) "" else "s"}").filter { it.isNotEmpty() }.joinToString(" · ")
             if (line.text.toString() != text) line.text = text
         }
         val now = System.currentTimeMillis()

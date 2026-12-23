@@ -33,6 +33,8 @@ import io.github.angeeinstein.benchlink.core.Flicker
 import io.github.angeeinstein.benchlink.core.RowFrame
 import io.github.angeeinstein.benchlink.core.RowFrames
 import io.github.angeeinstein.benchlink.core.SheetLayout
+import io.github.angeeinstein.benchlink.core.VideoMode
+import io.github.angeeinstein.benchlink.core.VideoTaken
 import io.github.angeeinstein.benchlink.core.Shot
 import io.github.angeeinstein.benchlink.core.Watched
 import io.github.angeeinstein.benchlink.core.Log
@@ -137,7 +139,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         take(camera, maxW, maxH, quality, warmupS, rotation, false)
 
     /** For watching a display: part of the picture, fixed focus and exposure, several pictures, noticing a change. */
-    override val features = setOf("crop", "focus", "exposure", "series", "watch", "frames", "sheet", "watch_series", "rows")
+    override val features = setOf("crop", "focus", "exposure", "series", "watch", "frames", "sheet", "watch_series", "rows", "video")
 
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean): ByteArray =
         take(camera, maxW, maxH, quality, warmupS, rotation, light, Shot())
@@ -809,6 +811,97 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         }
     } }
 
+    /**
+     * Films with the phone's video encoder. High-speed video goes through a session of its own kind, where
+     * the camera itself sets focus and exposure; at normal rates everything works as for a picture.
+     */
+    @SuppressLint("MissingPermission") // checked first
+    override suspend fun video(camera: CameraInfo, rotation: Int, shot: Shot, mode: VideoMode, seconds: Double, light: Boolean, file: java.io.File, shouldStop: () -> Boolean): VideoTaken = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
+        if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
+        val ch = mgr.getCameraCharacteristics(camera.id)
+        val turn = ((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360
+        val writer = VideoWriter(mode, turn, file)
+        val thread = HandlerThread("benchlink-video").apply { start() }
+        val handler = Handler(thread.looper)
+        // the steady rate itself, else the nearest range that reaches it
+        val fps = if (mode.highSpeed) android.util.Range(mode.fps, mode.fps)
+        else ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.filter { it.upper == mode.fps }?.maxByOrNull { it.lower }
+        Log.i("benchlink.$deviceId", "camera ${camera.name}: filming $seconds s (${mode.w}x${mode.h}, ${mode.fps} fps${if (mode.highSpeed) ", high speed" else ""}${if (light) ", light on" else ""})")
+        val state = DeviceState()
+        try {
+            val device = open(camera.id, handler, state)
+            try {
+                val session = withTimeoutOrNull(10_000) { if (mode.highSpeed) fastSession(device, writer.surface, handler) else session(device, listOf(writer.surface), handler) }
+                    ?: throw IOException(state.error ?: "the camera did not get ready within 10 s")
+                try {
+                    fun request(lock: Boolean, hand: ByHand?) = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                        addTarget(writer.surface)
+                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        if (fps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
+                        applyShot(this, ch, shot)
+                        if (light || torch[camera.id] == true) torchOn(this)
+                        if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
+                        hand?.let { expose(this, it) }
+                    }.build()
+                    if (mode.highSpeed && Build.VERSION.SDK_INT >= 23) {
+                        val fast = session as android.hardware.camera2.CameraConstrainedHighSpeedCaptureSession
+                        fast.setRepeatingBurst(fast.createHighSpeedRequestList(request(false, null)), null, handler)
+                        delay(1000) // exposure, white balance and focus settle
+                    } else settle(session, handler, shot, camera) { lock, hand -> request(lock, hand) }
+                    writer.begin(seconds)
+                    var seen = 0
+                    var since = System.nanoTime()
+                    while (!writer.full && !shouldStop()) {
+                        state.error?.let { throw IOException(it) }
+                        writer.error?.let { throw IOException("the video could not be written: ${it.message}", it) }
+                        if (writer.frames != seen) { seen = writer.frames; since = System.nanoTime() }
+                        else if (System.nanoTime() - since > 5_000_000_000L) throw IOException("the camera delivered no frames for the video at this size and rate")
+                        delay(20)
+                    }
+                    try { session.stopRepeating() } catch (e: Exception) {}
+                } finally {
+                    session.close()
+                }
+            } finally {
+                device.close()
+            }
+            val times = writer.finish()
+            if (turn % 180 == 0) VideoTaken(times, mode.w, mode.h) else VideoTaken(times, mode.h, mode.w)
+        } catch (e: CameraAccessException) {
+            throw IOException(state.error ?: accessText(e), e)
+        } finally {
+            if (state.started) withContext(NonCancellable) { withTimeoutOrNull(3000) { state.closed.await() } }
+            writer.close()
+            thread.quitSafely()
+            if (torch[camera.id] == true && Build.VERSION.SDK_INT >= 23) {
+                try { mgr.setTorchMode(camera.id, true) } catch (e: Exception) { Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e") }
+            }
+        }
+    } }
+
+    @Suppress("DEPRECATION") // as session(): the form Android 6 has
+    private suspend fun fastSession(device: CameraDevice, surface: Surface, handler: Handler): CameraCaptureSession {
+        if (Build.VERSION.SDK_INT < 23) throw IOException("high-speed video needs Android 6")
+        return suspendCancellableCoroutine { cont ->
+            device.createConstrainedHighSpeedCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {
+                    if (cont.isActive) cont.resume(s) { s.close() } else s.close()
+                }
+
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    if (cont.isActive) cont.resumeWithException(IOException("the camera refused this high-speed video"))
+                }
+            }, handler)
+        }
+    }
+
+    override fun videoFrames(file: java.io.File, timesS: DoubleArray, n: List<Int>, crop: Crop?, maxSide: Int): List<ByteArray> {
+        val turn = android.media.MediaMetadataRetriever().let { r ->
+            try { r.setDataSource(file.path); r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toFloatOrNull() ?: 0f } finally { r.release() }
+        }
+        return VideoReader.frames(file, timesS, n) { img -> process(frameJpeg(img), 88, crop, maxSide, turn) }
+    }
+
     /** The mean brightness of the rows [y0] until [y1] within [area]; [straight]: the values are brightness already, else about its 2.2nd root. */
     private fun rowsOf(img: android.media.Image, area: Crop, y0: Int, y1: Int, straight: Boolean): RowFrame {
         val p = img.planes[0]
@@ -875,17 +968,21 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         return Triple(grid, if (cn == 0) 0f else us / (255f * cn), if (cn == 0) 0f else vs / (255f * cn))
     }
 
-    /** A camera frame (YUV) as a JPEG, as the sensor sees it (not turned yet). */
+    /** A camera's or video's frame (YUV) as a JPEG, as the sensor sees it (not turned yet). */
     private fun frameJpeg(img: android.media.Image): ByteArray {
-        val w = img.width
-        val h = img.height
+        // a video decoder's frame may have more lines than the picture (1088 for 1080)
+        val part = img.cropRect
+        val x0 = part.left / 2 * 2
+        val y0 = part.top / 2 * 2
+        val w = part.width() / 2 * 2
+        val h = part.height() / 2 * 2
         val nv21 = ByteArray(w * h * 3 / 2)
         val (y, u, v) = Triple(img.planes[0], img.planes[1], img.planes[2])
         var o = 0
-        for (r in 0 until h) for (c in 0 until w) nv21[o++] = y.buffer.get(r * y.rowStride + c * y.pixelStride)
+        for (r in 0 until h) for (c in 0 until w) nv21[o++] = y.buffer.get((y0 + r) * y.rowStride + (x0 + c) * y.pixelStride)
         for (r in 0 until h / 2) for (c in 0 until w / 2) {
-            nv21[o++] = v.buffer.get(r * v.rowStride + c * v.pixelStride)
-            nv21[o++] = u.buffer.get(r * u.rowStride + c * u.pixelStride)
+            nv21[o++] = v.buffer.get((y0 / 2 + r) * v.rowStride + (x0 / 2 + c) * v.pixelStride)
+            nv21[o++] = u.buffer.get((y0 / 2 + r) * u.rowStride + (x0 / 2 + c) * u.pixelStride)
         }
         val out = java.io.ByteArrayOutputStream()
         android.graphics.YuvImage(nv21, ImageFormat.NV21, w, h, null).compressToJpeg(android.graphics.Rect(0, 0, w, h), 90, out)
@@ -978,6 +1075,28 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 rowTime = CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW in ch.availableCaptureResultKeys)
         }
 
+        /** How this camera films: Android's steady frame rates for apps, and its high-speed video where the phone gives it to apps. */
+        private fun videoModes(ch: CameraCharacteristics): List<VideoMode> {
+            val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return emptyList()
+            val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.filter { it.upper in 15..1000 }.orEmpty()
+            val rates = ranges.filter { it.lower == it.upper }.map { it.upper }.ifEmpty { listOfNotNull(ranges.maxOfOrNull { it.upper }) }.distinct()
+            val sizes = map.getOutputSizes(android.media.MediaCodec::class.java)?.filter { maxOf(it.width, it.height) <= 1920 && minOf(it.width, it.height) >= 240 }.orEmpty()
+            val out = ArrayList<VideoMode>()
+            for (fps in rates) for ((_, same) in sizes.groupBy { minOf(it.width, it.height) }) {
+                val s = same.maxByOrNull { it.width.toLong() * it.height }!!
+                val least = map.getOutputMinFrameDuration(android.media.MediaCodec::class.java, s)
+                if (if (least > 0) least <= 1.02e9 / fps else fps <= 30) out += VideoMode(s.width, s.height, fps)
+            }
+            if (Build.VERSION.SDK_INT >= 23 && ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(REQUEST_HIGH_SPEED) == true) {
+                for (s in map.highSpeedVideoSizes) for (r in try { map.getHighSpeedVideoFpsRangesFor(s) } catch (e: IllegalArgumentException) { emptyArray() }) {
+                    val m = VideoMode(s.width, s.height, r.upper, highSpeed = true)
+                    // a steady rate is for filming, a range for a preview beside it
+                    if (r.lower == r.upper && out.none { it.fps == m.fps && it.lines == m.lines }) out += m
+                }
+            }
+            return out
+        }
+
         fun list(ctx: Context): List<CameraInfo> {
             val mgr = ctx.service<CameraManager>(Context.CAMERA_SERVICE) ?: return emptyList()
             val ids = try {
@@ -1008,7 +1127,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     biggest?.let { put("max_size", JsonArray(listOf(JsonPrimitive(it.width), JsonPrimitive(it.height)))) }
                     if (focal.isNotEmpty()) put("focal_length_mm", JsonArray(focal.map { JsonPrimitive(it) }))
                     put("light", ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true)
-                }, manual(ch))
+                }, manual(ch), videoModes(ch))
             }
         }
 
