@@ -178,7 +178,7 @@ they enlarge: `back_3x`, `back_5x` (in `get_info` with `telephoto`, the zoom rat
 rounded as phone makers do it (2.7 times: `back_3x`). `lens` in the result says whose lens took the
 picture (`back_5x`, or e.g. `back`), and `lens_by` how the app got it:
 - `direct`: the app asked for this very lens, and the lens delivered.
-- `zoom`: the phone refused that, or the lens found no focus (too near, too dark, nothing to focus on). The app then zooms the
+- `zoom`: the phone refused that, or the lens found no focus (too near, too dark, nothing to focus on) or gave a blurred picture. The app then zooms the
   camera and the phone decides: for something too near or too dark it enlarges another lens's picture.
   Phones often change to the lens only somewhat above its own ratio, so the app raises the zoom in small
   steps until they do, and tries that one first the next time.
@@ -186,8 +186,13 @@ picture (`back_5x`, or e.g. `back`), and `lens_by` how the app got it:
 `zoom` in the result is the ratio the picture was taken with. By zoom it can be up to a third more than
 directly, so the picture shows less around the edges and a `crop` lies elsewhere: compare `zoom` before
 comparing pictures.
-Falling back to zoom makes that one picture take up to about 18 s. A lens the phone refused is asked for
+Falling back to zoom makes that one picture take up to about 20 s. A lens the phone refused is asked for
 again after 10 minutes, one without focus after 30 s (at once with `focus_m`, as it then needs no focus of its own).
+In dim light a lens can say it is in focus while its picture is a blur. So the app looks at the picture itself:
+`sharpness` compares the steepest steps between neighbouring pixels with those over a few pixels (below 0.25: out of
+focus; sharp pictures have 0.3 and more). A blurred one counts as no focus found. Of the lens's own picture and the one
+by zoom the sharper is kept, as a plain wall never looks sharp. A video is looked at afterwards, `lens_note` says if it is blurred.
+A `focus_m` nearer than the lens says it can focus is tried all the same (not for videos): some lenses can.
 `lens_note` says why the lens was not used directly, and how far its focus got. Where the lens keeps
 searching or gives up, the app first asks it for one more search and holds what that finds;
 `lens_note` then says that too, and the focus stays there while the camera runs.
