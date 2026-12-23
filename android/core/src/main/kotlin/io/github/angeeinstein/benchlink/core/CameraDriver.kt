@@ -35,6 +35,9 @@ interface CameraSource {
     /** Extra rotation chosen on the device itself (0, 90, 180, 270); null: the configuration's. */
     val chosenRotation: Int? get() = null
 
+    /** What each camera's hardware can do (get_hardware), or null. */
+    fun hardware(): JsonObject? = null
+
     /** One JPEG or PNG picture, at most [maxW] × [maxH] where the camera offers such a size. */
     suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray
 
@@ -131,6 +134,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     /** The cameras with a light, and the lights switched on with set_light (until switched off). */
     private val lit: List<String>
     private val lights = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    override suspend fun hardware(): JsonObject? = source.hardware()
 
     init {
         if (rotation !in ROTATIONS) throw ConfigException("device '$deviceId': rotation must be 0, 90, 180 or 270")

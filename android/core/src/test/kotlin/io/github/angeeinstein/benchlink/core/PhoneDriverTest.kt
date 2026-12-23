@@ -68,6 +68,21 @@ class PhoneDriverTest {
         d.close()
     }
 
+    /** get_hardware: one section per feature that tells something; an error in one hides no other. */
+    @Test fun hardwareOfEveryFeature() = runBlocking<Unit> {
+        fun part(name: String, answer: () -> JsonObject?) = object : Driver(name, DeviceConfig(name, "k", name, JsonObject(emptyMap()))) {
+            override val vendor = "x"; override val model = "x"; override val kind = name
+            override suspend fun hardware() = answer()
+        }
+        val d = PhoneDriver("phone", phone(), linkedMapOf(
+            "camera" to part("camera") { throw IllegalStateException("camera service gone") },
+            "sensors" to part("sensors") { args("""{"accel": {"max_rate_hz": 416.7}}""") },
+            "microphone" to part("microphone") { null },
+        ), "Some Phone")
+        val h = d.handle("get_hardware", null)[0]["data"]!!.jsonObject
+        assertEquals(args("""{"model": "Some Phone", "camera": {"error": "camera service gone"}, "sensors": {"accel": {"max_rate_hz": 416.7}}}"""), h)
+    }
+
     @Test fun onlyTheListedFeatures() = runBlocking<Unit> {
         val d = Drivers.create(phone(listOf("camera")))
         val n = names(d)

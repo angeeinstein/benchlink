@@ -1,17 +1,25 @@
 package io.github.angeeinstein.benchlink.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.MicrophoneInfo
 import android.os.Build
 import io.github.angeeinstein.benchlink.core.ActionException
 import io.github.angeeinstein.benchlink.core.AudioSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -38,14 +46,44 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
     override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray =
         io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("microphone") { record(seconds, rate, shouldStop, MediaRecorder.AudioSource.MIC) }
 
-    /** For measuring: the input without automatic gain and noise suppression (UNPROCESSED where the phone has it, else VOICE_RECOGNITION, which Android requires to be without them). */
-    override suspend fun recordRaw(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray {
-        val am = ctx.service<AudioManager>(Context.AUDIO_SERVICE)
-        val unprocessed = Build.VERSION.SDK_INT >= 24 && am?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
-        return io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("microphone") {
-            record(seconds, rate, shouldStop, if (unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION)
+    override val stereoInputs: List<String> get() = INPUTS.keys.filter { it != "unprocessed" || hasUnprocessed() }
+
+    override suspend fun recordStereo(input: String, seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray =
+        io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("microphone") { record(seconds, rate, shouldStop, INPUTS.getValue(input), channels = 2) }
+
+    /** The input without any processing, where the phone has it (Android 7+). */
+    private fun hasUnprocessed(): Boolean = Build.VERSION.SDK_INT >= 24 &&
+        ctx.service<AudioManager>(Context.AUDIO_SERVICE)?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+
+    private fun rawInput(): Int = if (hasUnprocessed()) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION
+
+    override fun hardware(): JsonObject = buildJsonObject {
+        put("unprocessed_input", hasUnprocessed())
+        val am = ctx.service<AudioManager>(Context.AUDIO_SERVICE) ?: return@buildJsonObject
+        // channel counts and rates: an empty list means the system converts to any
+        if (Build.VERSION.SDK_INT >= 23) putJsonArray("inputs") {
+            for (d in am.getDevices(AudioManager.GET_DEVICES_INPUTS)) add(buildJsonObject {
+                put("type", INPUT_TYPES[d.type] ?: "type ${d.type}")
+                putJsonArray("channels") { d.channelCounts.sorted().forEach { add(JsonPrimitive(it)) } }
+                putJsonArray("sample_rates") { d.sampleRates.sorted().forEach { add(JsonPrimitive(it)) } }
+            })
+        }
+        if (Build.VERSION.SDK_INT >= 28) putJsonArray("microphones") {
+            val mics = try { am.microphones } catch (e: Exception) { emptyList() }
+            for (m in mics) add(buildJsonObject {
+                put("name", m.description)
+                put("type", INPUT_TYPES[m.type] ?: "type ${m.type}")
+                // metres from the phone's bottom left back corner, where the maker tells it
+                m.position.takeIf { it != MicrophoneInfo.POSITION_UNKNOWN }?.let { p ->
+                    putJsonArray("position_m") { for (v in listOf(p.x, p.y, p.z)) add(JsonPrimitive(v)) }
+                }
+            })
         }
     }
+
+    /** For measuring: the input without automatic gain and noise suppression (UNPROCESSED where the phone has it, else VOICE_RECOGNITION, which Android requires to be without them). */
+    override suspend fun recordRaw(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray =
+        io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("microphone") { record(seconds, rate, shouldStop, rawInput()) }
 
     /** One recording without end for the measurement engine: pieces of 10 ms as they come, without voice processing. */
     override suspend fun stream(rate: Int, shouldStop: () -> Boolean, chunk: (ShortArray, Int) -> Unit) =
@@ -55,11 +93,9 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
         if (!hasPermission(ctx)) throw ActionException("the app may not use the microphone yet: open benchlink on the phone and tap Allow microphone")
         val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (min <= 0) throw ActionException("the microphone does not record at $rate Hz on this phone")
-        val am = ctx.service<AudioManager>(Context.AUDIO_SERVICE)
-        val unprocessed = Build.VERSION.SDK_INT >= 24 && am?.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
         val rec = try {
             @Suppress("MissingPermission") // checked above
-            AudioRecord(if (unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate / 2 * 2))
+            AudioRecord(rawInput(), rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate / 2 * 2))
         } catch (e: IllegalArgumentException) {
             throw ActionException("the microphone does not record at $rate Hz on this phone: ${e.message}")
         }
@@ -86,17 +122,18 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
     override fun supportsRate(rate: Int): Boolean =
         AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) > 0
 
-    private suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean, input: Int): ShortArray = withContext(Dispatchers.IO) {
+    private suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean, input: Int, channels: Int = 1): ShortArray = withContext(Dispatchers.IO) {
         if (!hasPermission(ctx)) throw ActionException(
             "the app may not use the microphone yet: open benchlink on the phone and tap Allow microphone " +
                 "(or: adb shell pm grant io.github.angeeinstein.benchlink android.permission.RECORD_AUDIO)",
         )
-        val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        if (min <= 0) throw ActionException("the microphone does not record at $rate Hz on this phone")
-        val total = (seconds * rate).toInt()
+        val mask = if (channels == 2) AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
+        val min = AudioRecord.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
+        if (min <= 0) throw ActionException("the microphone does not record at $rate Hz${if (channels == 2) " with two channels" else ""} on this phone")
+        val total = (seconds * rate).toInt() * channels
         val rec = try {
             @Suppress("MissingPermission") // checked above
-            AudioRecord(input, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate / 5 * 2))
+            AudioRecord(input, rate, mask, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate / 5 * 2 * channels))
         } catch (e: IllegalArgumentException) {
             throw ActionException("the microphone does not record at $rate Hz on this phone: ${e.message}")
         }
@@ -108,7 +145,7 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
             val out = ShortArray(total)
             var n = 0
             var blocks = 0
-            val block = maxOf(256, rate / 20)
+            val block = maxOf(256, rate / 20) * channels
             while (n < total && !shouldStop()) {
                 coroutineContext.ensureActive()
                 val r = rec.read(out, n, minOf(block, total - n))
@@ -124,6 +161,19 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
     }
 
     companion object {
+        /** Android's inputs worth comparing for two channels: phones often give real stereo only to some of them. */
+        private val INPUTS = mapOf(
+            "mic" to MediaRecorder.AudioSource.MIC,
+            "camcorder" to MediaRecorder.AudioSource.CAMCORDER,
+            "unprocessed" to 9, // MediaRecorder.AudioSource.UNPROCESSED (Android 7+)
+        )
+        @SuppressLint("InlinedApi") // only numbers, compared with what the phone itself lists
+        private val INPUT_TYPES = mapOf(
+            AudioDeviceInfo.TYPE_BUILTIN_MIC to "built-in microphone", AudioDeviceInfo.TYPE_TELEPHONY to "phone call",
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO to "Bluetooth headset", AudioDeviceInfo.TYPE_WIRED_HEADSET to "wired headset",
+            AudioDeviceInfo.TYPE_USB_DEVICE to "USB", AudioDeviceInfo.TYPE_USB_HEADSET to "USB headset", AudioDeviceInfo.TYPE_FM_TUNER to "FM radio",
+        )
+
         fun hasPermission(ctx: Context): Boolean = ctx.hasPermission(Manifest.permission.RECORD_AUDIO)
     }
 }

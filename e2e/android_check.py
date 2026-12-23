@@ -242,6 +242,14 @@ try:
     phone = next((c["data"] for c in call("get_info", device=CAM).get("content", []) if c.get("type") == "json"), {})
     # the measurements come with the camera and sensors (docs/MEASURE.md)
     check("phone: get_info has a section per feature", phone.get("features") == ["camera", "sensors", "measure"] and "measure" in phone, json.dumps(phone)[:300])
+    hw = next((c["data"] for c in call("get_hardware", device=CAM).get("content", []) if c.get("type") == "json"), {})
+    back = hw.get("camera", {}).get("back", {})
+    check("phone: get_hardware tells what the camera and the sensors can do", "level" in back and "high_speed_video" in back and hw.get("sensors", {}).get("accel", {}).get("max_rate_hz", 0) > 0,
+          json.dumps(hw)[:600])
+    fastest = phone.get("sensors", {}).get("max_rate_hz")
+    check("sensors: the fastest rate is the phone's own", fastest == max(hw["sensors"][k].get("max_rate_hz", 0) for k in ("accel", "gyro") if k in hw["sensors"]), f"{fastest} {json.dumps(hw.get('sensors'))[:300]}")
+    res = call("record", {"seconds": 1, "rate_hz": fastest}, device=CAM)
+    check("sensors: a recording at that rate works", res.get("ok") is True, json.dumps(res)[:300])
     info = phone.get("camera", {})
     names = [c.get("id") for c in info.get("cameras", [])]
     check("camera: get_info lists the phone's cameras by where they face", "back" in names and info.get("backend") == "android", json.dumps(info)[:300])

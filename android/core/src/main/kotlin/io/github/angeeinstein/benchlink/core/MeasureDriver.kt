@@ -201,6 +201,7 @@ class MeasureDriver(
                 putJsonObject("inputs") {
                     for ((clock, chans) in inputs) putJsonObject(clock) {
                         put("about", CLOCK_INFO[clock] ?: "")
+                        if (clock == "acc" || clock == "gyro") sensors?.let { put("max_rate_hz", it.maxRateHz) }
                         putJsonArray("channels") { chans.forEach { add(JsonPrimitive(it)) } }
                     }
                 }
@@ -457,7 +458,7 @@ class MeasureDriver(
             val s = sensors ?: return
             val wanted = engine.clocks.filter { it in SENSOR_CLOCKS }
             if (wanted.isEmpty()) return
-            val rate = (engine.paramOrNum("rate_hz") ?: 100.0).coerceIn(1.0, SensorsDriver.MAX_RATE_HZ)
+            val rate = engine.sensorRate(s.maxRateHz)
             val aligners = HashMap<SensorKind, Aligner>()
             val grav = FloatArray(3)
             val acc = DoubleArray(6)
@@ -635,7 +636,7 @@ class MeasureDriver(
         /** The microphone's samples never leave the phone as such (MeasureEngine's privateClocks). */
         val PRIVATE_CLOCKS = setOf("audio")
         val CLOCK_INFO = mapOf(
-            "acc" to "accelerometer, m/s², in the phone's axes (x right, y up the screen, z out of it): acc.* with gravity, lin.* without (gravity filtered out over 0.2 s); at least rate_hz (default 100, at most 200; phones often deliver more)",
+            "acc" to "accelerometer, m/s², in the phone's axes (x right, y up the screen, z out of it): acc.* with gravity, lin.* without (gravity filtered out over 0.2 s); at least rate_hz (default 100, at most max_rate_hz, which \"max\" stands for; phones often deliver more)",
             "gyro" to "rotation rate about the phone's axes, rad/s",
             "mag" to "magnetic field, µT",
             "light" to "light sensor, lx (most phones deliver only on change, a few times a second)",

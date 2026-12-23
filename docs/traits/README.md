@@ -95,7 +95,8 @@ beeper's pattern, a relay clicking, a motor's hum, a tone it should decode.
 
 | Action | Access | Arguments | Result |
 |---|---|---|---|
-| `record_audio` | **explicit**, with `access_min: "normal"`; not mutating | `seconds`? (0.1–30, default 5), `sample_rate`? (8000, 16000, 22050, 44100, 48000), `audio`? (the WAV, default true), `spectrogram`? (the picture, default true) | an `audio` item (`audio/wav`, 16-bit mono), a `json` summary and an `image` item (the spectrogram, PNG) |
+| `record_audio` | **explicit**, with `access_min: "normal"`; not mutating | `seconds`? (0.1–30, default 5), `sample_rate`? (of 8000, 16000, 22050, 44100, 48000 those the phone supports), `audio`? (the WAV, default true), `spectrogram`? (the picture, default true) | an `audio` item (`audio/wav`, 16-bit mono), a `json` summary and an `image` item (the spectrogram, PNG) |
+| `check_stereo` (phones) | as `record_audio` | none | whether the phone gives an app two different channels: per input (`mic`, `camcorder`, `unprocessed`) a `verdict`, the channels' levels, how `alike` they are and the delay between them (`delay_us`); numbers only |
 | `get_info` | normal, not mutating | none | `{"backend", "sample_rates", "default_sample_rate", "max_seconds", "level_telemetry", "recording"}` |
 
 - **Same access as a camera picture**: free for AI agents by default, or *Ask first* / *No* (device

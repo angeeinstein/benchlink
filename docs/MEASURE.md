@@ -84,7 +84,7 @@ zero count as silence.
 | `timeout_s` | The end at the latest, counted from the beginning, including the wait for `start`. Default: `duration_s` (or 60 s without one), plus 60 s with a start condition. |
 | `results` | Formulas computed for the report from params and the steps' outputs. |
 | `record` | Steps or inputs to keep as curves (at most 8), averaged down to `max_points` (default 400, at most 5000). |
-| `rate_hz` | The sensors' rate at least: default 100, at most 200 (phones often deliver more; every reading counts). |
+| `rate_hz` | The sensors' rate at least: default 100, or `"max"` for the fastest this phone's motion sensors give (`max_rate_hz` in `get_info`: 200 to 500 on many phones). A higher number than that means the fastest. Phones often deliver more than asked for; every reading counts. |
 | `mic` | `sample_rate` (default 16000) and `window_ms` (default 10: one `mic` sample per window; 1 for a stopwatch). |
 | `camera` | `crop` `{x, y, w, h}` (fractions of the picture as `capture` shows it), `focus_m`, `exposure_ev`. |
 | `light` | The flashlight: `{"mode": "on"}`, `{"mode": "blink", "hz": 10, "duty": 0.2}` or `{"mode": "sweep", "from_hz": 2, "to_hz": 15, "seconds": 30}`. At most about 20 Hz. It only stays on (no blinking) while the camera measures, and it is off afterwards. |

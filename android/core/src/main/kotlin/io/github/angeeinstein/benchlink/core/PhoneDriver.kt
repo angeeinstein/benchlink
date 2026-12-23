@@ -73,6 +73,26 @@ class PhoneDriver(
                 }
             }
         }
+        if (parts.isNotEmpty()) action(ActionSpec(
+            "get_hardware",
+            "What this phone's hardware can do, as Android tells it, for the features it shares: per camera the exposure, " +
+                "ISO and focus ranges, RAW, frame rates and high-speed video; per sensor its name, fastest rate, " +
+                "resolution and range; the microphones and their channels. Long; get_info has the short version.",
+            ui = buildJsonObject { put("group", "Phone") },
+        )) {
+            buildJsonObject {
+                put("model", model)
+                for ((feature, part) in parts) {
+                    try {
+                        part.hardware()?.let { put(feature, it) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) { // one feature's error must not hide the others
+                        put(feature, buildJsonObject { put("error", e.message ?: e.javaClass.simpleName) })
+                    }
+                }
+            }
+        }
         action(ActionSpec("emergency_stop", "Stops every feature at once: the light off, a recording stopped.", mutating = true)) {
             // all at once: the camera may wait some seconds for a picture, the others must not wait for it
             val results = coroutineScope {

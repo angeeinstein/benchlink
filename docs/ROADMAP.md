@@ -272,7 +272,7 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
 - Done: the camera's light where a phone has a flash LED (`set_light`, `capture(light)`; camera/1).
 - Done: the `sensors` driver in the Android app: tilt (with a zero you set), compass heading,
   vibration, rotation, light, air pressure, battery as telemetry; recordings of a movement at up to
-  200 samples/s (`record`, `record_start`/`record_stop`); watches that report an event when a value
+  200 samples/s, or what the phone's sensors give (`record`, `record_start`/`record_stop`); watches that report an event when a value
   leaves a range; the position (opt-in, access `explicit`). The dashboard's **level** panel shows any
   device with `tilt.pitch`/`tilt.roll`. A simulated version (`sim_sensors`) runs in the PC agent.
 - Done: live values in the dashboard. While a device page or a bench panel shows a device's values,

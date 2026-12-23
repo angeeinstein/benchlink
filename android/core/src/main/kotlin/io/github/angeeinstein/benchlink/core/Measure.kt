@@ -150,7 +150,7 @@ class MeasureEngine(
         if (curves.size > MAX_CURVES) throw MeasureException("record at most $MAX_CURVES curves")
         durationS = paramOrNum("duration_s")?.also { if (it <= 0) throw MeasureException("duration_s must be above 0") }
         timeoutS = (paramOrNum("timeout_s") ?: ((durationS ?: 60.0) + if (startCond != null) 60.0 else 0.0)).coerceAtLeast(0.1)
-        paramOrNum("rate_hz")?.let { if (it <= 0) throw MeasureException("rate_hz must be above 0") }
+        if (!fastest) paramOrNum("rate_hz")?.let { if (it <= 0) throw MeasureException("rate_hz must be above 0") }
         if (durationS == null && stopCond == null && paramOrNum("timeout_s") == null) {
             warnings += "no duration_s, stop or timeout_s: the measurement ends after ${timeoutS.toInt()} s"
         }
@@ -158,6 +158,11 @@ class MeasureEngine(
         clocks = usedClocks
         if (startCond == null) { state = State.RUNNING; startedAt = 0.0; steps.forEach { it.begin(0.0) } }
     }
+
+    private val fastest: Boolean get() = (spec["rate_hz"] as? JsonPrimitive)?.let { it.isString && it.content == "max" } == true
+
+    /** The sensors' rate asked for (`rate_hz`: a number, a param or "max"), at most [max], the fastest this phone gives. */
+    fun sensorRate(max: Double): Double = if (fastest) max else minOf(paramOrNum("rate_hz") ?: 100.0, max).coerceAtLeast(1.0)
 
     /** A number of the measurement, or the name of a param. */
     fun paramOrNum(k: String): Double? {
