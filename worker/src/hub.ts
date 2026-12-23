@@ -287,6 +287,9 @@ export class DeviceHub extends DurableObject<Env> {
         case "event":
           await this.handleEvent(msg);
           break;
+        case "manifest":
+          await this.handleManifest(ws, att, msg);
+          break;
         case "telemetry":
           this.handleTelemetry(msg);
           break;
@@ -440,15 +443,8 @@ export class DeviceHub extends DurableObject<Env> {
     att.agentVersion = typeof msg.agent_version === "string" ? msg.agent_version.slice(0, 100) : undefined;
     att.liveOk = Array.isArray(msg.features) && msg.features.includes("telemetry_live");
     ws.serializeAttachment(att);
-    // a category the owner set (e.g. the camera to free mode) also covers actions the device added since
-    const cats = (await this.ctx.storage.get<Record<string, Access>>("category_access")) ?? {};
-    if (Object.keys(cats).length) {
-      let ov = (await this.ctx.storage.get<Record<string, Access>>("access_overrides")) ?? {};
-      for (const [cat, level] of Object.entries(cats)) ov = categoryOverrides(manifest.actions, cat, level, ov);
-      await this.ctx.storage.put("access_overrides", ov);
-    }
+    await this.storeManifest(manifest);
     await this.ctx.storage.put({
-      manifest,
       agent_version: att.agentVersion ?? null,
       connected_since: new Date(att.connectedAt).toISOString(),
     });
@@ -462,7 +458,7 @@ export class DeviceHub extends DurableObject<Env> {
       max_frame_bytes: MAX_FRAME_BYTES,
       chunk_bytes: CHUNK_BYTES,
       // Optional features this hub understands (PROTOCOL.md section 3.2).
-      features: ["telemetry", "event_levels", "remote_screen", "telemetry_live", "files"],
+      features: ["telemetry", "event_levels", "remote_screen", "telemetry_live", "files", "manifest"],
       telemetry_interval_s: this.telemetryIntervalS(),
     });
     // a page watches already (e.g. the device reconnected): live rate from the start
@@ -475,6 +471,42 @@ export class DeviceHub extends DurableObject<Env> {
       await db.touchKey(this.env.DB, att.keyId);
     } catch (e) {
       console.error("D1 update after hello failed", e);
+    }
+  }
+
+  /** Keeps the owner's choices: a category they set (e.g. the camera to free mode) also covers actions the
+   *  device added since; choices per action stay as they are. */
+  private async storeManifest(manifest: Manifest): Promise<void> {
+    const cats = (await this.ctx.storage.get<Record<string, Access>>("category_access")) ?? {};
+    if (Object.keys(cats).length) {
+      let ov = (await this.ctx.storage.get<Record<string, Access>>("access_overrides")) ?? {};
+      for (const [cat, level] of Object.entries(cats)) ov = categoryOverrides(manifest.actions, cat, level, ov);
+      await this.ctx.storage.put("access_overrides", ov);
+    }
+    await this.ctx.storage.put("manifest", manifest);
+  }
+
+  /** A device's new manifest on the open connection (PROTOCOL.md section 3.13). A bad one is answered
+   *  with an error and changes nothing. */
+  private async handleManifest(ws: WebSocket, att: Attachment, msg: Record<string, unknown>): Promise<void> {
+    let manifest: Manifest;
+    try {
+      manifest = validateManifest(msg.manifest);
+    } catch (e) {
+      const err = e as ProtocolError;
+      this.sendJson(ws, { type: "error", code: err.code, message: `manifest not taken: ${err.message}` });
+      return;
+    }
+    const old = await this.ctx.storage.get<Manifest>("manifest");
+    if (JSON.stringify(old) === JSON.stringify(manifest)) return;
+    await this.storeManifest(manifest);
+    this.pushState();
+    if (old?.kind !== manifest.kind || old?.model !== manifest.model) {
+      try {
+        await db.updateDeviceInfo(this.env.DB, att.deviceId, manifest.kind, manifest.model);
+      } catch (e) {
+        console.error("D1 update after manifest failed", e);
+      }
     }
   }
 

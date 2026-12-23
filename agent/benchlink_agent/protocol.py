@@ -159,6 +159,11 @@ def telemetry_frames(samples: list[tuple[float, dict]], max_bytes: int) -> list[
     return frames
 
 
+def manifest(m: dict) -> dict:
+    """A changed manifest on the open connection (PROTOCOL.md section 3.13)."""
+    return {"type": "manifest", "manifest": m}
+
+
 def error(code: str, message: str, id: str | None = None) -> dict:
     msg = {"type": "error", "code": code, "message": message}
     if id is not None:

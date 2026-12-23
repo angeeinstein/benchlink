@@ -345,6 +345,19 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
               str(acc))
 
         call = lambda action, **kw: mcp.tool("call", device_id="psu-sim", action=action, **kw)  # noqa: E731
+        # many actions: first a short list, the schemas on request
+        full = mcp.tool("describe_device", device_id="charger-sim")
+        short = json.loads(text_of(full))
+        start = next(a for a in short["actions"] if a["name"] == "start_charge")
+        check("describe: a device with many actions answers with names, descriptions and argument names",
+              len(short["actions"]) > 20 and start.get("args") == "battery_id*, current_a, storage" and start.get("access") == "explicit" and start.get("check_action") == "check_charge"
+              and not any("input_schema" in a for a in short["actions"]) and "actions: [" in short["notes"][0], str(start))
+        some = json.loads(text_of(mcp.tool("describe_device", device_id="charger-sim", actions=["start_charge", "no_such"])))
+        check("describe: ...and with the full schemas of those asked for",
+              [a["name"] for a in some["actions"]] == ["start_charge"] and "battery_id" in some["actions"][0]["input_schema"]["properties"] and some["unknown_actions"] == ["no_such"] and "start_charge" in some["available"],
+              str(some)[:300])
+        everything = text_of(mcp.tool("describe_device", device_id="charger-sim", actions=[a["name"] for a in short["actions"]]))
+        check("describe: ...the first answer is much shorter", len(text_of(full)) < 0.6 * len(everything), f"{len(text_of(full))} instead of {len(everything)} characters")
         r = call("set_output", args={"voltage_v": 12, "current_a": 2, "enabled": True})
         out = json.loads(text_of(r))["outputs"][0] if not r.get("isError") else {}
         check("psu: Claude sets 12 V (normal)", out.get("v_meas") == 12 and out.get("mode") == "CV", text_of(r)[:200])
@@ -562,6 +575,18 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
               t.startswith('File "e2e.csv" (text/csv, ') and "Only its beginning follows" in t and "t_s,voltage_v,current_a" in t and t.count("\n") < 40, t[:300])
         r = job("start_charge", {"battery_id": "b1"})
         check("charger: start_charge (explicit) needs confirm: true", r.get("isError") and "confirm: true" in text_of(r), text_of(r)[:200])
+        # the setpoint's range follows the limit: a new manifest on the open connection
+        spec = lambda: next(a for a in json.loads(text_of(mcp.tool("describe_device", device_id="psu-latch")))["actions"] if a["name"] == "set_output")  # noqa: E731
+        since = lambda: json.loads(admin.request("GET", HUB + "/dashboard/api/device/psu-latch")[2])["device"]["connected_since"]  # noqa: E731
+        jpost(admin, "/dashboard/api/device/psu-latch/access", csrf, {"category": "*", "access": "explicit"})
+        before = since()
+        latch("set_limits", {"v_max": 20}, confirm=True)
+        shown = wait_for(lambda: spec()["input_schema"]["properties"]["voltage_v"]["maximum"] == 20, 5)
+        got = spec()
+        check("manifest: a changed range shows up without a new connection", shown is not None and since() == before, f"{got} {before} {since()}"[:300])
+        check("manifest: ...and the owner's access choice is kept", got.get("access") == "explicit", str(got)[:200])
+        latch("set_limits", {"v_max": 25}, confirm=True)
+        jpost(admin, "/dashboard/api/device/psu-latch/access", csrf, {"category": "*", "access": None})
         latch("set_load", {"ohms": 0.1})
         latch("set_output", {"voltage_v": 5, "enabled": True})
         r = latch("reset_protection", confirm=True)

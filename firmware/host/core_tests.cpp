@@ -257,6 +257,7 @@ int main() {
         .number("volts", 0, 30, "V", "Voltage").required().widget("slider").step(0.1).channel("out1.v_set")
         .choice("mode", {"CV", "CC"})
         .handler([](Args&, Reply&) {});
+    bl.localUrl("http://192.0.2.10");
     bl.telemetry("out1.v", "V", "Voltage").every(1000, [] { return 1.0; });
     CHECK(bl.begin());
     CHECK(bl.begin());  // twice is harmless: emergency_stop is not added again
@@ -275,6 +276,9 @@ int main() {
     CHECK(std::string(schema["properties"]["mode"]["enum"][1] | "") == "CC");
     CHECK(std::string(m["traits"][0] | "") == "power_output/1" && std::string(m["telemetry"][0]["unit"] | "") == "V");
     CHECK(bl.status() == "offline: connecting; retry in 0 s");
+    CHECK(std::string(m["local_url"] | "") == "http://192.0.2.10");
+    CHECK(bl.range("set", "volts", 0, 12) && !bl.range("set", "mode", 0, 1) && !bl.range("set", "nothing", 0, 1) && !bl.range("nothing", "volts", 0, 1));
+    CHECK(!deserializeJson(m, bl.manifestJson()) && m["actions"][0]["input_schema"]["properties"]["volts"]["maximum"] == 12);
   }
 
   {

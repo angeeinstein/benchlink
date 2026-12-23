@@ -43,7 +43,7 @@ dependencies:
   benchlink:
     git: https://github.com/angeeinstein/benchlink.git
     path: firmware/benchlink
-    version: firmware-v0.9.0   # a tag: a newer library never changes your build unnoticed
+    version: firmware-v0.10.0   # a tag: a newer library never changes your build unnoticed
 ```
 
 Then `PRIV_REQUIRES benchlink` in your component's `CMakeLists.txt`, as below. To move to a newer
@@ -180,6 +180,11 @@ What the library does for you:
   `ok()`. More in [`docs/DEVICE_SDK.md`](../docs/DEVICE_SDK.md) ("Provisioning").
 - **Live values**: while a dashboard page is open, channels are read every 250 ms instead of at their own
   rate. `bl.liveValues(1000)` for values that take long to read, `bl.liveValues(0)` for never faster.
+- **Changed ranges**: `bl.range("set_output", "voltage_v", 0, 25)` at run time, e.g. after a limit changed or
+  another supply was connected; the hub gets it without a new connection. After `bl.localUrl(...)`,
+  `describe()` or `model()` at run time call `bl.manifestChanged()`.
+- **The device's own page**: `bl.localUrl("http://192.0.2.10")` shows it as a link in the dashboard, for people
+  in the same network.
 - **Long waits**: `.concurrent()` on an action that answers late (`r.defer()`) lets everything else go on
   meanwhile; without it the hub sends the next request only after its answer. At most two at a time.
 - **A check before an action**: `.checkAction("check_charge")` on `start_charge`: the dashboard runs the

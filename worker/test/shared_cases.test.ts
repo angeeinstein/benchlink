@@ -32,6 +32,7 @@ describe("shared manifest cases", () => {
       if ("kind" in e) expect(m.kind).toBe(e.kind);
       if ("vendor" in e) expect(m.vendor).toBe(e.vendor);
       if ("supports_scpi" in e) expect(m.supports_scpi).toBe(e.supports_scpi);
+      if ("local_url" in e) expect(m.local_url ?? null).toEqual(e.local_url);
       if ("traits" in e) expect(m.traits ?? null).toEqual(e.traits);
       if ("telemetry" in e) expect(m.telemetry?.map((t) => t.name) ?? null).toEqual(e.telemetry);
       if ("access" in e) {

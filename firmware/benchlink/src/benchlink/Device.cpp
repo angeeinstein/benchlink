@@ -247,6 +247,7 @@ Device& Device::describe(const std::string& kind, const std::string& description
 Device& Device::vendor(const std::string& v) { return vendor_ = v, *this; }
 Device& Device::model(const std::string& m) { return model_ = m, *this; }
 Device& Device::version(const std::string& v) { return version_ = v, *this; }
+Device& Device::localUrl(const std::string& url) { return localUrl_ = url, *this; }
 Device& Device::outputs(bool any) { return outputs_ = any, *this; }
 Device& Device::trait(const std::string& t) { return traits_.push_back(t), *this; }
 Device& Device::onEmergencyStop(std::function<void()> fn) { return estop_ = std::move(fn), estopReply_ = nullptr, *this; }
@@ -393,6 +394,7 @@ void Device::fillManifest(JsonObject m) const {
   m["description"] = description_;
   m["supports_scpi"] = false;
   if (!outputs_) m["outputs"] = false;
+  if (!localUrl_.empty()) m["local_url"] = localUrl_;
   if (!traits_.empty()) {
     JsonArray t = m["traits"].to<JsonArray>();
     for (const std::string& s : traits_) t.add(s);
@@ -469,6 +471,7 @@ void Device::connect() {
   hello["agent_version"] = version_;
   if (liveMinMs_ && !channels_.empty()) hello["features"].add("telemetry_live");
   if (keyInHello_) hello["key"] = key_;
+  manifestDirty_ = false;  // this one is current
   fillManifest(hello["manifest"].to<JsonObject>());
   uint32_t now = p_.millis();
   openedAt_ = lastRx_ = now;
@@ -556,9 +559,46 @@ void Device::loop() {
       flushTelemetry(now, live_);
       if (!events_.empty()) flushEvents();
       checkStops();
+      if (manifestDirty_ && due(now, manifestDue_)) sendManifest(now);
     }
   }
   checkSafeState();
+}
+
+bool Device::range(const char* action, const char* argument, double min, double max) {
+  for (ActionSpec& a : actions_) {
+    if (a.name != action) continue;
+    for (ArgSpec& arg : a.args) {
+      if (arg.name != argument || (arg.type != "number" && arg.type != "integer")) continue;
+      if (arg.hasMin && arg.hasMax && arg.min == min && arg.max == max) return true;
+      arg.min = min, arg.max = max, arg.hasMin = arg.hasMax = true;
+      manifestChanged();
+      return true;
+    }
+  }
+  return false;
+}
+
+void Device::sendManifest(uint32_t now) {
+  manifestDue_ = now + 1000;
+  if (!manifestOk_) {  // an older hub: it reads a manifest only when a device connects
+    for (const Slot& s : slots_)
+      if (s.used) return;
+    ws_.close(1000, "the manifest changed");
+    attempt_ = 0;
+    scheduleRetry(1000, "the manifest changed");
+    return;
+  }
+  JsonDocument doc(&mem_);
+  doc["type"] = "manifest";
+  fillManifest(doc["manifest"].to<JsonObject>());
+  if (doc.overflowed()) {
+    logf(LogLevel::Error, "benchlink: not enough memory to send the changed manifest; next try in 10 s");
+    manifestDue_ = now + 10000;
+    return;
+  }
+  manifestDirty_ = false;
+  if (!sendJson(doc)) manifestDirty_ = true;
 }
 
 std::string Device::status() const {
@@ -665,11 +705,13 @@ void Device::handleWelcome(JsonObjectConst w) {
   maxFrameBytes_ = w["max_frame_bytes"].is<uint32_t>() && w["max_frame_bytes"].as<uint32_t>() >= 4096 ? w["max_frame_bytes"].as<uint32_t>() : 262144;
   telemetryOn_ = false;
   live_ = false;  // a new connection starts at the normal rate
-  filesOk_ = false;
+  filesOk_ = manifestOk_ = false;
+  manifestDue_ = now;
   for (JsonVariantConst f : w["features"].as<JsonArrayConst>()) {
     if (!f.is<const char*>()) continue;
     if (!strcmp(f.as<const char*>(), "telemetry")) telemetryOn_ = true;
     if (!strcmp(f.as<const char*>(), "files")) filesOk_ = true;
+    if (!strcmp(f.as<const char*>(), "manifest")) manifestOk_ = true;
   }
   telemetryIntervalMs_ = secondsToMs(w["telemetry_interval_s"], 5000, 500);
   double t;

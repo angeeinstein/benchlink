@@ -30,6 +30,7 @@ agent.toml:
 from __future__ import annotations
 
 import asyncio
+import copy
 import random
 import time
 
@@ -101,6 +102,7 @@ class SimPsuDriver(Driver):
         self.stop_latch = bool(o.get("stop_latch", False))
         self.stopped = False
         self.link = True  # the simulated supply answers
+        self.local_url = o.get("local_url")  # e.g. http://192.0.2.10, to try the dashboard's link
         self.off_pending = False  # an "off" that could not be delivered
         if self.stop_latch:
             self.telemetry_channels = [*self.telemetry_channels, {"name": "out1.cc", "label": "Constant current"}]
@@ -110,11 +112,15 @@ class SimPsuDriver(Driver):
 
     def manifest(self) -> dict:
         m = super().manifest()
-        if self.stop_latch:
-            for a in m["actions"]:
-                if a["name"] == "reset_protection":
-                    a["access"] = "explicit"
-                    a["description"] = "Clear a tripped protection (e.g. after a short circuit). Only when the user asked for it and the cause is gone. The output stays off."
+        for a in m["actions"]:
+            # the setpoints' ranges follow the hard limits; without stop_latch the driver refuses them itself
+            if a["name"] == "set_output" and self.stop_latch:
+                a["input_schema"] = copy.deepcopy(a["input_schema"])
+                a["input_schema"]["properties"]["voltage_v"]["maximum"] = self.v_max
+                a["input_schema"]["properties"]["current_a"]["maximum"] = self.i_max
+            if a["name"] == "reset_protection" and self.stop_latch:
+                a["access"] = "explicit"
+                a["description"] = "Clear a tripped protection (e.g. after a short circuit). Only when the user asked for it and the cause is gone. The output stays off."
         return m
 
     # -- simulation ---------------------------------------------------------------------------
@@ -309,6 +315,8 @@ class SimPsuDriver(Driver):
         if self.i_set > self.i_max:
             self.i_set = lowered["i_set"] = self.i_max
         self.emit_event("limits_changed", {"old": old, "new": {"v_max": self.v_max, "i_max": self.i_max}, "setpoints_lowered": lowered}, level="warning")
+        if self.stop_latch:
+            self.manifest_changed()  # the setpoints' ranges follow the limits
         return {"v_max": self.v_max, "i_max": self.i_max, "setpoints_lowered": lowered}
 
     # -- protection -------------------------------------------------------------------------------

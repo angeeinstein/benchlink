@@ -435,6 +435,7 @@ class SimPowerSupply {
     if (iSet_ > iMax_) iSet_ = iMax_, lowered["i_set"] = iMax_;
     d["v_max"] = vMax_;
     d["i_max"] = iMax_;
+    bl_->range("ramp_voltage", "target_v", 0, vMax_);  // the hub learns of it without a new connection
     bl_->event("limits_changed", benchlink::Level::Warning, [&](JsonObject e) {
       e["old"]["v_max"] = oldV;
       e["old"]["i_max"] = oldI;

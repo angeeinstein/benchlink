@@ -143,13 +143,13 @@ class SimPsuDriverTest(unittest.IsolatedAsyncioTestCase):
 
 
 class TelemetryLinkTest(unittest.IsolatedAsyncioTestCase):
-    async def start(self, welcome_extra):
+    async def start(self, welcome_extra, **options):
         self.hub = MiniHub(welcome_extra)
         self.server = await serve(self.hub.handler, "127.0.0.1", 0)
         port = self.server.sockets[0].getsockname()[1]
         cfg = config.from_dict({
             "hub": {"url": f"ws://127.0.0.1:{port}"},
-            "device": [{"id": "psu-sim", "key": KEY, "driver": "sim_psu", "options": {"telemetry_period_s": 0.1, "noise": 0}}],
+            "device": [{"id": "psu-sim", "key": KEY, "driver": "sim_psu", "options": {"telemetry_period_s": 0.1, "noise": 0, **options}}],
         })
         dev = cfg.devices[0]
         self.driver = create_driver(dev.driver, dev.id, dev.raw)
@@ -195,6 +195,44 @@ class TelemetryLinkTest(unittest.IsolatedAsyncioTestCase):
             r = await self.hub.response(f"x{i}", 2)
             self.assertFalse(r["ok"])
             self.assertIn("above the hard limits", r["error"])
+
+    async def test_a_changed_limit_sends_the_manifest_on_the_open_connection(self):
+        await self.start({"features": ["manifest"]}, stop_latch=True)
+        await self.hub.request("r1", "set_limits", {"v_max": 12})
+        m = await self.next_of("manifest")
+        out = next(a for a in m["manifest"]["actions"] if a["name"] == "set_output")
+        self.assertEqual(out["input_schema"]["properties"]["voltage_v"]["maximum"], 12)
+        self.assertEqual(len(self.hub.hellos), 1)
+
+    async def test_an_older_hub_gets_a_changed_manifest_with_a_new_connection(self):
+        await self.start({}, stop_latch=True)
+        await self.hub.request("r1", "set_limits", {"v_max": 12})
+        for _ in range(60):
+            if len(self.hub.hellos) == 2:
+                break
+            await asyncio.sleep(0.1)
+        out = next(a for a in self.hub.hellos[1]["manifest"]["actions"] if a["name"] == "set_output")
+        self.assertEqual(out["input_schema"]["properties"]["voltage_v"]["maximum"], 12)
+
+    async def test_with_an_older_hub_the_running_action_is_answered_first(self):
+        await self.start({}, stop_latch=True)
+        change = self.driver.set_limits
+
+        async def slow(**kwargs):  # the range has changed, the action is not over yet
+            res = await change(**kwargs)
+            await asyncio.sleep(0.4)
+            return res
+
+        self.driver.set_limits = slow
+        await self.hub.request("r1", "set_limits", {"v_max": 12})
+        await self.hub.request("r2", "get_limits", {})  # waits in the queue
+        self.assertEqual((await self.hub.response("r1", 3))["content"][0]["data"]["v_max"], 12)
+        self.assertTrue((await self.hub.response("r2", 3))["ok"])
+        for _ in range(60):
+            if len(self.hub.hellos) == 2:
+                break
+            await asyncio.sleep(0.1)
+        self.assertEqual(len(self.hub.hellos), 2)
 
     async def test_a_concurrent_wait_holds_up_nothing(self):
         await self.start({})

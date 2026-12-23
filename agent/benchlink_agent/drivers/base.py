@@ -141,6 +141,8 @@ class Driver:
     #: Whether the device can switch something (an output, a light, a relay): only then the dashboard
     #: shows its STOP (docs/DEVICE_MODEL.md section 5); False is sent as "outputs": false.
     outputs: bool = True
+    #: The device's own page in its network, shown as a link in the dashboard (http or https only).
+    local_url: str | None = None
     #: Telemetry channels, e.g. [{"name": "out1.v", "unit": "V", "label": "Voltage"}]. A driver that
     #: declares channels implements read_telemetry().
     telemetry_channels: list[dict] = []
@@ -167,6 +169,7 @@ class Driver:
             self.telemetry_period_s = max(0.1, float(self.options["telemetry_period_s"]))
         self._events: list[dict] = []
         self._event_signal: asyncio.Event | None = None
+        self._manifest_signal: asyncio.Event | None = None
         #: ws:// addresses where the instrument's web control may be, tried in order (the remote
         #: screen relay keeps the first that serves the screen); set if the owner switched it on
         self.remote_screen_urls: list[str] = []
@@ -217,6 +220,15 @@ class Driver:
                 self._event_signal.set()
         return self._event_signal
 
+    def manifest_changed(self) -> None:
+        """Something in manifest() is different now (a range, a limit): the hub gets it without a reconnect."""
+        self.manifest_signal().set()
+
+    def manifest_signal(self) -> asyncio.Event:
+        if self._manifest_signal is None:
+            self._manifest_signal = asyncio.Event()
+        return self._manifest_signal
+
     async def read_telemetry(self) -> dict | None:
         """Current values of the telemetry channels ({name: number|bool|None}), or None to skip."""
         return None
@@ -255,6 +267,8 @@ class Driver:
         }
         if self.traits:
             manifest["traits"] = list(self.traits)
+        if self.local_url:
+            manifest["local_url"] = self.local_url
         if not self.outputs:
             manifest["outputs"] = False
         if self.telemetry_channels:

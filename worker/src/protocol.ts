@@ -124,6 +124,8 @@ export interface Manifest {
   telemetry?: TelemetryChannel[];
   /** The device can stream its screen to the dashboard and take taps (PROTOCOL.md section 3.11). */
   remote_screen?: RemoteScreen;
+  /** The device's own page in its network, as a link in the dashboard (PROTOCOL.md section 3.1). */
+  local_url?: string;
   /** false: the device switches nothing (sensors, a microphone, a webcam), so it gets no STOP button. */
   outputs?: false;
 }
@@ -197,6 +199,17 @@ function str(v: unknown, max = 1000): string {
 }
 
 /** Validate and normalize a manifest from a hello message. Throws ProtocolError. */
+/** A plain http or https address without a user name or password; anything else is dropped. */
+export function localUrl(v: unknown): string | null {
+  if (typeof v !== "string" || v.length > 200 || !/^https?:\/\/[^\s/]/i.test(v)) return null;
+  try {
+    const u = new URL(v);
+    return (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 export function validateManifest(raw: unknown): Manifest {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ProtocolError("bad_message", "manifest must be an object");
@@ -272,6 +285,8 @@ export function validateManifest(raw: unknown): Manifest {
     if (chans.length) manifest.telemetry = chans;
   }
   if (m.outputs === false) manifest.outputs = false;
+  const local = localUrl(m.local_url);
+  if (local) manifest.local_url = local;
   const rs = m.remote_screen as Record<string, unknown> | undefined;
   if (rs && typeof rs === "object" && rs.codec === "h264" && isScreenSize(rs.width) && isScreenSize(rs.height)) {
     manifest.remote_screen = { codec: "h264", width: rs.width as number, height: rs.height as number };

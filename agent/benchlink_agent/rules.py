@@ -16,6 +16,7 @@ import json
 import math
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 DEVICE_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 ACTION_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -93,6 +94,20 @@ def _sanitize_ui(raw: Any) -> dict | None:
     if is_finite_number(order):
         out["order"] = order
     return out or None
+
+
+def _local_url(v: Any) -> str | None:
+    """A plain http or https address without a user name or password (localUrl() in worker/src/protocol.ts)."""
+    if not isinstance(v, str) or len(v) > 200 or not re.match(r"https?://[^\s/]", v, re.I):
+        return None
+    try:
+        u = urlsplit(v)
+        u.port  # noqa: B018 - raises for an invalid port
+    except ValueError:
+        return None
+    if not u.hostname or u.username is not None or u.password is not None:
+        return None
+    return u._replace(scheme=u.scheme.lower(), path=u.path or "/").geturl()
 
 
 def validate_manifest(raw: Any) -> tuple[dict, list[Finding]]:
@@ -180,6 +195,14 @@ def validate_manifest(raw: Any) -> tuple[dict, list[Finding]]:
             findings.append(("note", f"manifest.{key} is longer than {limit} characters; the hub cuts it"))
     if not manifest["description"]:
         findings.append(("note", "manifest.description is empty; Claude sees it to understand the device"))
+
+    local = raw.get("local_url")
+    if local is not None:
+        url = _local_url(local)
+        if url:
+            manifest["local_url"] = url
+        else:
+            findings.append(("note", "manifest.local_url is ignored by the hub: it must be an http or https address of at most 200 characters, without a user name"))
 
     traits = raw.get("traits")
     if traits is not None:

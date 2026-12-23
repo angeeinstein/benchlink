@@ -6,7 +6,7 @@ import { z } from "zod";
 import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries } from "./devices";
 import type { Env, UserProps } from "./env";
-import { agentMayRead, agentMayReadEvent, agentMayReadSomeEvents, DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, type McpContent, SCPI_ACTION, toMcpContent } from "./protocol";
+import { type ActionSpec, agentMayRead, agentMayReadEvent, agentMayReadSomeEvents, DEVICE_ID_RE, type DeviceResult, MAX_TIMEOUT_MS, type McpContent, SCPI_ACTION, toMcpContent } from "./protocol";
 import { MAX_BATCH, scpiBatch } from "./scpibatch";
 
 type ToolResult = { content: McpContent[]; isError?: boolean };
@@ -27,6 +27,23 @@ function deviceResult(r: DeviceResult): ToolResult {
   }
   if (content.length === 0) content.push({ type: "text", text: "OK" });
   return { content };
+}
+
+/** Up to so many actions, describe_device answers with every schema at once. */
+const FULL_ACTIONS = 20;
+
+/** An action without its schema: enough to choose it. */
+function briefAction(a: ActionSpec): Record<string, unknown> {
+  const req = new Set(a.input_schema?.required ?? []);
+  const args = Object.keys(a.input_schema?.properties ?? {}).map((n) => (req.has(n) ? `${n}*` : n));
+  return {
+    name: a.name,
+    description: a.description,
+    ...(args.length ? { args: args.join(", ") } : {}),
+    ...(a.mutating ? { mutating: true } : {}),
+    ...(a.access && a.access !== "normal" ? { access: a.access } : {}),
+    ...(a.check_action ? { check_action: a.check_action } : {}),
+  };
 }
 
 const deviceIdSchema = z.string().regex(DEVICE_ID_RE).describe("Device id, as returned by list_devices");
@@ -61,11 +78,15 @@ export function createServer(env: Env): McpServer {
     "describe_device",
     {
       description:
-        "Describe a device: its description and the actions it supports, with JSON-schema parameters and whether each action changes the instrument (mutating). Call this before using `call`.",
-      inputSchema: z.object({ device_id: deviceIdSchema }),
+        "Describe a device: its description and the actions it supports, with JSON-schema parameters and whether each action changes the instrument (mutating). Call this before using `call`. " +
+        "For a device with many actions the first answer has only their names, descriptions and argument names; ask again with `actions` for the full schemas of those you need.",
+      inputSchema: z.object({
+        device_id: deviceIdSchema,
+        actions: z.array(z.string().max(64)).min(1).max(64).optional().describe("Names of actions: answers with only these, each with its full schema"),
+      }),
       annotations: { readOnlyHint: true },
     },
-    async ({ device_id }) => {
+    async ({ device_id, actions: wanted }) => {
       const err = await ensureDevice(device_id);
       if (err) return text(err, true);
       const row = await db.getDevice(env.DB, device_id);
@@ -73,6 +94,16 @@ export function createServer(env: Env): McpServer {
       if (!s.manifest) return text(`device '${device_id}' has never connected, so its actions are unknown`, true);
       const actions = [...s.manifest.actions];
       if (s.manifest.supports_scpi) actions.push(s.scpi_access === "normal" ? SCPI_ACTION : { ...SCPI_ACTION, access: s.scpi_access });
+      if (wanted) {
+        const unknown = wanted.filter((n) => !actions.some((a) => a.name === n));
+        return json({
+          device_id,
+          online: s.online,
+          actions: actions.filter((a) => wanted.includes(a.name)),
+          ...(unknown.length ? { unknown_actions: unknown, available: actions.map((a) => a.name) } : {}),
+        });
+      }
+      const brief = actions.length > FULL_ACTIONS;
       return json({
         device_id,
         vendor: s.manifest.vendor,
@@ -85,9 +116,9 @@ export function createServer(env: Env): McpServer {
         supports_scpi: s.manifest.supports_scpi,
         ...(s.manifest.traits ? { traits: s.manifest.traits } : {}),
         ...(s.manifest.telemetry ? { telemetry_channels: s.manifest.telemetry } : {}),
-        actions,
+        actions: brief ? actions.map(briefAction) : actions,
         notes: [
-          "Run actions with call(device_id, action, args). Use the scpi tool for raw SCPI.",
+          brief ? `This device has ${actions.length} actions, so only names, descriptions and argument names are listed here (* = required). Before you call one, get its full schema with describe_device(device_id, actions: ["name", ...]).` : "",          "Run actions with call(device_id, action, args). Use the scpi tool for raw SCPI.",
           s.manifest.supports_scpi && s.scpi_access === "explicit" ? "Raw SCPI: queries are free; a command that changes the instrument needs confirm: true, only when the user explicitly asked for exactly that change." : "",
           "access (missing = normal): 'explicit' needs confirm: true in call, only when the user explicitly asked for this exact change; 'dashboard' only a person in the dashboard; 'none' nobody through benchlink.",
           s.manifest.telemetry ? "This device sends telemetry: read it with get_telemetry." : "",
