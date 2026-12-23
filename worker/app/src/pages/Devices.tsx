@@ -38,7 +38,7 @@ export function DevicesPage() {
         <div class="empty firstrun">
           <p><b>No devices yet.</b> Two steps to get started:</p>
           <ol>
-            <li>Add a device here: a phone, tablet or scope with the benchlink app, or a PC with the agent, pairs with a link or QR code; an ESP32 gets a device key.</li>
+            <li>Add a device here: a phone, tablet or scope with the benchlink app, or a PC with the agent, pairs with a link or QR code; an ESP32 with a link or a short code, or it gets a device key.</li>
             <li>Add benchlink to Claude (or another AI agent) as a connector with this address: <code>{location.origin + "/mcp"}</code></li>
           </ol>
           <button type="button" class="primary" onClick={() => setAdding(true)}>Add your first device</button>
@@ -95,8 +95,8 @@ function AddDevice({ onAdded, onPaired, onCancel }: { onAdded: (k: NewKeyInfo) =
       <section class="card adddev">
         <h2>Add a device</h2>
         <div class="kinds" role="group" aria-label="What do you want to add?">
-          <button type="button" class="kind" aria-pressed={kind === "app"} onClick={() => setKind("app")} data-kind="app"><b>Phone, tablet, scope or PC</b><span>the benchlink app or the PC agent: pairs with a link or QR code</span></button>
-          <button type="button" class="kind" aria-pressed={kind === "key"} onClick={() => setKind("key")} data-kind="key"><b>With a device key</b><span>ESP32, own firmware</span></button>
+          <button type="button" class="kind" aria-pressed={kind === "app"} onClick={() => setKind("app")} data-kind="app"><b>Phone, tablet, scope, PC or ESP32</b><span>pairs with a QR code, a link or a short code</span></button>
+          <button type="button" class="kind" aria-pressed={kind === "key"} onClick={() => setKind("key")} data-kind="key"><b>With a device key</b><span>own firmware that cannot pair</span></button>
         </div>
         {kind === "key" && <KeyDevice onAdded={onAdded} onCancel={onCancel} />}
       </section>

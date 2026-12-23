@@ -53,8 +53,8 @@ export interface DeviceDetail {
 export interface KeyRow { id: string; device_id: string; key_prefix: string; created_at: string; created_by: string; revoked_at: string | null; last_used_at: string | null }
 export interface NewKeyResult { ok: boolean; error?: string; device_id: string; label: string; key: string; hub_url: string }
 /** A new pairing link (docs/DEVICE_MODEL.md section 1); its secret is in `link` after '#'. */
-export interface PairingNew { ok: boolean; error?: string; id: string; link: string; expires_at: string; ttl_s: number }
-export interface PairingStatus { id: string; state: "waiting" | "pairing" | "paired" | "expired" | "cancelled"; device_id: string | null; expires_at: string; now: string }
+export interface PairingNew { ok: boolean; error?: string; id: string; link: string; code: string; expires_at: string; ttl_s: number }
+export interface PairingStatus { id: string; state: "waiting" | "pairing" | "paired" | "expired" | "cancelled"; device_id: string | null; expires_at: string; now: string; code_ok?: boolean }
 export interface HistoryEntry { id: number; ts: string; action: string; args: string; caller: string; kind: string; preview: string }
 export interface TelemetryResult { from: string; to: string; channels: Record<string, { t_s?: number[]; v?: (number | null)[]; t0_s?: number; bucket_s?: number; v_mean?: (number | null)[]; v_min?: (number | null)[]; v_max?: (number | null)[] }>; latest?: { t: string; values: Record<string, number | null> } | null }
 

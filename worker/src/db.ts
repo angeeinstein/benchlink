@@ -1,5 +1,7 @@
 // D1 access: device registry, keys and audit log.
 
+import { newPairCode, PAIR_CODE_TRIES } from "./pairing";
+
 export interface DeviceRow {
   id: string;
   label: string;
@@ -213,6 +215,7 @@ export interface PairingRow {
   used_at: string | null;
   cancelled_at: string | null;
   device_id: string | null;
+  code_tries: number;
 }
 
 const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -228,20 +231,21 @@ export async function purgePairings(db: D1Database): Promise<void> {
   await db.prepare("DELETE FROM pairings WHERE expires_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')").run();
 }
 
-/** A new pairing link's secret (clear text: only in this answer) and its public id. */
-export async function createPairing(db: D1Database, by: string, ttlS: number): Promise<{ id: string; token: string; expires_at: string }> {
+/** A new pairing link's secret and code (clear text: only in this answer) and its public id. */
+export async function createPairing(db: D1Database, by: string, ttlS: number): Promise<{ id: string; token: string; code: string; expires_at: string }> {
+  const code = newPairCode();
   const token = randomToken(16);
   const id = "p_" + randomToken(9);
   const row = await db
-    .prepare(`INSERT INTO pairings (id, token_hash, created_by, expires_at) VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)) RETURNING expires_at`)
-    .bind(id, await sha256Hex(token), by, `+${Math.round(ttlS)} seconds`)
+    .prepare(`INSERT INTO pairings (id, token_hash, code_hash, created_by, expires_at) VALUES (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)) RETURNING expires_at`)
+    .bind(id, await sha256Hex(token), await sha256Hex(code), by, `+${Math.round(ttlS)} seconds`)
     .first<{ expires_at: string }>();
-  return { id, token, expires_at: row?.expires_at ?? "" };
+  return { id, token, code, expires_at: row?.expires_at ?? "" };
 }
 
 export async function getPairing(db: D1Database, id: string): Promise<(PairingRow & { now: string }) | null> {
   return db
-    .prepare(`SELECT id, created_at, created_by, expires_at, used_at, cancelled_at, device_id, ${NOW} AS now FROM pairings WHERE id = ?`)
+    .prepare(`SELECT id, created_at, created_by, expires_at, used_at, cancelled_at, device_id, code_tries, ${NOW} AS now FROM pairings WHERE id = ?`)
     .bind(id)
     .first<PairingRow & { now: string }>();
 }
@@ -258,6 +262,21 @@ export async function claimPairing(db: D1Database, token: string): Promise<{ id:
     .prepare(`UPDATE pairings SET used_at = ${NOW} WHERE token_hash = ? AND used_at IS NULL AND expires_at > ${NOW} RETURNING id, created_by`)
     .bind(await sha256Hex(token))
     .first<{ id: string; created_by: string }>();
+}
+
+/**
+ * The same with the code of 8 digits. Every try counts for all open codes, right or wrong, in one
+ * transaction with the claim, so many requests at once do not get more tries.
+ */
+export async function claimPairingByCode(db: D1Database, code: string): Promise<{ id: string; created_by: string } | null> {
+  const open = `used_at IS NULL AND code_hash IS NOT NULL AND expires_at > ${NOW}`;
+  const [claimed] = await db.batch<{ id: string; created_by: string }>([
+    db
+      .prepare(`UPDATE pairings SET used_at = ${NOW} WHERE id = (SELECT id FROM pairings WHERE code_hash = ? AND code_tries < ? AND ${open} LIMIT 1) RETURNING id, created_by`)
+      .bind(await sha256Hex(code), PAIR_CODE_TRIES),
+    db.prepare(`UPDATE pairings SET code_tries = code_tries + 1 WHERE ${open}`),
+  ]);
+  return claimed.results[0] ?? null;
 }
 
 /** A claimed link whose device could not be created: ended, so the dashboard stops waiting. */

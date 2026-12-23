@@ -143,10 +143,20 @@ void loop() { bl.loop(); }                                 // non-blocking
 
 ### Provisioning
 
-Hub URL, device id and key can be compiled in (examples), or stored in NVS and set once over USB
-serial: the firmware accepts the lines the dashboard shows for a new key (*With a device key*)
-pasted into the serial console. A key in NVS is not part of the firmware image, so the same binary works
-for several devices.
+Best is **pairing**, as with the phone: the firmware has a page (or a display) with one field for the
+pairing link from the dashboard, or fields for benchlink's address and the code of 8 digits. It calls
+`benchlink::pair(...)` (`benchlink/Pair.h`) and stores the address, id and key it gets in NVS. Nobody sees or
+copies the key, it is not part of the firmware image, and the same binary works for several devices.
+What such a page needs:
+
+- a platform object of its own for `pair()`, called from a task that may wait some seconds, not from the
+  one that runs `Device::loop()`;
+- the result's `error` shown as it is: it says whether the link is wrong, used up or benchlink is not
+  reachable;
+- never the key in a log, an answer of the device's own API, or a backup that others can read;
+- a protection of its own (a PIN): whoever can pair the device decides which benchlink controls it.
+
+Without a page: hub URL, id and key compiled in (examples), from *With a device key* in the dashboard.
 
 ### Examples
 

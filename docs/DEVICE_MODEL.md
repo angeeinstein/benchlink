@@ -35,8 +35,9 @@ manifest). Pairing only gives it its identity and key.
 - **The PC agent:** its window gets **Pair…** (paste the link), the command line
   `benchlink-agent pair <link>`. Its `agent.toml` stays, but only as the PC's own settings file,
   written by the window; nothing is downloaded from the dashboard.
-- **ESP32 and own firmware:** keep the device key (dashboard: **With a device key**), built into
-  the firmware. Pairing over a setup page can come later.
+- **ESP32 and own firmware:** the ESP32 library pairs with the same link, or with a code of 8 digits
+  and benchlink's address, entered in the device's own web page (`benchlink::pair`, docs/DEVICE_SDK.md).
+  Firmware without such a page keeps the device key (dashboard: **With a device key**).
 
 ## 2. A device is one thing; a phone is a gateway for its instruments
 

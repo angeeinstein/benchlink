@@ -443,6 +443,7 @@ void Device::connect() {
   hello["protocol"] = 1;
   hello["device_id"] = id_;
   hello["agent_version"] = version_;
+  if (liveMinMs_ && !channels_.empty()) hello["features"].add("telemetry_live");
   if (keyInHello_) hello["key"] = key_;
   fillManifest(hello["manifest"].to<JsonObject>());
   uint32_t now = p_.millis();
@@ -528,7 +529,7 @@ void Device::loop() {
         ws_.sendText(kPing, strlen(kPing));
       }
       sampleTelemetry(now);
-      flushTelemetry(now, false);
+      flushTelemetry(now, live_);
       if (!events_.empty()) flushEvents();
       checkStops();
     }
@@ -617,6 +618,7 @@ void Device::onWsText(const char* data, size_t len) {
   }
   if (!strcmp(type, "request")) handleRequest(msg);
   else if (!strcmp(type, "cancel")) handleCancel(msg);
+  else if (!strcmp(type, "telemetry_live")) setLive(msg);
   else if (!strcmp(type, "ping")) ws_.sendText(kPong, strlen(kPong));
   else if (!strcmp(type, "pong") || !strcmp(type, "welcome")) return;
   else if (!strcmp(type, "error")) logf(LogLevel::Warning, "benchlink: hub error %s: %s", msg["code"] | "", msg["message"] | "");
@@ -638,6 +640,7 @@ void Device::handleWelcome(JsonObjectConst w) {
   chunkBytes_ = w["chunk_bytes"].is<uint32_t>() && w["chunk_bytes"].as<uint32_t>() >= 1024 ? w["chunk_bytes"].as<uint32_t>() : 49152;
   maxFrameBytes_ = w["max_frame_bytes"].is<uint32_t>() && w["max_frame_bytes"].as<uint32_t>() >= 4096 ? w["max_frame_bytes"].as<uint32_t>() : 262144;
   telemetryOn_ = false;
+  live_ = false;  // a new connection starts at the normal rate
   for (JsonVariantConst f : w["features"].as<JsonArrayConst>())
     if (f.is<const char*>() && !strcmp(f.as<const char*>(), "telemetry")) telemetryOn_ = true;
   telemetryIntervalMs_ = secondsToMs(w["telemetry_interval_s"], 5000, 500);
@@ -1002,8 +1005,34 @@ void Device::finish(Slot& s, bool ok, const std::string& error) {
 
 // -- telemetry and events -----------------------------------------------------------------------
 
+/** The hub says that somebody watches the values (PROTOCOL.md section 3.12), again and again while they do. */
+void Device::setLive(JsonObjectConst msg) {
+  if (!telemetryOn_ || !liveMinMs_ || channels_.empty()) return;
+  if (msg["on"] != true) return endLive();
+  uint32_t now = p_.millis();
+  uint32_t period = secondsToMs(msg["period_s"], 250, 100);
+  if (period > 5000) period = 5000;
+  if (period < liveMinMs_) period = liveMinMs_;
+  liveSince_ = now;
+  liveForMs_ = secondsToMs(msg["for_s"], 60000, 1000);
+  if (live_ && period == livePeriodMs_) return;  // a renewal
+  if (!live_) logf(LogLevel::Info, "benchlink: live values every %u ms", (unsigned)period);
+  live_ = true;
+  livePeriodMs_ = period;
+  for (ChannelSpec& c : channels_) c.nextDue = now;  // together, so a page gets all values at once
+}
+
+void Device::endLive() {
+  if (!live_) return;
+  live_ = false;
+  uint32_t now = p_.millis();
+  for (ChannelSpec& c : channels_) c.nextDue = now + c.periodMs;
+  logf(LogLevel::Info, "benchlink: live values off");
+}
+
 void Device::sampleTelemetry(uint32_t now) {
   if (!telemetryOn_ || channels_.empty()) return;
+  if (live_ && since(now, liveSince_) >= liveForMs_) endLive();
   JsonDocument one(&mem_);
   JsonObject values = one.to<JsonObject>();
   bool any = false;
@@ -1013,8 +1042,9 @@ void Device::sampleTelemetry(uint32_t now) {
     if (std::isfinite(v)) values[c.name] = v;
     else values[c.name] = nullptr;
     any = true;
-    c.nextDue += c.periodMs;
-    if (due(now, c.nextDue)) c.nextDue = now + c.periodMs;  // fell behind: do not burst
+    uint32_t period = live_ && livePeriodMs_ < c.periodMs ? livePeriodMs_ : c.periodMs;
+    c.nextDue += period;
+    if (due(now, c.nextDue)) c.nextDue = now + period;  // fell behind: do not burst
   }
   if (!any) return;
   JsonArray arr = samples_.as<JsonArray>();

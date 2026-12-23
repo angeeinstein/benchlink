@@ -1,6 +1,6 @@
 // Pairing (src/pairing.ts): device ids from names, free ids, states, requests, the link.
 import { describe, expect, it } from "vitest";
-import { bearerKey, deviceIdFromName, freeDeviceId, PAIR_PATH, pairingState, pairLink, parseInstrumentRequest, parsePairRequest } from "../src/pairing";
+import { bearerKey, deviceIdFromName, freeDeviceId, newPairCode, PAIR_PATH, pairingState, pairLink, parseInstrumentRequest, parsePairRequest } from "../src/pairing";
 import { DEVICE_ID_RE } from "../src/protocol";
 
 describe("deviceIdFromName", () => {
@@ -86,5 +86,18 @@ describe("instruments behind a gateway (DEVICE_MODEL.md section 2)", () => {
     expect(bearerKey("Bearer short")).toBeNull();
     expect(bearerKey("Basic abcdefghijklmnopqrstuv")).toBeNull();
     expect(bearerKey(undefined)).toBeNull();
+  });
+});
+
+describe("the code for typing", () => {
+  it("is 8 digits, with leading zeros, and even over the whole range", () => {
+    expect(newPairCode(() => 42)).toBe("00000042");
+    const values = [4_294_967_295, 4_200_000_000, 4_199_999_999];
+    expect(newPairCode(() => values.shift()!)).toBe("99999999"); // the first two are drawn again
+    expect(newPairCode()).toMatch(/^\d{8}$/);
+  });
+  it("is accepted as it is shown; another number of digits is not", () => {
+    for (const token of ["12345678", "1234 5678", " 1234-5678 "]) expect(parsePairRequest({ token, name: "psu" })).toMatchObject({ token: "12345678" });
+    for (const token of ["1234567", "123456789", ""]) expect(parsePairRequest({ token, name: "psu" })).toHaveProperty("error");
   });
 });

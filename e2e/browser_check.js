@@ -436,6 +436,12 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: Add device offers pairing first, with a QR code of the link",
       await until(async () => (await pc.locator("[data-pair-link]").count()) === 1 && ((await pc.locator("[data-qr] path").getAttribute("d")) || "").length > 200));
     const plink = (await pc.locator("[data-pair-link]").getAttribute("data-pair-link")) || "";
+    const pcode = pc.locator("[data-pair-code]");
+    await pcode.locator("summary").tap();
+    const digits = (await pcode.getAttribute("data-pair-code")) || "";
+    check("browser: ...and a code of 8 digits with the address, for a device where nothing can be pasted",
+      /^\d{8}$/.test(digits) && (await pcode.locator(".paircode").textContent()) === `${digits.slice(0, 4)} ${digits.slice(4)}` && (await pcode.textContent()).includes(new URL(HUB).host));
+    if (process.env.BENCHLINK_SCREENSHOTS) await pc.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/paircode.png` });
     const pid = "browser-pair-" + Date.now().toString(36);
     const pr = await ap.request.post(`${HUB}/device/connect/pair`, { data: { token: plink.split("#")[1] || "", name: pid } });
     check("browser: ...a device pairs with that link", pr.ok() && (await pr.json()).device_id === pid, plink);

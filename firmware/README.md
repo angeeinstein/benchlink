@@ -43,7 +43,7 @@ dependencies:
   benchlink:
     git: https://github.com/angeeinstein/benchlink.git
     path: firmware/benchlink
-    version: firmware-v0.6.0   # a tag: a newer library never changes your build unnoticed
+    version: firmware-v0.7.0   # a tag: a newer library never changes your build unnoticed
 ```
 
 Then `PRIV_REQUIRES benchlink` in your component's `CMakeLists.txt`, as below. To move to a newer
@@ -172,6 +172,14 @@ What the library does for you:
 - **Structured arguments**: `.array("steps", R"({"type":"array","items":{...}})")` and `.object(...)`
   take a JSON schema, which AI agents and the dashboard get as it is; the handler loops over
   `a.array("steps")` and checks what is in it.
+- **Pairing instead of a key in the firmware**: `#include "benchlink/Pair.h"`, then
+  `benchlink::pair(net, link, "RD6024", "supply on the left bench")` with the link from *+ Add device*
+  that somebody pasted into the device's page, or with its code of 8 digits and benchlink's address:
+  `pair(net, code, name, label, "benchlink.example.com")`. Store `deviceId`, `key` and `hubUrl` of the
+  result (NVS) and pass them to `bl.hub(...)` and `bl.device(...)`; show its `error` when it is not
+  `ok()`. More in [`docs/DEVICE_SDK.md`](../docs/DEVICE_SDK.md) ("Provisioning").
+- **Live values**: while a dashboard page is open, channels are read every 250 ms instead of at their own
+  rate. `bl.liveValues(1000)` for values that take long to read, `bl.liveValues(0)` for never faster.
 - **Long waits**: `.concurrent()` on an action that answers late (`r.defer()`) lets everything else go on
   meanwhile; without it the hub sends the next request only after its answer. At most two at a time.
 - **Who asked**: `r.by().name()` ("Claude", or a person's login) for the device's own log. The hub has

@@ -23,12 +23,13 @@ export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => vo
   const [err, setErr] = useState("");
   const [left, setLeft] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [codeOk, setCodeOk] = useState(true);
   const waiting = useRef<string | null>(null); // the id of a link still waiting: cancelled when this card closes
 
   useEffect(() => {
     let gone = false;
     let cleanup = () => {};
-    setP(null); setSt("waiting"); setErr("");
+    setP(null); setSt("waiting"); setErr(""); setCodeOk(true);
     api.createPairing().then((r) => {
       if (gone) { if (r.ok && "id" in r) api.cancelPairing(r.id); return; }
       if (r.ok && "id" in r && r.id) {
@@ -40,6 +41,7 @@ export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => vo
         const stopPoll = every(2000, () => {
           api.pairing(r.id).then((s) => {
             if (gone) return; // an answer about a link this card has replaced (New link) or closed
+            setCodeOk(s.code_ok !== false);
             if (s.state === "waiting" || s.state === "pairing") return; // "pairing": a device claimed it, benchlink is creating it
             setSt(s.state);
             waiting.current = null;
@@ -71,7 +73,7 @@ export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => vo
   const android = /Android/i.test(navigator.userAgent);
   return (
     <section class="card newkey pair" data-pair>
-      <h2>Pair a phone, tablet, scope or PC</h2>
+      <h2>Pair a phone, tablet, scope, PC or ESP32</h2>
       {err && <div class="bad" role="alert">{err}</div>}
       {st === "paired" ? (
         <div role="status" data-paired={deviceId}>
@@ -94,6 +96,15 @@ export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => vo
           <Qr text={p.link} label="QR code with the pairing link" />
         </div>
       ) : !err && <p class="mut">Making a pairing link…</p>}
+      {p && st !== "paired" && !expired && (
+        <details class="adv" data-pair-code={p.code}>
+          <summary class="mut small">An ESP32 or another device with a page of its own</summary>
+          {codeOk
+            ? <p class="small">Paste this link there, or type the address <code>{new URL(p.link).host}</code> and the code <code class="paircode">{p.code.slice(0, 4)} {p.code.slice(4)}</code></p>
+            : <p class="small">A wrong code was entered too often. Paste the link there, or make a <b>New link</b>, which has a new code.</p>}
+          <p class="mut small">Its firmware needs this step (<code>benchlink::pair</code> in the ESP32 library). Firmware without it gets a key instead: <b>With a device key</b> above.</p>
+        </details>
+      )}
       {p && st !== "paired" && !expired && (
         <details class="adv" data-pair-pc>
           <summary class="mut small">A PC with the benchlink agent</summary>

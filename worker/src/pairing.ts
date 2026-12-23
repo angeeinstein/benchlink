@@ -11,11 +11,22 @@ export const PAIR_TTL_S = 600;
 export const PAIR_MAX_OPEN = 5;
 /** The link's secret: 16 random bytes, base64url (22 characters). */
 export const PAIR_TOKEN_RE = /^[A-Za-z0-9_-]{22}$/;
+/** The code for typing: 8 digits. It can be guessed, so all open codes end after PAIR_CODE_TRIES tries. */
+export const PAIR_CODE_RE = /^\d{8}$/;
+export const PAIR_CODE_TRIES = 10;
 /** The path of the pairing page and of the device's request. */
 export const PAIR_PATH = "/device/connect/pair";
 
 export function pairLink(origin: string, token: string): string {
   return origin.replace(/\/+$/, "") + PAIR_PATH + "#" + token;
+}
+
+/** 8 random digits, every code as likely as any other. */
+export function newPairCode(random: () => number = () => crypto.getRandomValues(new Uint32Array(1))[0]): string {
+  let n: number;
+  do n = random();
+  while (n >= 4_200_000_000); // above it, low codes would come up more often
+  return String(n % 100_000_000).padStart(8, "0");
 }
 
 /** A device id from the name a device suggests ("Galaxy S24 Ultra" → "galaxy-s24-ultra"). */
@@ -53,6 +64,7 @@ export function pairingState(row: { expires_at: string; used_at: string | null; 
 }
 
 export interface PairRequest {
+  /** The link's secret, or the code (8 digits). */
   token: string;
   name: string;
   label: string;
@@ -62,8 +74,10 @@ export interface PairRequest {
 export function parsePairRequest(body: unknown): PairRequest | { error: string } {
   if (!body || typeof body !== "object") return { error: "send JSON: {\"token\": \"…\", \"name\": \"…\"}" };
   const b = body as Record<string, unknown>;
-  const token = typeof b.token === "string" ? b.token.trim() : "";
-  if (!PAIR_TOKEN_RE.test(token)) return { error: "token: the part of the pairing link after '#'" };
+  let token = typeof b.token === "string" ? b.token.trim() : "";
+  const digits = token.replace(/[ -]/g, "");
+  if (PAIR_CODE_RE.test(digits)) token = digits; // typed as it is shown: "1234 5678"
+  else if (!PAIR_TOKEN_RE.test(token)) return { error: "token: the part of the pairing link after '#', or the code of 8 digits" };
   const name = typeof b.name === "string" ? b.name.trim().slice(0, 100) : "";
   const label = typeof b.label === "string" ? b.label.trim().slice(0, 100) : "";
   return { token, name, label };
