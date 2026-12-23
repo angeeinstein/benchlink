@@ -242,15 +242,20 @@ class SeriesDriverTest {
         var asked: VideoMode? = null
         var broken = false
         var hang = false
+        var starting = false
+        val waits = kotlinx.coroutines.CompletableDeferred<Unit>()
         var size = 1000
+        var lens: JsonObject? = null
         val read = mutableListOf<Triple<List<Int>, Crop?, Int>>()
         override suspend fun video(camera: CameraInfo, rotation: Int, shot: Shot, mode: VideoMode, seconds: Double, light: Boolean, file: File, shouldStop: () -> Boolean): VideoTaken {
             asked = mode
             file.writeBytes(ByteArray(size))
             if (hang) delay(60_000)
+            // as the phone does while its camera gets ready
+            if (starting) { waits.complete(Unit); while (!shouldStop()) delay(5); throw java.io.IOException("stopped while it started") }
             if (broken) throw java.io.IOException("the camera refused this high-speed video")
             // every frame but one
-            return VideoTaken(DoubleArray((seconds * mode.fps).toInt() - 1) { (if (it < 10) it else it + 1) / mode.fps.toDouble() }, mode.h, mode.w)
+            return VideoTaken(DoubleArray((seconds * mode.fps).toInt() - 1) { (if (it < 10) it else it + 1) / mode.fps.toDouble() }, mode.h, mode.w, lens)
         }
         override fun videoFrames(file: File, timesS: DoubleArray, n: List<Int>, crop: Crop?, maxSide: Int): List<ByteArray> {
             read += Triple(n, crop, maxSide)
@@ -318,6 +323,12 @@ class SeriesDriverTest {
         assertEquals(VideoMode(1920, 1080, 30), src.asked)
         call("clip_record", """{"camera": "front", "seconds": 0.5}""")
         assertEquals(VideoMode(640, 480, 30), src.asked)
+        // whose lens filmed it, where a camera is a telephoto one: in the answer and kept with the clip
+        assertEquals(null, json("series_info")["lens"])
+        src.lens = Json.parseToJsonElement("""{"lens": "back", "lens_by": "zoom", "zoom": 5.1, "lens_note": "the lens found no focus"}""").jsonObject
+        val far = json("clip_record", """{"seconds": 0.5}""")
+        for (m in listOf(far, json("series_info"))) assertEquals(src.lens, JsonObject(m.filterKeys { it in src.lens!! }))
+        src.lens = null
         assertTrue("30 fps or less" in assertFailsWith<ActionException> { call("clip_record", """{"focus_m": 0.1}""") }.message!!)
         assertFailsWith<ActionException> { call("clip_record", """{"camera": "front", "fps": 240}""") }
         assertFailsWith<ActionException> { call("clip_record", """{"fps": 240, "height": 1080}""") }
@@ -334,6 +345,13 @@ class SeriesDriverTest {
         delay(50)
         cam.handle("emergency_stop", JsonNull)
         assertTrue("emergency stop" in filming.await().exceptionOrNull()!!.message!!)
+        assertEquals(before, st.ids())
+        // without the light it ends by itself, and says what ended it
+        src.hang = false; src.starting = true
+        val begun = async(kotlinx.coroutines.Dispatchers.Default) { runCatching { call("clip_record") } }
+        src.waits.await()
+        cam.handle("emergency_stop", JsonNull)
+        assertEquals("the camera was stopped by an emergency stop", begun.await().exceptionOrNull()!!.message)
         assertEquals(before, st.ids())
         // a picture series has no crop when it is read; a camera that does not film offers no clips
         val p = Phone(SessionStore(File(dir, "other"), what = "series"))

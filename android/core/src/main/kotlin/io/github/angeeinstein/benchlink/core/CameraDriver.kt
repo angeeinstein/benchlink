@@ -27,8 +27,8 @@ data class VideoMode(val w: Int, val h: Int, val fps: Int, val highSpeed: Boolea
     val bitrate get() = minOf(100e6, w * h * 0.15 * 30 * Math.pow(fps / 30.0, 0.75)).toInt()
 }
 
-/** A video that was taken: when each of its frames was (seconds since the first), and its size as shown (upright). */
-class VideoTaken(val timesS: DoubleArray, val w: Int, val h: Int)
+/** A video that was taken: when each of its frames was (seconds since the first), its size as shown (upright), and for a telephoto camera whose [lens] filmed it (`lens`, `lens_by`, `zoom`, `lens_note`). */
+class VideoTaken(val timesS: DoubleArray, val w: Int, val h: Int, val lens: JsonObject? = null)
 
 /** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it, [manual] what can be set by hand, [video] how it films. [zoom]: a telephoto lens behind the camera with the same [id], and the zoom that reaches it. */
 data class CameraInfo(val id: String, val name: String, val details: JsonObject = JsonObject(emptyMap()), val manual: CameraManual = CameraManual(), val video: List<VideoMode> = emptyList(), val zoom: Double? = null)
@@ -249,7 +249,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                     shotProperties(this)
                     if ("series" in source.features) {
                         putJsonObject("count") { put("type", "integer"); put("minimum", 1); put("maximum", MAX_SERIES); put("description", "several pictures in one answer (a display over time)") }
-                        putJsonObject("interval_s") { put("type", "number"); put("minimum", 0); put("maximum", 60); put("description", "seconds between them (default 2); count × interval_s plus about 2 s each (up to 5 s with the exposure by hand or a telephoto lens) must fit timeout_ms") }
+                        putJsonObject("interval_s") { put("type", "number"); put("minimum", 0); put("maximum", 60); put("description", "seconds between them (default 2); count × interval_s plus about 2 s each (up to 5 s with the exposure by hand, up to 18 s with a telephoto lens that finds no focus: give focus_m) must fit timeout_ms") }
                     }
                 }
                 put("additionalProperties", false)
@@ -263,7 +263,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             "Watch part of the picture (crop: e.g. an instrument's display or an LED) and answer when it changes, " +
                 "with a picture of that moment (cropped as asked): the phone compares small frames itself, so nothing " +
                 "needs to be fetched while waiting. Without a change within timeout_s: changed false and a picture of " +
-                "the end. Pass timeout_ms of at least timeout_s × 1000 + 20000. Focus and exposure as in capture.",
+                "the end. Pass timeout_ms of at least timeout_s × 1000 + 35000. Focus and exposure as in capture.",
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
@@ -476,6 +476,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (estops.get() != gen) throw ActionException("the camera was stopped by $stoppedBy")
             throw ActionException("camera '$name': ${e.message ?: e.javaClass.simpleName}")
         }
         if (estops.get() != gen) throw ActionException("the camera was stopped by $stoppedBy")
@@ -573,7 +574,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val gen = estops.get()
         return stoppable(c.name, c.light) {
             withTimeoutOrNull(((seconds + CAPTURE_TIMEOUT_S) * 1000).toLong()) { source.video(c.camera, source.chosenRotation ?: rotation, c.shot, c.mode, seconds, c.light, file) { estops.get() != gen } }?.also { if (c.shot.byHand) source.exposed?.strOrNull("warning")?.let(warn) }
-        } ?: throw ActionException("camera '${c.name}' did not deliver its video in time")
+        }?.let { v -> v.lens?.let { VideoTaken(v.timesS, v.w, v.h, named(it)) } ?: v } ?: throw ActionException("camera '${c.name}' did not deliver its video in time")
     }
 
     fun videoFrames(file: java.io.File, timesS: DoubleArray, n: List<Int>, crop: Crop?, maxSide: Int): List<ByteArray> = try {
@@ -875,7 +876,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     companion object {
         const val MAX_SIDE = 4096
         const val MAX_SERIES = 10
-        const val MAX_WATCH_S = 280.0
+        const val MAX_WATCH_S = 265.0 // and 35 s for the camera's start and the last picture: the hub waits 300 s at most
         const val MAX_DELAY_S = 30.0
         fun cropSchema(text: String) = buildJsonObject {
             put("type", "object")
