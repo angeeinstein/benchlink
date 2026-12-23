@@ -173,6 +173,13 @@ What can be set by hand differs from camera to camera: `get_info` lists each one
 reports it, the result says how the picture was exposed: `exposure_ms`, `iso`, `focus_m`, and
 `brightness_ev` when it had to get brighter (+) or darker (-) than automatic. `warning` says when the
 camera did not expose the picture as asked.
+A picture that would come too dark, because the camera's automatic exposure stops early, is exposed longer
+by itself: only a picture without `exposure_ms`, `iso`, `exposure_ev` and `light`, only as long as needed
+(up to 0.25 s and what the camera states), and only as long as the phone is still enough: the app works out
+from its gyroscope and the lens how long it takes until the picture blurs (without a gyroscope: 0.1 s at
+most), after that with more sensitivity. With `crop` that part counts. `capture`'s result then says so in
+`exposure_note`, as what moves can be blurred. `exposure_ev: 0` keeps the camera's own exposure. Videos and
+`wait_for_change`'s watching stay as they are; the pictures of a series are taken like any other.
 A phone's telephoto lenses are cameras of their own, named after the camera they belong to and how much
 they enlarge: `back_3x`, `back_5x` (in `get_info` with `telephoto`, the zoom ratio). The number is
 rounded as phone makers do it (2.7 times: `back_3x`). `lens` in the result says whose lens took the

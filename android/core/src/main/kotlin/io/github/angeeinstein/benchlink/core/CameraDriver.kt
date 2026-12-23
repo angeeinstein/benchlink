@@ -234,7 +234,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             "Take one picture (JPEG; PNG for the simulated camera). Optional: largest width/height of the camera's " +
                 "frame (one of its own sizes that fits; with only one given, the other follows the default size's " +
                 "aspect ratio), JPEG quality, and delay_s to wait before taking it (e.g. for a screen to update). " +
-                "The picture comes upright; the result's width and height are as shown (a portrait picture: swapped).",
+                "The picture comes upright; the result's width and height are as shown (a portrait picture: swapped)." +
+                (if (byHand.isEmpty()) "" else " One that would come too dark is exposed longer by itself while the phone is still (exposure_note); exposure_ev 0 keeps the camera's own exposure."),
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
