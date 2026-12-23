@@ -25,6 +25,23 @@ power-supply firmware should follow the same names.
 - `set_output` refuses setpoints above the hard limits (`limits/1`) with an error, and reports the
   refusal as a `warning` event named `setpoint_refused`.
 - `emergency_stop` switches all outputs off.
+- Not known (the supply behind the device does not answer): `null` for `enabled`, the setpoints, the
+  measured values and `mode`, in the status as in the telemetry. Never the last value, never 0: the
+  dashboard then shows "–" instead of ON or OFF.
+
+Optional actions, for a device that keeps the output off after a protection trip or a STOP:
+
+| Action | Access | Arguments | Result |
+|---|---|---|---|
+| `reset_protection` | `dashboard` or `explicit`, mutating | none | `{"message"?, ...}` |
+| `release_stop` | `dashboard` or `explicit`, mutating | none | `{"message"?, ...}` |
+
+- **The device chooses the level.** `explicit` (an AI agent only when the user asked for exactly this)
+  is for a device that keeps these rules: a trip or a STOP ends only by its own action, no other
+  action does it on the way; `set_output` with `enabled: true` is refused meanwhile and says why.
+  Without them, `dashboard` (only a person).
+- **A reset or a release never switches the output on.** That is always a second action.
+- Report both as events, with `clears` for the alarm they end.
 
 ## `limits/1`
 

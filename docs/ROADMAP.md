@@ -118,7 +118,9 @@ Example, hard limits on the power supply (as in the `sim_psu` driver):
 - `set_output` is `normal`: Claude sets voltage and current freely **within** the limits.
 - `set_limits` is `explicit`: Claude can change the limits, but only as a separate, deliberate
   call when the user asked for it. The audit log marks it (`call+confirm`).
-- `reset_protection` (after a short circuit) is `dashboard`: a person checks the setup first.
+- `reset_protection` (after a short circuit) and `release_stop` are the device's choice: `dashboard`
+  (a person checks the setup first) or, where nothing else releases them on the way, `explicit`
+  (`docs/traits/README.md`, `power_output/1`). Neither ever switches the output on.
 - The ESP32 stores the limits in its flash (NVS) and refuses every setpoint above them, whatever
   the source: benchlink, the front panel, a sequence. It reports the refusal as a `warning` event.
 - For extra safety, the firmware can additionally require a physical confirmation, e.g. a button

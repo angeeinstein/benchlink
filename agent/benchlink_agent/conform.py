@@ -944,7 +944,7 @@ class Conformance:
         if any(e.get("name") == "safe_state_entered" for e in s.events):
             r.add("pass", "safe state on connection loss", "reported safe_state_entered after reconnecting")
         else:
-            r.add("skip", "safe state on connection loss", "no safe_state_entered event (sent by devices built with the benchlink library; check the safe state on the device itself)")
+            r.add("skip", "safe state on connection loss", "no safe_state_entered event (sent by devices built with the benchlink library; check the safe state on the device itself, or that its description says what goes on without a connection)")
 
 
 async def _sleep_until(t: float) -> None:

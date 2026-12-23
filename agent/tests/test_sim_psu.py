@@ -19,6 +19,22 @@ def psu(**options):
 
 
 class SimPsuDriverTest(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_latch_releases_only_by_its_own_actions(self):
+        self.assertNotIn("release_stop", [a["name"] for a in psu().manifest()["actions"]])
+        d = psu(stop_latch=True)
+        access = {a["name"]: a.get("access") for a in d.manifest()["actions"]}
+        self.assertEqual((access["release_stop"], access["reset_protection"]), ("explicit", "explicit"))
+        await d.handle("set_output", {"voltage_v": 5, "enabled": True})
+        await d.handle("emergency_stop", {})
+        await d.handle("reset_protection", {})  # another action does not release it
+        with self.assertRaisesRegex(ActionError, "release_stop"):
+            await d.handle("set_output", {"enabled": True})
+        out = (await d.handle("release_stop", {}))[0]["data"]
+        self.assertTrue(out["released"])
+        self.assertFalse(out["enabled"])  # a release never switches the output on
+        self.assertEqual(d.take_events()[-1]["clears"], ["stop_active"])
+        self.assertTrue((await d.handle("set_output", {"enabled": True}))[0]["data"]["outputs"][0]["enabled"])
+
     async def test_a_supply_that_does_not_answer_is_unknown_and_its_stop_is_an_error(self):
         d = psu()
         await d.set_output(voltage_v=5, enabled=True)

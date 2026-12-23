@@ -327,11 +327,11 @@ const BLP = (() => {
     const node = el("button", { type: "button", class: "sw", role: "switch", "aria-checked": "false", title: o.title || "" }, el("span", { class: "sw-k" }), el("span", { class: "sw-t" }, "OFF"));
     const show = () => {
       node.setAttribute("aria-checked", value ? "true" : "false");
-      node.querySelector(".sw-t").textContent = value == null ? "?" : value ? "ON" : "OFF";
+      node.querySelector(".sw-t").textContent = value == null ? "–" : value ? "ON" : "OFF";
       node.classList.toggle("busy", busy);
       // state not known yet (no answer from the device): nothing to switch from
       node.disabled = disabled || value == null;
-      if (!disabled) node.title = value == null ? "waiting for the device's state" : o.title || "";
+      if (!disabled) node.title = value == null ? "the device's state is not known (yet)" : o.title || "";
     };
     node.addEventListener("click", async () => {
       if (busy || disabled || value == null) return;
@@ -602,31 +602,44 @@ const BLP = (() => {
       for (const o of s.outputs) {
         const x = out(String(o.id ?? "out1"));
         Object.assign(x, { enabled: o.enabled, v_set: o.v_set, i_set: o.i_set, v: o.v_meas, i: o.i_meas,
-          p: o.p_meas ?? (o.v_meas != null && o.i_meas != null ? o.v_meas * o.i_meas : null), mode: o.mode || (o.enabled ? "" : "OFF") });
+          p: o.p_meas ?? (o.v_meas != null && o.i_meas != null ? o.v_meas * o.i_meas : null), mode: o.enabled == null ? null : o.mode || (o.enabled ? "" : "OFF") });
       }
       if (s.limits) m.limits = s.limits;
       m.protection = s.protection || null;
       m.lastSample = Date.now();
+      seeUnknown();
+    }
+    // The device answers but does not know its supply's values (null): said so, not "measured just now".
+    function seeUnknown() {
+      const all = [...m.outputs.values()];
+      m.unknown = all.length > 0 && all.every((x) => x.enabled === null && x.v == null && x.i == null);
     }
     // telemetry/1 channels <output>.v/.i/.p/.on and, when the device sends them, .v_set/.i_set
     function applyTelemetry(latest) {
-      if (!latest || !latest.values || latest.t === lastTele || Date.now() < holdUntil) return false;
-      lastTele = latest.t;
+      if (!latest || !latest.values || latest.t === lastTele) return false;
       const vals = latest.values;
+      // "not known" is never from before a change: it is shown at once, and so is what follows it
+      if (Object.keys(vals).some((k) => /\.on$/.test(k) && vals[k] === null)) holdUntil = 0;
+      if (Date.now() < holdUntil) return false;
+      lastTele = latest.t;
       const ids = new Set(Object.keys(vals).map((k) => k.replace(/\.[^.]+$/, "")).filter((id) => vals[id + ".v"] !== undefined || vals[id + ".on"] !== undefined));
       for (const id of ids) {
         const x = out(id), g = (k) => vals[id + "." + k];
         if (g("v") !== undefined) x.v = g("v");
         if (g("i") !== undefined) x.i = g("i");
         if (g("p") !== undefined) x.p = g("p"); else if (g("v") != null && g("i") != null) x.p = g("v") * g("i");
-        if (g("on") != null) x.enabled = !!g("on");
-        if (g("v_set") != null) x.v_set = g("v_set");
-        if (g("i_set") != null) x.i_set = g("i_set");
+        // null: the device does not know it (any more); a channel it does not send changes nothing
+        if (g("on") !== undefined) x.enabled = g("on") === null ? null : !!g("on");
+        if (g("v_set") !== undefined) x.v_set = g("v_set");
+        if (g("i_set") !== undefined) x.i_set = g("i_set");
         // CV or CC from the measured values when the setpoints are known
-        if (g("on") === 0) x.mode = "OFF";
+        if (g("on") === null) x.mode = null;
+        else if (g("on") === 0 || g("on") === false) x.mode = "OFF";
         else if (g("on") && x.v != null && x.i != null && x.v_set != null && x.i_set != null) x.mode = x.i >= x.i_set * 0.98 && x.v < x.v_set * 0.98 ? "CC" : "CV";
+        else if (g("on") && (x.mode === "OFF" || x.mode === null || x.v === null || x.i === null || x.v_set === null || x.i_set === null)) x.mode = "";
       }
       m.lastSample = Math.min(Date.now(), Date.parse(latest.t) || Date.now());
+      seeUnknown();
       return true;
     }
     m.refresh = async () => {
@@ -774,7 +787,8 @@ const BLP = (() => {
         prot.update();
         box.classList.toggle("off", !!m.lock());
         msg.textContent = panelMsg(m); msg.className = "pmsg " + (m.error ? "bad" : "mut");
-        age.textContent = ageText(m.lastSample);
+        age.textContent = m.unknown ? "values not known" : ageText(m.lastSample);
+        age.title = m.unknown ? "the device is connected, but it does not know its output's state (its supply does not answer)" : "";
       }, box);
       return box;
     },
