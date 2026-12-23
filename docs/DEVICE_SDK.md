@@ -117,6 +117,9 @@ void loop() { bl.loop(); }                                 // non-blocking
   finish it later from `loop()`; the library never blocks. `emergency_stop` is handled the moment
   it arrives, even while a long action runs, and it ends that action; `onCancel` is called when
   the hub gives up on a request.
+- **Emergency stop** says what happened: `onEmergencyStop([](Reply& r) {...})` may `defer()` and
+  answers once the safe state is confirmed, or with an error; no answer within 2 s becomes an error.
+  The form without `Reply` answers "safe state applied" by itself, for outputs that are off at once.
 - **Events**: `bl.event("limit_refused", "12 V is above the limit", Level::Warning)`, or with a
   callback that fills the data. The library also reports its own: after a reconnect it sends
   `safe_state_entered` if the safe state was applied while offline.

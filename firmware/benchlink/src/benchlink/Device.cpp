@@ -16,6 +16,7 @@ static const uint32_t kMaxDelayMs = 60000;
 static const size_t kInlineBlob = 6 * 1024;  // larger images/texts are sent in chunks
 static const size_t kMaxSamples = 120;
 static const size_t kMaxEvents = 16;
+static const char* kStop = "emergency_stop";
 
 static bool due(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }
 
@@ -204,7 +205,13 @@ Device& Device::vendor(const std::string& v) { return vendor_ = v, *this; }
 Device& Device::model(const std::string& m) { return model_ = m, *this; }
 Device& Device::version(const std::string& v) { return version_ = v, *this; }
 Device& Device::trait(const std::string& t) { return traits_.push_back(t), *this; }
-Device& Device::onEmergencyStop(std::function<void()> fn) { return estop_ = std::move(fn), *this; }
+Device& Device::onEmergencyStop(std::function<void()> fn) { return estop_ = std::move(fn), estopReply_ = nullptr, *this; }
+Device& Device::onEmergencyStop(StopHandler fn, uint32_t answerMs) {
+  estopReply_ = std::move(fn);
+  estop_ = nullptr;
+  stopMs_ = answerMs < 500 ? 500 : answerMs > 8000 ? 8000 : answerMs;  // the hub waits 10 s
+  return *this;
+}
 Device& Device::onConnectionLost(uint32_t ms, std::function<void()> fn) { return lostMs_ = ms, lost_ = std::move(fn), *this; }
 Device& Device::onLog(std::function<void(LogLevel, const char*)> fn) { return log_ = std::move(fn), *this; }
 
@@ -245,14 +252,14 @@ bool Device::begin() {
   if (!parseHubUrl(urlText_, url_, err)) bad(err.c_str());
   if (!validDeviceId(id_)) bad("device id must be 1-64 characters a-z, 0-9, _ and - (as in the dashboard)");
   if (key_.empty()) bad("device key is missing");
-  if (!estop_) bad("onEmergencyStop(...) is required: it brings the device into its safe state");
+  if (!estop_ && !estopReply_) bad("onEmergencyStop(...) is required: it brings the device into its safe state");
   for (size_t i = 0; i < actions_.size(); i++) {
     const ActionSpec& a = actions_[i];
-    if (a.name == "emergency_stop" && a.handler) {
+    if (a.name == kStop && a.handler) {
       bad("emergency_stop is built in: use onEmergencyStop(...)");
       continue;
     }
-    if (a.name == "emergency_stop") continue;  // added by an earlier begin()
+    if (a.name == kStop) continue;  // added by an earlier begin()
     if (!validName(a.name) || a.name == "scpi") logf(LogLevel::Error, "benchlink: invalid action name '%s' (a-z, 0-9, _; not scpi)", a.name.c_str()), ok = false;
     if (!a.handler) logf(LogLevel::Error, "benchlink: action '%s' has no handler", a.name.c_str()), ok = false;
     for (size_t j = 0; j < i; j++)
@@ -262,10 +269,10 @@ bool Device::begin() {
     if (!c.read) logf(LogLevel::Error, "benchlink: telemetry channel '%s' needs every(ms, read)", c.name.c_str()), ok = false;
   if (!ok) return false;
   bool hasStop = false;
-  for (const ActionSpec& a : actions_) hasStop |= a.name == "emergency_stop";
+  for (const ActionSpec& a : actions_) hasStop |= a.name == kStop;
   if (!hasStop) {
     ActionSpec stop;
-    stop.name = "emergency_stop";
+    stop.name = kStop;
     stop.description = "Bring the device into its safe state at once (outputs off). Always allowed.";
     stop.mutating = true;
     actions_.push_back(std::move(stop));
@@ -469,6 +476,7 @@ void Device::loop() {
       sampleTelemetry(now);
       flushTelemetry(now, false);
       if (!events_.empty()) flushEvents();
+      checkStops();
     }
   }
   checkSafeState();
@@ -611,6 +619,18 @@ bool Device::validateArgs(const ActionSpec& a, JsonObjectConst args, std::string
 }
 
 int Device::allocSlot(const std::string& id, const std::string& action) {
+  const bool stop = action == kStop;
+  int open = 0, stops = 0;
+  for (const Slot& s : slots_) open += s.used, stops += s.used && s.action == kStop;
+  if (!stop && open >= kSlots - 1) return -1;  // the last one is for an emergency stop
+  if (stop && (open == kSlots || stops >= 2)) {
+    // pressed again and again while the device could not confirm it yet: the newest ones count, and
+    // they do not take the room of other requests
+    Slot* oldest = nullptr;
+    for (Slot& s : slots_)
+      if (s.used && s.action == kStop && !s.sending && (!oldest || (int32_t)(s.gen - oldest->gen) < 0)) oldest = &s;
+    if (oldest) finish(*oldest, false, "not confirmed yet: a newer emergency_stop took its place");
+  }
   for (int i = 0; i < kSlots; i++) {
     Slot& s = slots_[i];
     if (s.used) continue;
@@ -618,6 +638,7 @@ int Device::allocSlot(const std::string& id, const std::string& action) {
     s.deferred = false;
     s.sending = false;
     s.gen = ++gen_;
+    s.since = p_.millis();
     s.id = id;
     s.action = action;
     s.content.clear();
@@ -665,7 +686,7 @@ void Device::handleRequest(JsonObjectConst msg) {
   ActionSpec* spec = nullptr;
   for (ActionSpec& a : actions_)
     if (a.name == name) spec = &a;
-  if (inTransfer_ && !(spec && spec->name == "emergency_stop")) {
+  if (inTransfer_ && !(spec && spec->name == kStop)) {
     // the hub sends one request at a time; only emergency_stop comes in between
     respondError(ws_, id, "busy sending a large answer; try again");
     return;
@@ -675,17 +696,22 @@ void Device::handleRequest(JsonObjectConst msg) {
     return;
   }
   JsonVariantConst rawArgs = msg["args"];
-  if (!rawArgs.isNull() && !rawArgs.is<JsonObjectConst>()) {
+  if (spec->name != kStop && !rawArgs.isNull() && !rawArgs.is<JsonObjectConst>()) {
     respondError(ws_, id, "args must be an object");
     return;
   }
   JsonObjectConst args = rawArgs.as<JsonObjectConst>();
   std::string err;
-  if (!validateArgs(*spec, args, err)) {
+  if (spec->name != kStop && !validateArgs(*spec, args, err)) {
     respondError(ws_, id, err);
     return;
   }
   int slot = allocSlot(id, name);
+  if (slot < 0 && spec->name == kStop) {  // cannot happen; but a stop must run whatever else is wrong
+    Reply none;
+    if (estop_) estop_();
+    else estopReply_(none);
+  }
   if (slot < 0) {
     respondError(ws_, id, "busy: too many requests are open");
     return;
@@ -693,25 +719,45 @@ void Device::handleRequest(JsonObjectConst msg) {
   uint32_t gen = slots_[slot].gen;
   Reply r(this, slot, gen);
   Args a(args);
-  if (spec->name == "emergency_stop") runEmergencyStop(r);
+  if (spec->name == kStop) runEmergencyStop(r);
   else spec->handler(a, r);
   Slot& s = slots_[slot];
   if (s.used && s.gen == gen && !s.deferred) finish(s, true, "");
 }
 
 void Device::runEmergencyStop(Reply& r) {
-  estop_();
+  if (estop_) estop_();
+  else estopReply_(r);
   int ended = 0;
   for (int i = 0; i < kSlots; i++) {
     Slot& s = slots_[i];
     if (!s.used || s.sending || i == r.slot_) continue;  // a reply being sent is already answered
+    if (s.action == kStop) continue;                     // it waits for the same confirmation
     Reply other(this, i, s.gen);
     for (ActionSpec& a : actions_)
       if (a.name == s.action && a.onCancel) a.onCancel(other);
     if (s.used && s.gen == other.gen_) finish(s, false, "stopped by emergency_stop"), ended++;
   }
   logf(LogLevel::Warning, "benchlink: emergency stop");
-  r.text(ended ? "safe state applied; the running action was stopped" : "safe state applied");
+  if (estop_) {
+    r.text(ended ? "safe state applied; the running action was stopped" : "safe state applied");
+    return;
+  }
+  Slot* s = slotOf(r);
+  if (s && !s->deferred && !s->content.as<JsonArray>().size() && !s->blob)
+    r.error("the device did not say whether it reached its safe state: check it");
+}
+
+/** An emergency stop without an answer: its caller must not wait, or think that it worked. */
+void Device::checkStops() {
+  uint32_t now = p_.millis();
+  for (Slot& s : slots_) {
+    if (!s.used || s.sending || s.action != kStop || since(now, s.since) < stopMs_) continue;
+    char why[128];
+    snprintf(why, sizeof why, "the device did not confirm its safe state within %.1f s: check it, and press STOP again", stopMs_ / 1000.0);
+    logf(LogLevel::Error, "benchlink: emergency stop not confirmed");
+    finish(s, false, why);
+  }
 }
 
 void Device::handleCancel(JsonObjectConst msg) {
@@ -744,6 +790,14 @@ void Device::finish(Slot& s, bool ok, const std::string& error) {
   if (state_ != State::Online) {
     freeSlot(s);
     return;
+  }
+  if (ok && s.action == kStop) {
+    // pressed twice, and the device answers the newer one: what it confirmed holds for the older too
+    for (Slot& w : slots_)
+      if (&w != &s && w.used && !w.sending && w.action == kStop && (int32_t)(w.gen - s.gen) < 0) {
+        w.content = s.content;
+        finish(w, true, "");
+      }
   }
   JsonDocument r;
   r["type"] = "response";
@@ -814,7 +868,12 @@ void Device::finish(Slot& s, bool ok, const std::string& error) {
     ws_.writePart("\"}", 2);
     if (seq + 1 < chunks) ws_.poll(*this);
   }
-  if (outer) inTransfer_ = false;
+  if (outer) {
+    inTransfer_ = false;
+    // loop() did not run meanwhile, so a stop that came in between gets its full time from here
+    for (Slot& w : slots_)
+      if (w.used && w.action == kStop) w.since = p_.millis();
+  }
   Slot& done = slots_[idx];
   if (done.used && done.gen == gen) freeSlot(done);
 }

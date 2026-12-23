@@ -54,11 +54,15 @@ export function eventText(data: unknown): string {
 
 export const levelText = (level?: string) => (level === "alarm" ? "Alarm" : level === "warning" ? "Warning" : "Info");
 
+/** The hub's own "is offline": benchlink cannot reach the device. Not a device that says that something
+ *  behind it is offline: that is a stop that failed. */
+export const notReachable = (error?: string) => /^device '[^']*' (is|went) offline$/.test(error ?? "");
+
 /** The result of STOP ALL: stopped, not reachable (offline: nothing to stop through benchlink) and failed. */
 export function stopSummary(res: Record<string, CallResult>): string {
   const all = Object.entries(res);
   if (!all.length) return "No devices to stop.";
-  const offline = (x: CallResult) => !x.ok && /offline/i.test(x.error ?? "");
+  const offline = (x: CallResult) => !x.ok && notReachable(x.error);
   const ok = all.filter(([, x]) => x.ok).map(([id]) => id);
   const off = all.filter(([, x]) => offline(x)).map(([id]) => id);
   const bad = all.filter(([, x]) => !x.ok && !offline(x));

@@ -5,6 +5,14 @@ pin it with that tag (see `../README.md`, "Use it from another repository"). Ver
 semantic versioning; while it is 0.x a new minor version (0.2.0) may change the API, a patch
 (0.1.1) never does.
 
+## 0.3.0
+
+- An emergency stop can say what really happened: `onEmergencyStop([](Reply& r) { ... })` answers with
+  `text()` once the safe state is confirmed, or with `error()`, also later (`defer()`). No answer
+  within 2 s (or the time you give) becomes an error by itself. The form without `Reply` works as before.
+- One of the four open requests is kept free for an emergency stop, so at most three others can be
+  open; an emergency stop is never refused because of its arguments.
+
 ## 0.2.0
 
 - `.channel("relay1.on")` after an argument: the telemetry channel with its current value, so the

@@ -248,13 +248,44 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         stop = await h.response(await h.send_request("emergency_stop"))
         self.assertLess(time.monotonic() - t0, 1)
         self.assertTrue(stop["ok"])
-        self.assertIn("running action was stopped", stop["content"][0]["text"])
+        self.assertEqual("output off, confirmed", stop["content"][0]["text"])
         r = await h.response(ramp)
         self.assertFalse(r["ok"])
         self.assertIn("emergency_stop", r["error"])
         st = self.data(await h.call("get_status"))
         self.assertFalse(st["outputs"][0]["enabled"])
         self.assertLess(st["outputs"][0]["v_set"], 10)
+
+    async def test_a_stop_that_cannot_be_confirmed_is_an_error(self):
+        h = self.hub
+        await h.call("set_output", {"voltage_v": 5, "enabled": True})
+        st = self.data(await h.call("set_link", {"answers": False}))
+        self.assertIsNone(st["outputs"][0]["enabled"])
+        t0 = time.monotonic()
+        first = await h.send_request("emergency_stop")
+        # other requests are answered while the stop waits
+        self.assertTrue((await h.call("get_limits"))["ok"])
+        stop = await h.response(first)
+        self.assertFalse(stop["ok"])
+        self.assertIn("did not confirm", stop["error"])
+        self.assertGreater(time.monotonic() - t0, 1.8)
+        tel = await h.wait_for(lambda m: m.get("type") == "telemetry" and m["samples"][-1]["values"].get("out1.on", 0) is None, 4)
+        self.assertEqual(set(tel["samples"][-1]["values"].values()), {None})
+        # the supply answers again: the "off" went through, and a new stop is confirmed
+        self.assertFalse(self.data(await h.call("set_link", {"answers": True}))["outputs"][0]["enabled"])
+        self.assertTrue((await h.call("emergency_stop"))["ok"])
+
+    async def test_a_stop_pressed_again_and_again_always_gets_through(self):
+        h = self.hub
+        await h.call("set_link", {"answers": False})
+        ids = [await h.send_request("emergency_stop") for _ in range(6)]
+        early = await h.response(ids[0], 1)  # room for the newer ones
+        self.assertIn("a newer emergency_stop took its place", early["error"])
+        await h.call("set_link", {"answers": True})
+        for rid in ids[-2:]:  # one confirmation is the answer to all that wait
+            r = await h.response(rid)
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["content"][0]["text"], "output off, confirmed")
 
     async def test_cancel_stops_the_ramp_without_an_answer(self):
         h = self.hub

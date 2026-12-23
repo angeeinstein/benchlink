@@ -19,6 +19,17 @@ def psu(**options):
 
 
 class SimPsuDriverTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_supply_that_does_not_answer_is_unknown_and_its_stop_is_an_error(self):
+        d = psu()
+        await d.set_output(voltage_v=5, enabled=True)
+        self.assertIsNone((await d.set_link(False))["outputs"][0]["enabled"])
+        self.assertEqual(set((await d.read_telemetry()).values()), {None})
+        for call in (d.emergency_stop(), d.set_output(enabled=False)):
+            with self.assertRaisesRegex(ActionError, "does not answer"):
+                await call
+        out = (await d.set_link(True))["outputs"][0]
+        self.assertFalse(out["enabled"])  # the "off" went through as soon as it could
+
     def test_manifest_has_access_levels_traits_and_channels(self):
         m = psu().manifest()
         by = {a["name"]: a for a in m["actions"]}

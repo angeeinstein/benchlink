@@ -52,5 +52,7 @@ describe("STOP ALL result", () => {
       .toBe("Emergency stop FAILED for scope (timeout). Stopped: psu. Offline, so not reachable (check them on the bench): cam.");
     expect(stopSummary({ psu: { ok: true } })).toBe("Stopped: psu.");
     expect(stopSummary({})).toBe("No devices to stop.");
+    // a device that could not confirm its stop has failed, whatever words it uses
+    expect(stopSummary({ psu: { ok: false, error: "the supply is offline" } })).toBe("Emergency stop FAILED for psu (the supply is offline).");
   });
 });
