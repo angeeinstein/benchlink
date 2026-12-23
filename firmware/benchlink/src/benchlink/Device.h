@@ -19,6 +19,8 @@
 namespace benchlink {
 
 /** Who may run an action (PROTOCOL.md 3.1); enforced by the hub. */
+constexpr const char* kLibraryVersion = "benchlink-esp32/0.7.0";
+
 enum class Access { Normal, Explicit, Dashboard, None };
 /** Event level (PROTOCOL.md 3.9). */
 enum class Level { Info, Warning, Alarm };
@@ -249,6 +251,10 @@ class Device : private WebSocket::Listener {
   /** false: the device switches nothing (a sensor), so the dashboard shows no STOP button for it.
    *  onEmergencyStop is still required, and STOP ALL still sends it. */
   Device& outputs(bool any);
+  /** While a dashboard page watches, the hub asks for faster samples (normally every 250 ms) and every
+   *  channel is read that often. fastestMs: never read more often than this, for values that take
+   *  long to read; 0: always keep the normal rate. */
+  Device& liveValues(uint32_t fastestMs) { return liveMinMs_ = fastestMs, *this; }
   ActionBuilder action(const char* name, const char* description);
   TelemetryBuilder telemetry(const char* name, const char* unit = nullptr, const char* label = nullptr);
   /** Required: bring the hardware into its safe state (outputs off). Runs at once, also while a
@@ -306,6 +312,8 @@ class Device : private WebSocket::Listener {
   int allocSlot(const std::string& id, const std::string& action);
   void fillManifest(JsonObject m) const;
   void runWaiting();
+  void setLive(JsonObjectConst msg);
+  void endLive();
   Slot* slotOf(const Reply& r);
   void finish(Slot& s, bool ok, const std::string& error);
   void freeSlot(Slot& s);
@@ -323,7 +331,7 @@ class Device : private WebSocket::Listener {
   mutable JsonMemory mem_;  // before every document that uses it
   WebSocket ws_;
   Url url_;
-  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = "benchlink-esp32/0.6.0";
+  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = kLibraryVersion;
   bool keyInHello_ = false, outputs_ = true;
   std::vector<std::string> traits_;
   std::vector<ActionSpec> actions_;
@@ -342,6 +350,8 @@ class Device : private WebSocket::Listener {
   // from welcome
   uint32_t pingIntervalMs_ = 20000, offlineAfterMs_ = 60000, chunkBytes_ = 49152, maxFrameBytes_ = 262144;
   bool telemetryOn_ = false;
+  bool live_ = false;  // a dashboard page watches: sample every livePeriodMs_, send each sample at once
+  uint32_t liveMinMs_ = 100, livePeriodMs_ = 250, liveSince_ = 0, liveForMs_ = 0;
   uint32_t telemetryIntervalMs_ = 5000, lastTelemetrySend_ = 0;
   double serverTime_ = 0;  // Unix seconds at welcomedAt_
 

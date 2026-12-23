@@ -155,12 +155,13 @@ OAuth app together.
 
 Open `https://<host>/` and sign in with GitHub. On **Devices**, tap **+ Add device**:
 
-- **Phone, tablet, scope or PC**: benchlink shows a pairing link and its QR code (once, for 10
+- **Phone, tablet, scope, PC or ESP32**: benchlink shows a pairing link and its QR code (once, for 10
   minutes). Scan it in the benchlink app (or with the phone's camera app), or *Copy link* and paste it into the benchlink app, the PC
   agent's window (**Pair…**) or the scope's setup script (docs/DEVICE_MODEL.md section 1). The
   device gets its id and key itself; neither is ever shown. A PC's instruments are added in its
-  window (**Add to benchlink**).
-- **With a device key** (an ESP32 or your own firmware): enter an id such as `psu-esp32`; the card
+  window (**Add to benchlink**). For an ESP32 whose firmware has a page of its own, paste the link
+  there, or type benchlink's address and the code of 8 digits shown under the link.
+- **With a device key** (firmware that cannot pair): enter an id such as `psu-esp32`; the card
   shows the three lines the firmware needs (address, id, key), offered only now (the hub stores
   only the key's SHA-256 hash).
 

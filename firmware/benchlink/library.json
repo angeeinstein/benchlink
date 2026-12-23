@@ -1,6 +1,6 @@
 {
   "name": "Benchlink",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Connect your own instruments and devices to a benchlink hub: connection, protocol and safety rules.",
   "keywords": "benchlink, lab, instruments, mcp, websocket",
   "repository": {

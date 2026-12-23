@@ -33,6 +33,7 @@ add_library(benchlink STATIC
   ${LIB}/benchlink/Device.cpp
   ${LIB}/benchlink/WebSocket.cpp
   ${LIB}/benchlink/Util.cpp
+  ${LIB}/benchlink/Pair.cpp
   PosixPlatform.cpp)
 target_include_directories(benchlink PUBLIC ${LIB} ${AJ_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 

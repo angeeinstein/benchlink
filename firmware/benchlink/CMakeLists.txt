@@ -12,6 +12,7 @@ idf_component_register(
   SRCS "src/benchlink/Device.cpp"
        "src/benchlink/WebSocket.cpp"
        "src/benchlink/Util.cpp"
+       "src/benchlink/Pair.cpp"
        "src/benchlink/IdfPlatform.cpp"
   INCLUDE_DIRS "src" ${extra_includes}
   REQUIRES esp-tls esp_timer

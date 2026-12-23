@@ -267,6 +267,27 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(time.monotonic() - t0, 0.45)
         self.assertEqual(self.data(await h.call("get_status"))["outputs"][0]["v_set"], 3)
 
+    async def test_live_values_while_a_page_watches(self):
+        h = self.hub
+        self.assertEqual(h.hello.get("features"), ["telemetry_live"])
+        tele = lambda: [m for m in h.msgs if m.get("type") == "telemetry"]  # noqa: E731
+        await h.ws.send(json.dumps({"type": "telemetry_live", "on": True, "period_s": 0.1, "for_s": 60}))
+        await asyncio.sleep(1.5)
+        live = tele()
+        self.assertGreater(len(live), 8)
+        self.assertTrue(all(len(m["samples"]) == 1 and len(m["samples"][0]["values"]) == 6 for m in live[2:]), live[2:4])
+        await h.ws.send(json.dumps({"type": "telemetry_live", "on": False}))
+        await asyncio.sleep(0.3)
+        n = len(tele())
+        await asyncio.sleep(1.5)
+        self.assertLessEqual(len(tele()) - n, 2)  # one message per second again
+        # without a renewal it ends by itself
+        await h.ws.send(json.dumps({"type": "telemetry_live", "on": True, "period_s": 0.1, "for_s": 1}))
+        await asyncio.sleep(1.3)
+        n = len(tele())
+        await asyncio.sleep(1.5)
+        self.assertLessEqual(len(tele()) - n, 2)
+
     async def test_a_long_wait_holds_up_nothing(self):
         h = self.hub
         spec = next(a for a in h.hello["manifest"]["actions"] if a["name"] == "wait_until_off")
@@ -433,6 +454,94 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ev["level"], "warning")
         self.assertGreaterEqual(ev["data"]["offline_s"], 5)
         self.assertFalse(self.data(await h.call("get_status"))["outputs"][0]["enabled"])
+
+
+
+@unittest.skipUnless(BIN.exists(), f"build the host examples first ({BIN} missing)")
+class PairTest(unittest.IsolatedAsyncioTestCase):
+    """benchlink::pair() against a hub that answers what a test wants."""
+
+    SECRET = "AbCdEfGhIjKlMnOpQrSt_-"
+    KEY = "k" * 43
+
+    async def asyncSetUp(self):
+        self.requests, self.answer = [], b""
+        self.server = await asyncio.start_server(self.serve, "127.0.0.1", 0)
+        self.host = f"127.0.0.1:{self.server.sockets[0].getsockname()[1]}"
+
+    async def asyncTearDown(self):
+        self.server.close()
+
+    async def serve(self, reader, writer):
+        head = (await reader.readuntil(b"\r\n\r\n")).decode()
+        length = int(next(line.split(":")[1] for line in head.split("\r\n") if line.lower().startswith("content-length")))
+        self.requests.append((head, json.loads(await reader.readexactly(length))))
+        for part in self.answer if isinstance(self.answer, list) else [self.answer]:
+            writer.write(part)
+            await writer.drain()
+            await asyncio.sleep(0.02)
+        writer.close()
+
+    def reply(self, status, body, extra=""):
+        data = json.dumps(body).encode()
+        return f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{extra}Content-Length: {len(data)}\r\n\r\n".encode() + data
+
+    async def pair(self, link, address=None):
+        proc = await asyncio.create_subprocess_exec(str(BIN), "pair", link, "RD 6024", *([address] if address else []), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = await asyncio.wait_for(proc.communicate(), 10)
+        self.assertNotIn(b"Sanitizer", err)
+        self.assertNotIn(self.SECRET.encode(), err)
+        self.assertNotIn(self.KEY.encode(), err)  # the key is in the result only, never in a log
+        r = json.loads(out)
+        self.assertNotIn(self.SECRET, r["error"])
+        return r
+
+    async def test_a_link_and_a_code(self):
+        ok = {"ok": True, "device_id": "rd-6024", "label": "x", "key": self.KEY, "hub_url": f"ws://{self.host}"}
+        self.answer = self.reply(200, ok)
+        for link, address, token in (
+            (f" http://{self.host}/device/connect/pair#{self.SECRET}\n", None, self.SECRET),
+            (f"benchlink://pair?hub=ws%3A%2F%2F{self.host.replace(':', '%3A')}&t={self.SECRET}", None, self.SECRET),
+            ("1234 5678", f"http://{self.host}/", "12345678"),
+            ("1234-5678", f"ws://{self.host}", "12345678"),
+        ):
+            r = await self.pair(link, address)
+            self.assertEqual((r["status"], r["device_id"], r["key"], r["hub_url"]), ("ok", "rd-6024", self.KEY, f"ws://{self.host}"), r)
+            head, body = self.requests[-1]
+            self.assertTrue(head.startswith("POST /device/connect/pair HTTP/1.1\r\n"), head)
+            self.assertIn(f"Host: {self.host}\r\n", head)
+            self.assertEqual(body, {"token": token, "name": "RD 6024", "label": "paired by run_example"})
+
+    async def test_an_answer_in_chunks(self):
+        data = json.dumps({"ok": True, "device_id": "rd-6024", "key": self.KEY, "hub_url": "nonsense"}).encode()
+        self.answer = [b"HTTP/1.1 200 OK\r\nTransfer-Enc", b"oding: chunked\r\n\r\n%x\r\n" % 20 + data[:7], data[7:20] + b"\r\n%x\r\n" % (len(data) - 20) + data[20:] + b"\r", b"\n0\r\n\r\n"]
+        r = await self.pair("12345678", f"http://{self.host}")
+        self.assertEqual((r["status"], r["key"], r["hub_url"]), ("ok", self.KEY, f"ws://{self.host}"), r)
+
+    async def test_every_problem_has_a_clear_error(self):
+        link = f"http://{self.host}/device/connect/pair#{self.SECRET}"
+        for text, address, part in (("hello", None, "not a pairing link"), (link[:-1], None, "not a pairing link"), ("1234567", self.host, "not a pairing link"), ("12345678", None, "address"), ("12345678", "a b", "address")):
+            r = await self.pair(text, address)
+            self.assertEqual(r["status"], "bad_input", r)
+            self.assertIn(part, r["error"])
+        self.assertEqual(self.requests, [])
+        self.answer = self.reply(410, {"ok": False, "error": "This pairing link is unknown, used already or expired"})
+        r = await self.pair(link)
+        self.assertEqual((r["status"], r["error"]), ("refused", "This pairing link is unknown, used already or expired"))
+        self.answer = b"HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\n\r\n"
+        r = await self.pair(link)
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("HTTP 302", r["error"])
+        for broken in (b"", b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{", self.reply(200, {"ok": True})):
+            self.answer = broken
+            r = await self.pair(link)
+            self.assertEqual((r["status"], r["key"]), ("failed", ""), r)
+            self.assertIn("make a new one", r["error"])
+        self.server.close()
+        await self.server.wait_closed()
+        r = await self.pair(link)
+        self.assertEqual(r["status"], "not_reachable", r)
+        self.assertIn("still works", r["error"])
 
 
 if __name__ == "__main__":

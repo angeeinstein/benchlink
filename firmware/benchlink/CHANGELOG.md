@@ -5,6 +5,13 @@ pin it with that tag (see `../README.md`, "Use it from another repository"). Ver
 semantic versioning; while it is 0.x a new minor version (0.2.0) may change the API, a patch
 (0.1.1) never does.
 
+## 0.7.0
+
+- `benchlink::pair(platform, linkOrCode, name, label, address)` (`benchlink/Pair.h`): the device gets its
+  id and key with a link or a code of 8 digits from the dashboard, instead of a key in the firmware.
+- Live values: while a dashboard page watches, channels are read every 250 ms and sent at once, then the
+  normal rate again. `liveValues(ms)` sets the fastest rate, 0 switches it off.
+
 ## 0.6.0
 
 - `.concurrent()`: an action that waits long no longer holds up the others. The hub sends it at once,

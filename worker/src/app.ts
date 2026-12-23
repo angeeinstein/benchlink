@@ -27,7 +27,7 @@ import * as db from "./db";
 import { emergencyStop, hub, listDeviceSummaries, listPanelDevices } from "./devices";
 import type { Env } from "./env";
 import { HISTORY_MAX_ENTRIES } from "./hub";
-import { bearerKey, deviceIdFromName, freeDeviceId, INSTRUMENT_PATH, MAX_INSTRUMENTS, PAIR_MAX_OPEN, PAIR_PATH, PAIR_TTL_S, pairingState, pairLink, parseInstrumentRequest, parsePairRequest } from "./pairing";
+import { bearerKey, deviceIdFromName, freeDeviceId, INSTRUMENT_PATH, MAX_INSTRUMENTS, PAIR_CODE_RE, PAIR_CODE_TRIES, PAIR_MAX_OPEN, PAIR_PATH, PAIR_TTL_S, pairingState, pairLink, parseInstrumentRequest, parsePairRequest } from "./pairing";
 import { CLOSE, DEVICE_ID_RE, type Access } from "./protocol";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -298,7 +298,7 @@ app.post("/dashboard/api/pairings", async (c) => {
     return noStoreJson({ ok: false, error: `There are ${PAIR_MAX_OPEN} unused pairing links already: wait until one has expired (10 minutes), or cancel one.` }, 429);
   }
   const p = await db.createPairing(c.env.DB, s.login, PAIR_TTL_S);
-  return noStoreJson({ ok: true, id: p.id, link: pairLink(new URL(c.req.url).origin, p.token), expires_at: p.expires_at, ttl_s: PAIR_TTL_S });
+  return noStoreJson({ ok: true, id: p.id, link: pairLink(new URL(c.req.url).origin, p.token), code: p.code, expires_at: p.expires_at, ttl_s: PAIR_TTL_S });
 });
 
 /** Whether a pairing link is still waiting, has paired a device (which one), expired or was cancelled. */
@@ -306,7 +306,7 @@ app.get("/dashboard/api/pairings/:id", async (c) => {
   if (!(await readSession(c.env, c.req.raw))) return noStoreJson({ error: "not logged in" }, 401);
   const row = await db.getPairing(c.env.DB, c.req.param("id").slice(0, 40));
   if (!row) return noStoreJson({ error: "unknown pairing" }, 404);
-  return noStoreJson({ id: row.id, state: pairingState(row, row.now), device_id: row.device_id, expires_at: row.expires_at, now: row.now });
+  return noStoreJson({ id: row.id, state: pairingState(row, row.now), device_id: row.device_id, expires_at: row.expires_at, now: row.now, code_ok: row.code_tries < PAIR_CODE_TRIES });
 });
 
 app.post("/dashboard/api/pairings/:id/cancel", async (c) => {
@@ -740,7 +740,11 @@ app.post(PAIR_PATH, async (c) => {
   }
   const req = parsePairRequest(body);
   if ("error" in req) return noStoreJson({ ok: false, error: req.error }, 400);
-  const claimed = await db.claimPairing(c.env.DB, req.token);
+  const byCode = PAIR_CODE_RE.test(req.token);
+  const claimed = byCode ? await db.claimPairingByCode(c.env.DB, req.token) : await db.claimPairing(c.env.DB, req.token);
+  if (!claimed && byCode) {
+    return noStoreJson({ ok: false, error: "This code is wrong, used already or expired. Check it, or make a new one in the benchlink dashboard (Devices, + Add device). After several wrong tries only the link or a new code works." }, 410);
+  }
   if (!claimed) {
     return noStoreJson({ ok: false, error: "This pairing link is unknown, used already or expired: make a new one in the benchlink dashboard (Devices, + Add device)." }, 410);
   }

@@ -85,6 +85,12 @@ Content-Type: application/json
 { "token": "<secret>", "name": "Galaxy S24 Ultra", "label": "phone on the left bench" }
 ```
 
+For a device where a link cannot be pasted, the dashboard shows a **code of 8 digits** with it, to type
+together with benchlink's address. It goes in `token` instead of the secret (spaces and dashes in it do
+not matter) and ends with the link. Because a short code can be guessed, all open codes stop working
+after 10 tries, right or wrong ones; the link still works then. Hubs before the end of December 2026 have no
+codes and answer one with `400`.
+
 - `200` `{ "ok": true, "device_id": "galaxy-s24-ultra", "label": "…", "key": "<device key>", "hub_url": "wss://<hub-host>" }`:
   the hub has created the device and its key. The id comes from `name` (lower case; other
   characters become `-`; `-2`, `-3`, … when it is taken). The key is in this answer only: the

@@ -706,6 +706,23 @@ def pairing_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         st, c3 = jpost(admin, f"/dashboard/api/pairings/{r3['id']}/cancel", csrf)
         check("pairing: a cancelled link cannot be used", st == 200 and c3.get("ok") and status(r3["id"]).get("state") == "cancelled"
               and pair({"token": r3["link"].partition("#")[2], "name": "late"})[0] == 410)
+        # the code for typing: once, as it is shown; not after ten tries, but the link still works then
+        _, r4 = jpost(admin, "/dashboard/api/pairings", csrf)
+        code = r4.get("code", "")
+        st, _, b = pair({"token": f"{code[:4]} {code[4:]}", "name": "E2E Pair Phone"})
+        did3 = json.loads(b).get("device_id", "") if st == 200 else ""
+        check("pairing: the code of 8 digits works like the link", len(code) == 8 and code.isdigit() and did3 == did + "-3" and status(r4["id"]).get("state") == "paired", b[:200].decode(errors="replace"))
+        check("pairing: ...once, together with its link", pair({"token": code, "name": "x"})[0] == 410 and pair({"token": r4["link"].partition("#")[2], "name": "x"})[0] == 410)
+        if did3:
+            delete_device(admin, csrf, did3)
+        _, r5 = jpost(admin, "/dashboard/api/pairings", csrf)
+        wrong = f"{(int(r5['code']) + 1) % 10**8:08d}"
+        refused = [pair({"token": wrong, "name": "x"})[0] for _ in range(10)]
+        check("pairing: a guessed code is refused, and after ten tries the right one too", refused == [410] * 10 and pair({"token": r5["code"], "name": "x"})[0] == 410 and status(r5["id"]).get("code_ok") is False, str(refused))
+        st, _, b = pair({"token": r5["link"].partition("#")[2], "name": "E2E Pair Phone"})
+        check("pairing: ...while the link still works", st == 200, b[:200].decode(errors="replace"))
+        if st == 200:
+            delete_device(admin, csrf, json.loads(b)["device_id"])
         # at most five unused links at once
         made = []
         for _ in range(6):
