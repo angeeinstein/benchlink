@@ -26,8 +26,8 @@ data class Telephoto(val lens: Lens, val zoom: Double, val label: String) {
                 val r = l.reach / main.reach
                 val zoom = Math.ceil(r * 10 - 1e-6) / 10
                 if (r < LEAST || zoom > maxZoom) return@mapNotNull null
-                // named after the zoom, as the phone's maker does: a lens that enlarges 2.7 times is the "3x" one
-                val half = Math.round(zoom * 2) / 2.0
+                // as phone makers name them: a half only where the lens is close to one (2.7 times is the "3x" one)
+                val half = (Math.floor(r) + 0.5).takeIf { Math.abs(r - it) <= 0.15 } ?: Math.round(r).toDouble()
                 Telephoto(l, zoom, (if (half % 1.0 == 0.0) half.toInt().toString() else half.toString()) + "x")
             }
             .sortedBy { it.zoom }
@@ -44,7 +44,7 @@ class Settling(private val leastMs: Long) {
     private var lens: String? = null
     private var restSince: Long? = null
 
-    /** Whether to go on, [ms] after the start; [focusing]: the focus searches; [lens]: the one in use (null: not told). */
+    /** Whether to go on, [ms] after the start; [focusing]: the focus searches, or there is no frame yet; [lens]: the one in use (null: not told). */
     fun done(ms: Long, focusing: Boolean, lens: String?): Boolean {
         if (focusing) restSince = null
         else if (restSince == null || lens != this.lens) restSince = ms
@@ -56,5 +56,49 @@ class Settling(private val leastMs: Long) {
     companion object {
         const val HOLD_MS = 300L
         const val EXTRA_MS = 2000L
+    }
+}
+
+/**
+ * The zoom at which a phone really changes to a telephoto lens. Phones do so on their own terms, often only
+ * somewhat above the ratio the lenses' sizes give (a Galaxy S24 Ultra still enlarges the main lens's picture at
+ * 2.8, though its next lens enlarges 2.7 times). So while the camera runs the zoom is raised in small steps
+ * until the lens is in use; that zoom is kept from then on. Where no step brings the lens (the thing is too
+ * near or too dark for it) it stays with the first, and is not tried again for [PAUSE_MS].
+ */
+class LensSearch {
+    private val reached = java.util.concurrent.ConcurrentHashMap<String, Double>()
+    private val trying = java.util.concurrent.ConcurrentHashMap<String, Double>()
+    private val missed = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** The zoom to ask for now for the lens [name], [base] being the one its size gives. */
+    fun zoom(name: String, base: Double): Double = trying[name] ?: reached[name] ?: base
+
+    /**
+     * Raises the zoom of [name] until its lens is in use, at most to [most]. [again]: ask the camera anew, with
+     * [zoom]; [used]: whether the lens is in use within so many ms (null: the phone does not tell its lenses).
+     */
+    suspend fun search(name: String, base: Double, most: Double, nowMs: Long, again: () -> Unit, used: suspend (Long) -> Boolean?) {
+        if (reached.containsKey(name) || missed[name]?.let { nowMs - it < PAUSE_MS } == true) return
+        try {
+            for (z in STEPS.map { Math.ceil(base * it * 10 - 1e-6) / 10 }.filter { it <= maxOf(most, base) }.distinct()) {
+                if (z != base) { trying[name] = z; again() }
+                when (used(if (z == base) FIRST_MS else STEP_MS)) {
+                    true -> { reached[name] = z; return }
+                    null -> break
+                    false -> {}
+                }
+            }
+            missed[name] = nowMs
+        } finally {
+            if (trying.remove(name) != null && !reached.containsKey(name)) again()
+        }
+    }
+
+    companion object {
+        private val STEPS = listOf(1.0, 1.08, 1.2, 1.35)
+        private const val FIRST_MS = 1000L
+        private const val STEP_MS = 700L
+        const val PAUSE_MS = 60_000L
     }
 }

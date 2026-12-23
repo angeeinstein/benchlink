@@ -176,8 +176,11 @@ camera did not expose the picture as asked.
 A phone's telephoto lenses are cameras of their own, named after the camera they belong to and how much
 they enlarge: `back_3x`, `back_5x` (in `get_info` with `telephoto`, the zoom ratio). The phone itself
 decides whether the lens can be used: for something too near or too dark it enlarges another lens's
-picture. `lens` in the result says whose lens took it (`back_5x`, or e.g. `back`). The number is the zoom
-rounded to halves, as phone makers name their lenses.
+picture. `lens` in the result says whose lens took it (`back_5x`, or e.g. `back`). The number is
+rounded as phone makers do it (2.7 times: `back_3x`).
+The first picture with such a lens can take a few seconds longer: phones often change to the lens only
+somewhat above its own ratio, so the app raises the zoom in small steps until they do and keeps that
+(`zoom` in the result).
 
 `measure_flicker` tells how fast a light flickers, far faster than the camera's frames: the sensor
 reads its rows one after the other, so a flickering light makes stripes, and the time per row (which

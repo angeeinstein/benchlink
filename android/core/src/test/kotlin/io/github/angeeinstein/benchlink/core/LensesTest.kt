@@ -32,10 +32,12 @@ class LensesTest {
         assertEquals("2.5x", Telephoto.of(Lens("0", 5.0, 4.0, 3.0), listOf(Lens("1", 12.5, 4.0, 3.0)), emptySet(), 8.0).single().label)
     }
 
-    @Test fun aLensIsNamedAfterItsZoom() {
+    @Test fun aLensIsNamedAsItsMakerDoes() {
         // enlarges 2.72 times: its maker calls it 3x
         val t = Telephoto.of(Lens("0", 6.3, 9.792, 7.344), listOf(Lens("6", 7.9, 4.51, 3.39)), emptySet(), 10.0).single()
         assertEquals(2.8 to "3x", t.zoom to t.label)
+        fun label(ratio: Double) = Telephoto.of(Lens("0", 5.0, 4.0, 3.0), listOf(Lens("1", 5.0 * ratio, 4.0, 3.0)), emptySet(), 20.0).single().label
+        assertEquals(listOf("2x", "2.5x", "3x", "3x", "5x", "5x", "10x"), listOf(2.21, 2.6, 2.95, 3.21, 4.8, 5.21, 10.21).map(::label))
     }
 
     @Test fun aRestingCameraGoesOnAtOnce() {
@@ -58,5 +60,48 @@ class LensesTest {
         val s = Settling(700)
         assertEquals(false, s.done(2650, true, null))
         assertEquals(true, s.done(2700, true, null))
+    }
+
+    /** A phone that changes to its lens from the zoom [from] on; what it was asked for. */
+    private class Phone(val from: Double?, val tells: Boolean = true) {
+        val search = LensSearch()
+        val asked = mutableListOf<Double>()
+        fun take(nowMs: Long = 0, base: Double = 2.8, most: Double = 10.0): Double {
+            asked.clear()
+            asked += search.zoom("back_3x", base)
+            kotlinx.coroutines.runBlocking {
+                search.search("back_3x", base, most, nowMs, { asked += search.zoom("back_3x", base) }) { if (!tells) null else from != null && asked.last() >= from }
+            }
+            return search.zoom("back_3x", base)
+        }
+    }
+
+    @Test fun theZoomIsRaisedUntilThePhoneChangesItsLensAndThenKept() {
+        val p = Phone(3.0)
+        assertEquals(3.1, p.take())
+        assertEquals(listOf(2.8, 3.1), p.asked)
+        assertEquals(3.1, p.take(5))
+        assertEquals(listOf(3.1), p.asked)
+        assertEquals(2.8, Phone(2.5).take())
+    }
+
+    @Test fun aLensThatIsNotUsedLeavesTheZoomAndIsTriedAgainLater() {
+        val p = Phone(null)
+        assertEquals(2.8, p.take())
+        assertEquals(listOf(2.8, 3.1, 3.4, 3.8, 2.8), p.asked)
+        p.take(30_000)
+        assertEquals(listOf(2.8), p.asked)
+        p.take(60_000)
+        assertEquals(5, p.asked.size)
+        // no further than the camera's zoom goes
+        val q = Phone(null)
+        q.take(most = 3.0)
+        assertEquals(listOf(2.8), q.asked)
+    }
+
+    @Test fun aPhoneThatDoesNotTellItsLensKeepsTheZoom() {
+        val p = Phone(null, tells = false)
+        assertEquals(2.8, p.take())
+        assertEquals(listOf(2.8), p.asked)
     }
 }
