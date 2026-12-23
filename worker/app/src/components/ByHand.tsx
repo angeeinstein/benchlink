@@ -16,6 +16,15 @@ export function handArgs(h: Hand, props: JsonSchema["properties"] = {}): Record<
   return out;
 }
 
+/**
+ * How long to wait for a picture: the phone allows 30 s and three times the exposure. With only the ISO
+ * set, the phone works the exposure out and it can be the camera's longest. undefined: the usual time.
+ */
+export function handTimeout(h: Hand, props: JsonSchema["properties"] = {}): number | undefined {
+  const a = handArgs(h, props), ms = a.exposure_ms ?? (a.iso != null ? props.exposure_ms?.maximum : undefined);
+  return typeof ms === "number" ? Math.min(300_000, Math.round(35_000 + 3 * ms)) : undefined;
+}
+
 /** How the camera says it took a picture: "exposed 10 ms, ISO 400". */
 export function exposed(meta: unknown): string {
   const m = (meta ?? {}) as { exposure_ms?: number; iso?: number; brightness_ev?: number };

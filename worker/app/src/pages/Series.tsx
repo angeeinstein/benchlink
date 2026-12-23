@@ -2,7 +2,7 @@
 // open single pictures, download all of them. The pictures stay on the phone until then.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type ActionSpec, type CallResult } from "../api";
-import { ByHand, handArgs, type Hand } from "../components/ByHand";
+import { ByHand, handArgs, handTimeout, type Hand } from "../components/ByHand";
 import { Zoomable } from "../components/Content";
 import { download, fmtBytes, fmtDuration } from "../download";
 import { ago, every } from "../util";
@@ -61,7 +61,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
 
   async function act(action: string, args: Record<string, unknown>, done: string): Promise<CallResult> {
     setBusy(action); setMsg(null);
-    const r = await api.call(id, action, args, { history: false, timeoutMs: action === "series_start" ? 60_000 : undefined });
+    const r = await api.call(id, action, args, { history: false, timeoutMs: action === "series_start" ? Math.max(60_000, handTimeout(hand, props) ?? 0) : undefined });
     setBusy("");
     setMsg(r.ok ? (done ? { ok: true, text: done } : null) : { ok: false, text: r.error ?? "error" });
     if (r.ok || !r.auth) await load();
@@ -70,7 +70,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
 
   async function choose() {
     setBusy("aim"); setMsg(null);
-    const r = await api.call(id, "capture", { ...(light ? { light: true } : {}), ...handArgs(hand, props) }, { history: false });
+    const r = await api.call(id, "capture", { ...(light ? { light: true } : {}), ...handArgs(hand, props) }, { history: false, timeoutMs: handTimeout(hand, props) });
     setBusy("");
     const src = r.ok ? image(r) : undefined;
     if (current.current !== id) return;

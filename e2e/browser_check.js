@@ -824,7 +824,8 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await hand.locator('input[name="focus_m"]').fill("15");
     await hand.locator('select[name="white_balance"]').selectOption("daylight");
     const [sent] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/dashboard/api/call") && /"capture"/.test(r.postData() ?? "")), cam.locator("button", { hasText: "Take picture" }).click()]);
-    const asked = JSON.parse(sent.postData()).args;
+    const asked = JSON.parse(sent.postData()).args, patience = JSON.parse(sent.postData()).timeout_ms;
+    check("browser: the camera by hand: the wait allows for the exposure", patience === 35_060, String(patience));
     check("browser: the camera by hand: only what was set is sent, the focus in metres", asked.exposure_ms === 20 && asked.focus_m === 0.15 && asked.white_balance === "daylight" && !("iso" in asked)
       && await wait(async () => /exposed 20 ms/.test(await cam.textContent())), JSON.stringify(asked) + await cam.textContent());
     if (process.env.BENCHLINK_SCREENSHOTS) await cam.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/byhand.png` });

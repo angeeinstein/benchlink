@@ -470,7 +470,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             val some = if (byHand.size < cameras.size) "; only ${byHand.keys.joinToString(", ")}" else ""
             b.putJsonObject("exposure_ms") {
                 put("type", "number"); put("minimum", Protocol.num(byHand.values.minOf { it.exposureMs!!.start })); put("maximum", Protocol.num(byHand.values.maxOf { it.exposureMs!!.endInclusive }))
-                put("description", "exposure time in ms by hand; without iso the ISO follows, so the brightness stays as automatic (e.g. 20 or 40 ms against a display's or lamp's flicker at 50 Hz, short to freeze a movement$some)")
+                put("description", "exposure time in ms by hand; without iso the ISO follows, so the brightness stays as automatic (e.g. 20 or 40 ms against a display's or lamp's flicker at 50 Hz, short to freeze a movement$some); above 1000 pass timeout_ms of at least 35000 + 3 × it")
             }
             b.putJsonObject("iso") {
                 put("type", "integer"); put("minimum", byHand.values.minOf { it.iso!!.first }); put("maximum", byHand.values.maxOf { it.iso!!.last })

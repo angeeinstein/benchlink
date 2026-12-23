@@ -7,7 +7,7 @@ import { Series, SERIES_ACTIONS } from "./Series";
 import { Sessions, SESSION_ACTIONS } from "./Sessions";
 import BLP, { type PanelDev } from "virtual:panels";
 import { api, HttpError, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
-import { ByHand, exposed, handArgs, type Hand } from "../components/ByHand";
+import { ByHand, exposed, handArgs, handTimeout, type Hand } from "../components/ByHand";
 import { ContentItems, Result, Zoomable } from "../components/Content";
 import { AlertBanner } from "../components/AlertBanner";
 import { PanelMount } from "../components/PanelMount";
@@ -216,7 +216,7 @@ function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKep
       const { cam: c, withLight: l, hand: h } = now.current;
       const args: Record<string, unknown> = { ...(c ? { camera: c } : {}), ...handArgs(h, spec.input_schema?.properties) };
       if (l && canLight) args.light = true;
-      const res = await api.call(id, spec.name, args, { history: keep });
+      const res = await api.call(id, spec.name, args, { history: keep, timeoutMs: handTimeout(h, spec.input_schema?.properties) });
       const img = (res.content ?? []).find((c) => c.type === "image");
       if (img) { setSrc(`data:${img.mime_type};base64,${img.data}`); setState(new Date().toLocaleTimeString() + " · " + (res.duration_ms ?? 0) + " ms" + how(res)); if (keep) onKept(); }
       else setState("Error: " + (res.error ?? "no image"));
