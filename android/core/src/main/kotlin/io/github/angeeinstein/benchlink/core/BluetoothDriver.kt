@@ -312,6 +312,13 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
     /** Every reading of [target] (from [signalTarget]) until the handle is closed, see [BluetoothSource.trackSignal]. */
     fun trackSignal(target: String, failed: (String) -> Unit, sink: (Int) -> Unit): AutoCloseable = bt.trackSignal(target, failed) { if (it in -126..20) sink(it) }
 
+    /** At most SIGNAL_POINTS points: beyond that the mean of stretches of equal length. The last one also
+     *  takes what still came in just after the end (a busy phone stops a moment late). */
+    internal fun stretches(all: List<Pair<Double, Int>>, seconds: Double): List<Pair<Double, Double>> =
+        if (all.size <= SIGNAL_POINTS) all.map { it.first to it.second.toDouble() }
+        else all.groupBy { (it.first / seconds * SIGNAL_POINTS).toInt().coerceAtMost(SIGNAL_POINTS - 1) }.toSortedMap().values
+            .map { g -> g.sumOf { it.first } / g.size to g.sumOf { it.second }.toDouble() / g.size }
+
     private suspend fun signalStrength(a: JsonObject): JsonObject {
         val target = signalTarget(a.strOrNull("device"))
         val seconds = (a.num("seconds") ?: 10.0).coerceIn(1.0, MAX_LISTEN_S)
@@ -327,9 +334,7 @@ class BluetoothDriver(deviceId: String, config: DeviceConfig, private val bt: Bl
             else -> "nothing heard from $target in ${Protocol.num(seconds)} s: is it switched on and near? Only Bluetooth LE devices that advertise, or are connected here, can be measured"
         })
         fun r(v: Double, k: Double) = Protocol.num(Math.round(v * k) / k)
-        // at most SIGNAL_POINTS points: beyond that the mean of stretches of equal length
-        val points = if (all.size <= SIGNAL_POINTS) all.map { it.first to it.second.toDouble() }
-            else all.groupBy { (it.first / seconds * SIGNAL_POINTS).toInt() }.toSortedMap().values.map { g -> g.sumOf { it.first } / g.size to g.sumOf { it.second }.toDouble() / g.size }
+        val points = stretches(all, seconds)
         val times = listOf(0.0) + all.map { it.first } + seconds
         return buildJsonObject {
             put("device", target)

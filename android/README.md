@@ -401,8 +401,14 @@ ready* instead; tap it, then **Install**. The connection, and with it the remote
 screen, drops while Android replaces the app; the app starts again by itself a few seconds later and
 the device page shows the new version.
 
+The app itself also looks: **Settings > App** shows whether a newer version is there (checked when
+you open Settings, at most every few hours, or with **Check**). **Download** saves its APK as
+`benchlink-<version>.apk` in the phone's **Downloads** folder and **Open** shows that folder; open
+the file there to install it. The app installs nothing by itself. This also works before the phone is
+paired (then straight from GitHub, whose certificate Android 7 and older may not know). Android 6 to 9 ask for the storage permission first.
+
 - Only newer versions are offered (Android refuses lower version codes), only from this
-  repository's `android-latest` release, and only from the dashboard (never through MCP). The app
+  repository's `android-latest` release, and installing from the dashboard only (never through MCP). The app
   checks the download's size, SHA-256, package name and version; Android installs it only if it is
   signed with the same key as the installed app.
 - Needs "unknown sources" allowed on the instrument (Android 7: one setting for all apps; the

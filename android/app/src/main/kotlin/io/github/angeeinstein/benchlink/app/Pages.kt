@@ -243,7 +243,40 @@ fun linkState(id: String): Pair<String, Int> {
  */
 class SettingsPage(a: MainActivity) : TabPage(a) {
     private val states = mutableMapOf<String, TextView>()
+    private var updateLine: TextView? = null
+    private var updateButton: TextView? = null
     override val view: View = build()
+
+    /** The version's line and button: check, then download to Downloads, then open that folder. */
+    private fun showUpdate() {
+        val u = AppUpdate.shown
+        updateLine?.text = u.text
+        updateButton?.apply {
+            text = when (u.step) {
+                AppUpdate.Step.CHECK, AppUpdate.Step.BUSY -> "Check"
+                AppUpdate.Step.DOWNLOAD -> "Download"
+                AppUpdate.Step.OPEN -> "Open"
+            }
+            contentDescription = when (u.step) {
+                AppUpdate.Step.DOWNLOAD -> "Download the update"
+                AppUpdate.Step.OPEN -> "Open Downloads"
+                else -> "Check for updates"
+            }
+            isEnabled = u.step != AppUpdate.Step.BUSY
+            alpha = if (isEnabled) 1f else 0.5f
+        }
+    }
+
+    private fun updateTapped() {
+        when (AppUpdate.shown.step) {
+            AppUpdate.Step.CHECK -> AppUpdate.check(a)
+            AppUpdate.Step.DOWNLOAD -> a.saveUpdate()
+            AppUpdate.Step.OPEN -> try { a.startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+                catch (e: Exception) { toast(a, "Open the Downloads folder in the Files app.") }
+            AppUpdate.Step.BUSY -> {}
+        }
+        showUpdate()
+    }
 
     private fun allowed(ok: Boolean, ask: () -> Unit): View =
         if (ok) ui.text("Allowed", 13f, bold = true, color = Ui.OK)
@@ -321,7 +354,10 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
 
         // the app itself
         val app = section(ui, col, "App")
-        entry(ui, app, "Version ${io.github.angeeinstein.benchlink.BuildConfig.VERSION_NAME}", "updates are started from the dashboard: this device's page, App update")
+        val button = ui.pill("Check", Ui.GREY_BG, Ui.FG).apply { textSize = 14f; setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8)); isClickable = true; setOnClickListener { updateTapped() } }
+        updateButton = button
+        updateLine = entry(ui, app, "Version ${io.github.angeeinstein.benchlink.BuildConfig.VERSION_NAME}", AppUpdate.shown.text, button)
+        AppUpdate.checkNowAndThen(a)
         entry(ui, app, "Log", "what the app did and why, for troubleshooting") { a.openSub("log") }
         entry(ui, app, "About benchlink", "open source: github.com/angeeinstein/benchlink") {
             try { a.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/angeeinstein/benchlink"))) } catch (e: Exception) { toast(a, "No browser on this device.") }
@@ -331,6 +367,7 @@ class SettingsPage(a: MainActivity) : TabPage(a) {
     }
 
     override fun refresh() {
+        showUpdate()
         for ((id, v) in states) {
             val base = v.tag as? String ?: v.text.toString().also { v.tag = it }
             v.text = "$base · ${linkState(id).first}"

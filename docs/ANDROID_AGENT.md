@@ -158,6 +158,10 @@ GitHub Enterprise Cloud for a private one).
 
 ## Updates
 
+The app's own Settings (App) compare the installed version with the same release and save its APK, after
+the same checks as below, to the Downloads folder; the owner opens it there. That installs nothing by
+itself. While the app is not paired the files come from the public GitHub release instead of the hub.
+
 Two actions the app adds to each of its devices, both access `dashboard` (never MCP):
 `app_update_check` (not mutating, so it works while the device is read-only) reads
 `/device/connect/app-update/android.json` on its hub; `app_update` (mutating) also downloads
