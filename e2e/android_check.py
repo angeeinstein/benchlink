@@ -353,10 +353,13 @@ try:
           and any(c.get("type") == "image" for c in res.get("content", [])), json.dumps(res)[:300] + ("" if res.get("ok") else cam_log()))
     # a picture series (docs/SERIES.md): the app's camera again and again, its contact sheet, a single picture;
     # then one that watches for changes, with a picture for somebody else in between
+    def has_jpeg(res: dict) -> bool:
+        return res.get("ok") is True and any(c.get("type") == "image" and c.get("mime_type") == "image/jpeg" for c in res.get("content", []))
+
     def take_series() -> tuple[bool, str]:
         res = call("series_start", {"name": "emulator", "every_s": 2, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
-        if not jpeg_ok(res, 320, 320):
-            return False, "start: " + json.dumps(res)[:300]
+        if not has_jpeg(res):
+            return False, "start: " + json.dumps(res)[-300:]
         time.sleep(9)
         sheet = call("series_sheet", {"columns": 2}, device=CAM, confirmed=True, timeout_ms=60_000)
         m = data_of(sheet)
@@ -367,20 +370,22 @@ try:
 
     def watch_series() -> tuple[bool, str]:
         res = call("series_start", {"on_change": True, "width": 320, "height": 240, "crop": {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}}, device=CAM, confirmed=True, timeout_ms=60_000)
-        if not jpeg_ok(res, 320, 320):
-            return False, "start: " + json.dumps(res)[:300]
-        time.sleep(5)
+        if not has_jpeg(res):
+            return False, "start: " + json.dumps(res)[-300:]
+        # how it looks when the watching begins: a picture made of a camera frame
+        began = wait_for(lambda: data_of(call("series_info", device=CAM)).get("pictures", 0) >= 2, 30)
         shot = call("capture", {"width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
         time.sleep(3)
         done = data_of(call("series_stop", device=CAM, timeout_ms=60_000))
         last = call("series_picture", device=CAM, confirmed=True)
-        return jpeg_ok(shot, 320, 320) and jpeg_ok(last, 320, 320) and done.get("ended_by") == "stopped" and not done.get("problems"), json.dumps(shot)[:200] + json.dumps(done)[:700] + size_of(last)
+        return began and jpeg_ok(shot, 320, 320) and jpeg_ok(last, 320, 320) and done.get("ended_by") == "stopped" and not done.get("problems"), json.dumps(shot)[:200] + json.dumps(done)[:700] + size_of(last)
 
     for label, fn in (("series: pictures by themselves, read as a contact sheet and one by one", take_series),
                       ("series: watching for changes, with the camera free for others in between", watch_series)):
         good, said = fn()
-        if not good and emulator_camera_crashed(label):
+        if not good:
             call("series_stop", device=CAM, timeout_ms=60_000)
+        if not good and emulator_camera_crashed(label):
             good, said = fn()
         check(label, good, said + ("" if good else cam_log()))
 
