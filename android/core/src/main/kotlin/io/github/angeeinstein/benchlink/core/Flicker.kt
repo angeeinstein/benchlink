@@ -17,8 +17,12 @@ import kotlin.math.sin
  */
 class RowFrame(val tNanos: Long, val rows: FloatArray, val clipped: Float = 0f)
 
-/** Frames for [Flicker] with how they were taken; [linear]: the camera gave brightness as it is, not brightened for the eye. */
-class RowFrames(val frames: List<RowFrame>, val lineS: Double, val exposureMs: Double, val iso: Int, val linear: Boolean)
+/**
+ * Frames for [Flicker] with how they were taken; [linear]: the camera gave brightness as it is, not brightened
+ * for the eye. [lineS]: seconds from row to row, null where neither the camera tells it nor a calibration;
+ * [calibrated]: it is from a calibration.
+ */
+class RowFrames(val frames: List<RowFrame>, val lineS: Double?, val exposureMs: Double, val iso: Int, val linear: Boolean, val calibrated: Boolean = false)
 
 /**
  * How fast a light flickers, faster than the camera's frames: a phone's camera reads its rows one after
@@ -45,6 +49,90 @@ object Flicker {
      */
     fun frameMs(k: Int, least: Double): Double = least * (1 + 0.6 * ((k + 1.0) * (k + 1.0) * 0.6180339887498949 % 1.0))
 
+    /** A camera reads its rows about this fast (seconds a row): anything else is a mistake. */
+    private val LINES = 5e-7..2e-4
+
+    /**
+     * The time from row to row of a camera that does not tell it, from frames of a light that flickers with
+     * exactly [hz]; null where its stripes do not show, or do not fit [hz] (another frequency, or none).
+     */
+    fun calibrate(frames: List<RowFrame>, hz: Double): Double? {
+        val rows = frames.firstOrNull()?.rows?.size ?: 0
+        require(frames.size >= 4 && rows >= 32 && hz > 0) { "too few frames or rows" }
+        val t = DoubleArray(frames.size) { (frames[it].tNanos - frames[0].tNanos) / 1e9 }
+        val x = flat(frames)
+        val hann = hann(rows)
+        val span = t.last()
+        // each frame's stripes at [q] periods a row
+        fun stripes(q: Double): Array<DoubleArray> {
+            val turnRe = cos(2 * PI * q)
+            val turnIm = -sin(2 * PI * q)
+            return Array(x.size) { k ->
+                var cr = 1.0
+                var ci = 0.0
+                var re = 0.0
+                var im = 0.0
+                for (y in 0 until rows) {
+                    val v = x[k][y] * hann[y]
+                    re += v * cr; im += v * ci
+                    val n = cr * turnRe - ci * turnIm
+                    ci = cr * turnIm + ci * turnRe
+                    cr = n
+                }
+                doubleArrayOf(re, im)
+            }
+        }
+        // all of them together: only the right row time fits the light's own beat from frame to frame
+        fun together(c: Array<DoubleArray>, f: Double): Double {
+            var re = 0.0
+            var im = 0.0
+            for (k in c.indices) {
+                val a = -2 * PI * f * t[k]
+                re += c[k][0] * cos(a) - c[k][1] * sin(a); im += c[k][0] * sin(a) + c[k][1] * cos(a)
+            }
+            return hypot(re, im)
+        }
+        // stripes with at least 3 periods in a frame (fewer do not tell their width exactly), and at least 1/0.45 rows wide
+        val lo = max(LINES.start * hz, 3.0 / rows)
+        val hi = min(LINES.endInclusive * hz, 0.45)
+        // the light's clock and the phone's differ a little
+        val off = 1 / (4 * span)
+        val n = (hz * CLOCKS / off).toInt() + 1
+        val step = 1.0 / (4 * rows)
+        var most = 0.0
+        var q = 0.0
+        var f = hz
+        var at = lo
+        while (at <= hi) {
+            val c = stripes(at)
+            for (i in -n..n) { val a = together(c, hz + i * off); if (a > most) { most = a; q = at; f = hz + i * off } }
+            at += step
+        }
+        if (most == 0.0) return null
+        val beat = stripes(q)
+        f = top(f, off / 2) { together(beat, it) }
+        q = top(q, step / 2) { together(stripes(it), f) }
+        if (q * rows < 3) return null
+        val c = stripes(q)
+        val strength = c.sumOf { hypot(it[0], it[1]) }
+        // strong enough to be the light, and in step in all frames: chance alone does not get this far
+        if (2 * strength / (x.size * hann.sum()) < LEAST || together(c, f) < 0.7 * strength) return null
+        return (q / f).takeIf { it in LINES }
+    }
+
+    /** How far the clock of a light may be off from the phone's, of its frequency. */
+    private const val CLOCKS = 5e-4
+
+    private fun hann(rows: Int) = DoubleArray(rows) { 0.5 - 0.5 * cos(2 * PI * (it + 0.5) / rows) }
+
+    /** The rows of [frames] around 0: what stands still (the picture itself, brighter in the middle) is the mean over all frames. */
+    private fun flat(frames: List<RowFrame>): Array<DoubleArray> {
+        val rows = frames[0].rows.size
+        val still = DoubleArray(rows) { y -> frames.sumOf { it.rows[y].toDouble() } / frames.size }
+        val dark = 0.1 * still.max()
+        return Array(frames.size) { k -> DoubleArray(rows) { y -> if (still[y] <= dark || still[y] < 0.004) 0.0 else frames[k].rows[y] / still[y] - 1 } }
+    }
+
     /** [lineS]: seconds from the exposure of one of the frames' rows to the next one's. */
     fun analyse(frames: List<RowFrame>, lineS: Double): Result {
         val rows = frames.firstOrNull()?.rows?.size ?: 0
@@ -52,10 +140,7 @@ object Flicker {
         val t = DoubleArray(frames.size) { (frames[it].tNanos - frames[0].tNanos) / 1e9 }
         val span = t.last() + rows * lineS
         val frameS = rows * lineS
-        // what stands still (the picture itself, brighter in the middle) is the mean over all frames
-        val still = DoubleArray(rows) { y -> frames.sumOf { it.rows[y].toDouble() } / frames.size }
-        val dark = 0.1 * still.max()
-        val x = Array(frames.size) { k -> DoubleArray(rows) { y -> if (still[y] <= dark || still[y] < 0.004) 0.0 else frames[k].rows[y] / still[y] - 1 } }
+        val x = flat(frames)
         val minHz = 2 / span
         val maxHz = 0.45 / lineS
         fun none() = Result(null, 0.0, false, 0.0, 0.0, DoubleArray(0), minHz, maxHz)
@@ -64,7 +149,7 @@ object Flicker {
         var size = 1
         while (size < 4 * rows) size *= 2
         val power = DoubleArray(size / 2)
-        val hann = DoubleArray(rows) { 0.5 - 0.5 * cos(2 * PI * (it + 0.5) / rows) }
+        val hann = hann(rows)
         for (f in x) {
             val mean = f.average()
             val re = DoubleArray(size) { if (it < rows) (f[it] - mean) * hann[it] else 0.0 }

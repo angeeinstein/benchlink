@@ -225,6 +225,8 @@ class SeriesDriver(
     /** Ends the running one from the app. */
     suspend fun stopNow() { current?.finish("stopped") }
 
+    override suspend fun stopRecording(): String? = current?.let { it.finish(SessionDriver.ON_PHONE); "the picture series" }
+
     override suspend fun close() {
         current?.finish("the app's agent stopped")
         scope.cancel()
@@ -351,7 +353,8 @@ class SeriesDriver(
         var ok = false
         val info = try {
             val folder = store.folder(id)
-            val v = camera.video(c, seconds, File(folder, VIDEO))
+            var warned: String? = null
+            val v = camera.video(c, seconds, File(folder, VIDEO)) { warned = it }
             val t = v.timesS
             if (t.size < 2) throw ActionException("the camera delivered no video")
             val fps = (t.size - 1) / (t.last() - t.first())
@@ -371,12 +374,13 @@ class SeriesDriver(
                 put("camera", c.name)
                 put("width", v.w); put("height", v.h)
                 for (k in listOf("focus_m", "exposure_ev", "exposure_ms", "iso", "white_balance", "light")) a[k]?.let { put(k, it) }
+                warned?.let { w -> putJsonArray("problems") { add(w) } }
                 put("kept", false)
                 put("pictures", t.size)
             })
             ok = true
             store.makeRoom() // while this one counts as running: the older ones go
-            JsonObject(short(id) + store.meta(id).filterKeys { it in setOf("fps_asked", "missed_frames", "camera", "width", "height") })
+            JsonObject(short(id) + store.meta(id).filterKeys { it in setOf("fps_asked", "missed_frames", "camera", "width", "height", "problems") })
         } finally {
             store.ended(id)
             if (!ok) runCatching { store.delete(id) }
@@ -398,7 +402,8 @@ class SeriesDriver(
         room()
         val caller = kotlin.coroutines.coroutineContext[ActivityLog.Caller]
         // the first picture before anything else: a camera that cannot be used says so here
-        val first = camera.seriesPicture(shot)
+        var warned: String? = null
+        val first = camera.seriesPicture(shot) { warned = it }
         val r = synchronized(startLock) {
             busy()
             Run(
@@ -410,6 +415,7 @@ class SeriesDriver(
             ).also { store.begun(it.id); current = it }
         }
         try {
+            warned?.let(r::note)
             r.begin(first, caller)
         } catch (e: Exception) {
             withContext(NonCancellable) { r.finish(null) }
@@ -491,7 +497,7 @@ class SeriesDriver(
                 if (wait > 0) delay((wait * 1000).toLong() + 1)
                 if (over()) return
                 try {
-                    val b = camera.seriesPicture(shot)
+                    val b = camera.seriesPicture(shot, ::note)
                     if (over()) return
                     add(b, null)
                 } catch (e: ActionException) {
@@ -510,7 +516,7 @@ class SeriesDriver(
                 try {
                     camera.watchSeries(shot, { over() || nowS() > until }, { grid ->
                         detector.feed(grid, nowS() - last() >= everyS)?.let { share = it; true } ?: false
-                    }) { add(it, share) }
+                    }, ::note) { add(it, share) }
                     delay(20) // whoever waits for the camera gets it first
                 } catch (e: ActionException) {
                     problem(e)
@@ -520,6 +526,12 @@ class SeriesDriver(
         }
 
         private fun last(): Double = synchronized(lock) { pics.lastOrNull()?.t ?: 0.0 }
+
+        /** Something wrong with the pictures, though they came (not exposed as asked). */
+        fun note(text: String) {
+            // the camera's exact values differ a little each time: said once
+            synchronized(lock) { if (problems.none { it.substringBefore(':') == text.substringBefore(':') }) problems.add(text) }
+        }
 
         private fun problem(e: Exception) {
             val new = synchronized(lock) { failed++; problems.size < 20 && problems.add(e.message ?: e.javaClass.simpleName) }

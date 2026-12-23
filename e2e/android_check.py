@@ -195,6 +195,30 @@ def screenshots() -> None:
             f.write(png)
 
 
+def network() -> None:
+    """Waits until the emulator reaches this computer. The Android 14 emulator (its network is a virtual
+    Wi-Fi) once came up without one: every connection failed at once, for the whole run. Its Wi-Fi is then
+    switched off and on once; the state it was in is printed. Only that: the checks below decide."""
+    if int(adb("shell", "getprop", "ro.build.version.sdk").strip() or 0) < 29:
+        return
+    port = urllib.parse.urlsplit(e2e.HUB).port or 80
+    last = ""
+
+    def reached() -> bool:
+        nonlocal last
+        last = adb("shell", f"timeout 5 nc -w 2 {HOST_FROM_EMULATOR} {port} </dev/null 2>&1; echo rc=$?").strip()
+        return "rc=" in last and not last.endswith("rc=1")  # 1: refused or no way there; 124: connected, and nothing more came
+
+    if wait_for(reached, 40):
+        return
+    print(f"note: the emulator does not reach {HOST_FROM_EMULATOR}:{port} ({last}); its Wi-Fi is switched off and on")
+    print(adb("shell", "ip addr show wlan0; ip route show table all | grep -v local; cmd wifi status")[-2500:])
+    adb("shell", "svc", "wifi", "disable")
+    time.sleep(3)
+    adb("shell", "svc", "wifi", "enable")
+    print("note: the network is there now" if wait_for(reached, 60) else f"note: still no network ({last})", flush=True)
+
+
 try:
     cfg = os.path.join(tempfile.mkdtemp(prefix="benchlink-android-"), "agent.toml")
     hub_ws = e2e.HUB.replace("http://", "ws://").replace("localhost", HOST_FROM_EMULATOR).replace("127.0.0.1", HOST_FROM_EMULATOR)
@@ -216,6 +240,7 @@ try:
     adb("wait-for-device", timeout=120)
     time.sleep(2)
     print(adb("shell", "mkdir -p /data/UserData && chmod 777 /data/UserData && (setenforce 0 || true) && ls -ld /data/UserData").strip())
+    network()
     reverse()
     with open(cfg, "w") as f:
         f.write(config())
@@ -289,6 +314,13 @@ try:
         check("Android 11+: the app opened once, the service runs again with the camera",
               wait_for(online, 60) and wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
         adb("shell", "input", "keyevent", "3")  # home: the checks run with the app in the background
+    # Stop in the app's notification (somebody in the room): what emergency_stop leaves running ends too
+    call("session_start", {"name": "stopped at the phone"}, device=CAM)
+    offered = wait_for(lambda: '"Stop"' in adb("shell", "dumpsys", "notification", "--noredact"), 20)
+    adb("shell", "am", "startservice", "-n", "io.github.angeeinstein.benchlink/.app.AgentService", "-a", "io.github.angeeinstein.benchlink.STOP_RECORDING")
+    ended = wait_for(lambda: data_of(call("session_info", device=CAM)).get("ended_by") == "stopped on the phone", 15)
+    check("the notification offers Stop while something records, and it ends the session", offered and ended,
+          f"offered {offered}, ended {ended}: {json.dumps(call('session_info', device=CAM))[:400]}")
 
     def emulator_camera_crashed(label: str) -> bool:
         """True (once the camera service is back) if the emulator's own camera driver crashed: the Android 6
@@ -369,6 +401,7 @@ try:
               json.dumps([want, m]) + str(res.get("error")))
         res = by_hand({"exposure_ms": want["exposure_ms"]})
         m = data_of(res)
+        check("camera: a picture exposed as asked has no warning", "warning" not in m, json.dumps(m))
         check("camera: with only the exposure time given the ISO follows", jpeg_ok(res, 320, 320) and iso0 <= m.get("iso", -1) <= iso1 and abs(m.get("exposure_ms", 0) - want["exposure_ms"]) < 0.1 * want["exposure_ms"],
               json.dumps(m) + str(res.get("error")))
     else:
@@ -378,18 +411,23 @@ try:
         res = call("capture", {"white_balance": back["white_balance"][0], "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
         check("camera: a fixed white balance", jpeg_ok(res, 320, 320), json.dumps(res)[-300:])
 
-    # the flicker of a light: only on cameras that tell their row time; the emulated scene has no lamp, so
-    # this checks that the frames come and are worked through, not what is found
+    # the flicker of a light: on cameras with exposure by hand. The emulated scene has no lamp, so this checks
+    # that the frames come and are worked through, not what is found; a camera that does not tell its row time
+    # says how to calibrate it, and a scene without the light does not calibrate it
     actions = [a["name"] for a in json.loads(body)["manifest"]["actions"]]
     lenses = data_of(call("get_hardware", device=CAM, timeout_ms=60_000)).get("camera", {})
     tells = [n for n, c in lenses.items() if c.get("rolling_shutter_time") and c.get("manual_exposure")]
     if "measure_flicker" in actions:
         res = call("measure_flicker", device=CAM, confirmed=True, timeout_ms=60_000)
         m = data_of(res)
-        check("camera: measure_flicker looks at the light", bool(tells) and res.get("ok") is True and m.get("flicker") in (True, False) and m.get("row_time_us", 0) > 0 and m.get("range_hz", [0, 0])[1] > 1000,
-              json.dumps(res)[:700] + ("" if res.get("ok") else cam_log()))
+        told = res.get("ok") is True and m.get("flicker") in (True, False) and m.get("row_time_us", 0) > 0 and m.get("range_hz", [0, 0])[1] > 1000
+        untold = not tells and "known_hz" in str(res.get("error"))
+        check("camera: measure_flicker looks at the light, or says how to calibrate the camera", told or untold, json.dumps(res)[:700] + cam_log())
+        if untold:
+            res = call("measure_flicker", {"known_hz": 1000}, device=CAM, confirmed=True, timeout_ms=60_000)
+            check("camera: without the light of known frequency nothing is calibrated", res.get("ok") is False and "not calibrated" in str(res.get("error")), json.dumps(res)[:500])
     else:
-        check("camera: no measure_flicker where no camera tells its row time", not tells, json.dumps(lenses)[:500])
+        check("camera: no measure_flicker where no camera has exposure by hand", not any(c.get("manual_exposure") for c in lenses.values()), json.dumps(lenses)[:500])
 
     # a picture series (docs/SERIES.md): the app's camera again and again, its contact sheet, a single picture;
     # then one that watches for changes, with a picture for somebody else in between

@@ -245,6 +245,12 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
     /** Called once before the first connection. */
     open suspend fun start() {}
 
+    /**
+     * Ends what listens, films or takes pictures here, for a person at the device (the app's notification):
+     * unlike emergency_stop also a session or a picture series, but no output and no connection. What ended, or null.
+     */
+    open suspend fun stopRecording(): String? = null
+
     /** Release resources. Must not send commands to the instrument (a camera switches off its own light). */
     open suspend fun close() {}
 

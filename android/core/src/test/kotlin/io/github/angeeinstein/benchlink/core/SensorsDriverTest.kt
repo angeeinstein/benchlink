@@ -197,11 +197,29 @@ class SensorsDriverTest {
         assertFailsWith<ActionException> { drv.handle("record_stop", args("{}")) }
     }
 
+    /** Slow sensors (air pressure) come faster while something records or measures, also at the idle rate; not for telemetry. */
+    @Test fun theSourceKnowsWhenSomethingMeasures() = runBlocking<Unit> {
+        var measuring: Boolean? = null
+        val src = object : SensorSource by Manual() {
+            override fun start(rateHz: Double, sink: (SensorKind, Long, FloatArray) -> Unit) { measuring = false }
+            override fun start(rateHz: Double, busy: Boolean, sink: (SensorKind, Long, FloatArray) -> Unit) { measuring = busy }
+        }
+        val drv = SensorsDriver("level", cfg(), src)
+        val tap = drv.tap(10.0) { _, _, _ -> }
+        assertEquals(true, measuring)
+        tap.close()
+        assertEquals(false, measuring)
+        drv.handle("record_start", args("""{"rate_hz": 5}"""))
+        assertEquals(true, measuring)
+        drv.handle("record_stop", args("{}"))
+        assertEquals(false, measuring)
+    }
+
     /** The limit is what this phone's sensors give: a fast phone records faster, a slow one says its own limit. */
     @Test fun theFastestRateIsThePhonesOwn() = runBlocking<Unit> {
         for (max in listOf(50.0, 416.7)) {
             val src = object : SensorSource by Manual() { var rate = 0.0; override val maxRateHz = max
-                override fun start(rateHz: Double, sink: (SensorKind, Long, FloatArray) -> Unit) { rate = rateHz } }
+                override fun start(rateHz: Double, busy: Boolean, sink: (SensorKind, Long, FloatArray) -> Unit) { rate = rateHz } }
             val drv = SensorsDriver("level", cfg(), src)
             assertEquals(max, d(data(drv.handle("get_info", null)), "max_rate_hz"))
             val rec = drv.manifest()["actions"]!!.jsonArray.map { it.jsonObject }.first { it["name"]!!.jsonPrimitive.content == "record" }
