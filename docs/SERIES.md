@@ -76,7 +76,7 @@ The dashboard's *Download all* cuts them into single files again and saves a ZIP
 ## Limits
 
 - One series at a time, next to a session recording if wanted.
-- A camera needs about 2 s for a picture, so a regular series faster than that takes as many as it can.
+- A camera needs about 2 s for a picture (up to 5 s exposed by hand), so a regular series faster than that takes as many as it can.
 - All series together take at most 2 GB, and never more than half of the free storage they could have
   (sessions count on their own). When that is full, the oldest are deleted first, except kept ones and
   the one running. A picture of 1280 × 720 is roughly 100 to 300 kB.
