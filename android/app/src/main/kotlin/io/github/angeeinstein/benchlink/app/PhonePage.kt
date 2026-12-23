@@ -44,7 +44,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
         val col = ui.column(16)
         val file = a.fileDevices()
         val phones = file.filter { it.driver == "phone" }
-        if (detail == null) sessionCard(col)
+        if (detail == null) phones.firstOrNull()?.let { sessionCard(col, it) }
         for (p in phones) if (detail == null) tiles(col, p) else detailOf(col, p, detail)
         if (phones.isEmpty() && detail == null && file.none { it.driver in LEGACY && !Settings.isInstrument(it) }) {
             // only instruments here so far: this phone itself shares nothing until it is paired
@@ -115,16 +115,30 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
     }
 
     // -- session recordings (docs/SESSIONS.md) -----------------------------------------------------------
-    /** While one is recorded: its time, a big Mark button and Stop. Else what to record, and Start. */
-    private fun sessionCard(col: LinearLayout) {
-        val s = AgentState.sessions() ?: return
-        val now = s.running()
+    /**
+     * While one is recorded: its time, a big Mark button and Stop. Else what to record, and Start. It is
+     * there for what the switches share, also while the agent connects again after one was tapped: the
+     * page below must not jump.
+     */
+    private fun sessionCard(col: LinearLayout, p: DeviceConfig) {
+        val shared = Settings.share(a, p)
+        val inputs = features(p).mapNotNull { f ->
+            when (f.key) {
+                !in shared -> null
+                "sensors.motion", "sensors.compass", "sensors.light", "sensors.pressure" -> "sensors"
+                "microphone" -> "audio"
+                "location" -> "location"
+                else -> null
+            }
+        }.distinct()
+        if (inputs.isEmpty()) return
+        val now = AgentState.sessions()?.running()
         val c = ui.card()
         ui.add(c, ui.title(if (now == null) "Record a session" else "Recording"), 0)
         if (now == null) {
-            val on = mutableSetOf("sensors").apply { retainAll(s.inputs.toSet()) }
+            val on = mutableSetOf("sensors").apply { retainAll(inputs.toSet()) }
             val r = ui.row(12)
-            for (k in s.inputs) ui.addInRow(r, android.widget.CheckBox(a).apply {
+            for (k in inputs) ui.addInRow(r, android.widget.CheckBox(a).apply {
                 text = SESSION_INPUTS.getValue(k)
                 setTextColor(Ui.FG)
                 isChecked = k in on
@@ -132,7 +146,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
                 setOnCheckedChangeListener { _, v -> if (v) on += k else on -= k }
             })
             ui.add(c, r, 4)
-            ui.add(c, ui.button("Start recording", primary = true) { session("session_start", s.inputs.associateWith { it in on }) }, 8)
+            ui.add(c, ui.button("Start recording", primary = true) { session("session_start", inputs.associateWith { it in on }) }, 8)
             ui.add(c, ui.note("Up to ${io.github.angeeinstein.benchlink.core.SessionDriver.MAX_MINUTES} minutes, also with the screen off. The files stay on this phone; download them in the dashboard."), 8)
         } else {
             sessionLine = ui.text("", 15f).also { ui.add(c, it, 4) }
@@ -145,7 +159,7 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
 
     /** One of the session actions, from this phone itself. */
     private fun session(action: String, args: Map<String, Boolean> = emptyMap()) {
-        val s = AgentState.sessions() ?: return toast(a, "benchlink is not running: tap the state at the top")
+        val s = AgentState.sessions() ?: return toast(a, if (AgentState.running) "Not ready yet: try again in a moment" else "benchlink is not running: tap the state at the top")
         a.scope.launch {
             val by = io.github.angeeinstein.benchlink.core.ActivityLog.Caller(io.github.angeeinstein.benchlink.core.ActivityLog.By("phone"))
             val error = withContext(Dispatchers.IO + by) {

@@ -223,9 +223,6 @@ class SessionDriver(
 
     fun running(): Now? = current?.state()
 
-    /** What a session can take along here: argument names of session_start. */
-    val inputs: List<String> = listOfNotNull("sensors".takeIf { kinds.isNotEmpty() }, "audio".takeIf { mic != null }, "location".takeIf { canLocate })
-
     private val maxRateText: String get() = Protocol.num(sensors!!.maxRateHz).toString()
 
     override suspend fun close() {
