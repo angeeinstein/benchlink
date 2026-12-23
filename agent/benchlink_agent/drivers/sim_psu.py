@@ -28,7 +28,9 @@ agent.toml:
 
 from __future__ import annotations
 
+import asyncio
 import random
+import time
 
 from .base import ActionError, Driver, action
 
@@ -277,6 +279,19 @@ class SimPsuDriver(Driver):
         msg = "STOP released; the output stays off" if was else "no STOP was active"
         self.emit_event("stop_released", {"message": msg}, clears=["stop_active"])
         return {"released": was, "enabled": self.enabled, "message": msg}
+
+    @action(
+        "wait_until_off",
+        "Wait until the output is off (switched off, protection tripped, emergency stop), at most timeout_s. Other actions keep working meanwhile. Give the call a timeout_ms longer than timeout_s.",
+        {"type": "object", "properties": {"timeout_s": {"type": "number", "minimum": 0.1, "maximum": 280, "default": 20, "description": "Longest wait", "ui": {"unit": "s"}}}, "additionalProperties": False},
+        ui={"group": "Waiting"},
+        concurrent=True,
+    )
+    async def wait_until_off(self, timeout_s=20):
+        end = time.monotonic() + float(timeout_s)
+        while (self.enabled or not self.link) and time.monotonic() < end:
+            await asyncio.sleep(0.05)
+        return {"off": not self.enabled if self.link else None, "protection": self.tripped}
 
     @action(
         "calibrate",

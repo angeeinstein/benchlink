@@ -17,6 +17,8 @@ export const MAX_EVENTS = 100;
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_TIMEOUT_MS = 300_000;
 export const QUEUE_WAIT_MS = 60_000;
+/** Requests of `concurrent` actions that a device gets at the same time, beside the one from the queue. */
+export const MAX_CONCURRENT = 2;
 export const ESTOP_TIMEOUT_MS = 10_000;
 
 // Limits for what is handed to the model.
@@ -89,6 +91,8 @@ export interface ActionSpec {
   /** Keep the results in the measurement history although the action is mutating (e.g. a
    *  measurement that also changes the instrument's display). */
   history?: boolean;
+  /** The device runs it beside another action (a long wait, a status): sent at once, outside the queue. */
+  concurrent?: boolean;
   /** What the action uses (camera, microphone, sensors, location): the owner sets access per category. */
   category?: string;
   /** Arguments that make it use another category too (argument -> category): see withUses. */
@@ -220,6 +224,7 @@ export function validateManifest(raw: unknown): Manifest {
     }
     if (act.confirm === true) spec.confirm = true;
     if (act.history === true) spec.history = true;
+    if (act.concurrent === true && name !== "emergency_stop") spec.concurrent = true; // a stop always goes out at once
     // emergency_stop belongs to no category: it is always allowed
     if (name !== "emergency_stop" && typeof act.category === "string" && CATEGORY_RE.test(act.category)) spec.category = act.category;
     if (name !== "emergency_stop" && act.uses && typeof act.uses === "object" && !Array.isArray(act.uses)) {

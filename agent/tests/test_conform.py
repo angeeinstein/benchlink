@@ -52,6 +52,8 @@ class SharedCasesTest(unittest.TestCase):
                 if "telemetry" in e:
                     got = [t["name"] for t in m["telemetry"]] if "telemetry" in m else None
                     self.assertEqual(got, e["telemetry"])
+                if "concurrent" in e:
+                    self.assertEqual([a["name"] for a in m["actions"] if a.get("concurrent")], e["concurrent"])
                 if "access" in e:
                     self.assertEqual({a["name"]: a["access"] for a in m["actions"] if "access" in a}, e["access"])
                 if "access_min" in e:

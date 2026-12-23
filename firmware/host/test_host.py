@@ -74,7 +74,7 @@ class ConformTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_power_supply_with_key_in_hello(self):
         report, log = await self.run_tool("sim_power_supply", "--key-in-hello")
-        self.assertClean(report, log, ("connect: manifest", "request: get_status", "telemetry", "emergency stop", "cancel"))
+        self.assertClean(report, log, ("connect: manifest", "request: get_status", "concurrent actions", "telemetry", "emergency stop", "cancel"))
         self.assertTrue(any("key in the hello" in c.detail for c in report.checks), log)
 
 
@@ -181,6 +181,26 @@ class SensorTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data.startswith(b"time_s,temperature_c,humidity_pct\n"))
         self.assertEqual(data.count(b"\n"), 601)
 
+    async def together(self, *requests):
+        ws = self.hub.ws
+        for rid, action in requests:
+            ws.protocol.send_text(json.dumps({"type": "request", "id": rid, "action": action, "args": {}, "timeout_ms": 10000}).encode())
+        ws.transport.write(b"".join(ws.protocol.data_to_send()))
+        return [await self.hub.wait_for(lambda m, rid=rid: m.get("type") == "response" and m.get("id") == rid) for rid, _ in requests]
+
+    async def test_a_request_during_a_large_answer_runs_after_it(self):
+        _, a, b = await self.together(("big", "get_log"), ("r1", "read"), ("r2", "read"))
+        self.assertTrue(a["ok"] and b["ok"], (a, b))
+        order = [(m["type"], m["id"]) for m in self.hub.msgs if m.get("id") in ("big", "r1", "r2")]
+        self.assertEqual(order[-2:], [("response", "r1"), ("response", "r2")])
+        self.assertEqual(sum(k == ("chunk", "big") for k in order), len(order) - 3)
+
+    async def test_a_stop_ends_what_waits_for_a_large_answer(self):
+        _, a, stop = await self.together(("big", "get_log"), ("r1", "read"), ("stop", "emergency_stop"))
+        self.assertTrue(stop["ok"])
+        self.assertFalse(a["ok"])  # asked before the stop, so it must not run after it
+        self.assertIn("emergency_stop", a["error"])
+
 
 @unittest.skipUnless(BIN.exists(), f"build the host examples first ({BIN} missing)")
 class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
@@ -246,6 +266,25 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.data(r)["steps_done"], 2)
         self.assertGreater(time.monotonic() - t0, 0.45)
         self.assertEqual(self.data(await h.call("get_status"))["outputs"][0]["v_set"], 3)
+
+    async def test_a_long_wait_holds_up_nothing(self):
+        h = self.hub
+        spec = next(a for a in h.hello["manifest"]["actions"] if a["name"] == "wait_until_off")
+        self.assertIs(spec["concurrent"], True)
+        await h.call("set_output", {"voltage_v": 5, "enabled": True})
+        waits = [await h.send_request("wait_until_off", {"timeout_s": 60}, 70000) for _ in range(2)]
+        self.assertTrue((await h.call("get_status"))["ok"])
+        await h.call("set_output", {"voltage_v": 6})
+        self.assertFalse([m for m in h.msgs if m.get("id") in waits])
+        await h.call("set_output", {"enabled": False})
+        for w in waits:
+            self.assertEqual(self.data(await h.response(w)), {"off": True, "protection": None})
+        # three of them open, and STOP still gets through at once
+        await h.call("set_output", {"enabled": True})
+        waits = [await h.send_request("wait_until_off", {"timeout_s": 60}, 70000) for _ in range(3)]
+        self.assertTrue((await h.call("emergency_stop", timeout=2))["ok"])
+        for w in waits:
+            self.assertFalse((await h.response(w))["ok"])
 
     async def test_events_say_who_asked(self):
         h = self.hub

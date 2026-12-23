@@ -212,6 +212,7 @@ before.
 | `actions[].category` | string | what the action uses, e.g. `"camera"`, `"microphone"`, `"sensors"`, `"location"` (`[a-z][a-z0-9_]{0,31}`): the owner can set access for a whole category at once. Optional; ignored on `emergency_stop` and when not such a name. |
 | `actions[].uses` | object | arguments that make the action use another category as well, e.g. `{"audio": "microphone"}`: when such an argument is true or a text (or left out with such a default), an AI agent also needs the owner's choice for that category, as strict as its strictest action that the owner may set free. Optional; names as for `category`, at most 16 |
 | `actions[].history` | bool | keep the results in the measurement history although the action is `mutating` (e.g. a measurement that also switches a channel on); optional |
+| `actions[].concurrent` | bool | the device runs it beside another action, e.g. one that waits minutes for a charge to end: the hub sends it at once, outside the queue (section 3.4). Optional; ignored on `emergency_stop`. Hubs before the end of December 2026 queue it like any other |
 | `actions[].ui` | object | dashboard hints: `group` (section name), `widget` (`readout`: show the result inside the action), `unit`, `label`, `order` |
 | `input_schema.properties.<arg>.ui` | object | per-argument hints: `widget` (`slider` for numbers with `minimum` and `maximum`, `toggle` for booleans, `number`: typed only), `unit`, `step`, `channel` (the telemetry channel with the argument's current value; `{relay}` in it stands for the action's argument `relay`, e.g. `"relay{relay}.on"`; `null` in it: not known, so the control shows no value). A bench builds a switch, slider or knob from a boolean or a number with `minimum` and `maximum` (whole numbers, a `step` or the widget `slider`), one per choice where the action needs a second argument with an `enum`; not for actions marked `confirm` |
 | `remote_screen` | object | the device can show its screen in the dashboard and take taps (section 3.11): `{"codec": "h264", "width": 1024, "height": 600}`. Only when the device's owner switched it on. |
@@ -325,9 +326,16 @@ A device answers a hub message it cannot understand with `error` code `bad_messa
   known). Each at most 100 characters. A device must not decide anything on it: the hub has
   already checked the access.
 
-The hub sends **one request at a time** per device (FIFO queue). The only exception is
-`emergency_stop`, which is sent immediately, even while another request is outstanding. A device
-must therefore be able to receive an `emergency_stop` request while it is still working on another
+The hub sends **one request at a time** per device (FIFO queue), with two exceptions:
+
+- An action marked `concurrent` in the manifest is sent at once, beside the request from the queue,
+  at most two of them at a time (a third one waits for one of the two). A device therefore has at
+  most three requests open besides `emergency_stop`, and only if its manifest asks for that. Use it for
+  an action that waits long, so that reading the status, changing a setpoint or a normal stop still work
+  meanwhile.
+- `emergency_stop` is sent immediately, whatever else is outstanding.
+
+A device must therefore be able to receive an `emergency_stop` request while it is still working on another
 request, and should execute it without waiting for that request to finish (for SCPI instruments:
 over a separate connection to the instrument). It answers `ok: true` only when the safe state is
 reached, within 10 s and better 2 s; when that is not known (the supply behind it does not answer), it

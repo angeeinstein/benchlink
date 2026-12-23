@@ -43,7 +43,7 @@ dependencies:
   benchlink:
     git: https://github.com/angeeinstein/benchlink.git
     path: firmware/benchlink
-    version: firmware-v0.5.0   # a tag: a newer library never changes your build unnoticed
+    version: firmware-v0.6.0   # a tag: a newer library never changes your build unnoticed
 ```
 
 Then `PRIV_REQUIRES benchlink` in your component's `CMakeLists.txt`, as below. To move to a newer
@@ -172,6 +172,8 @@ What the library does for you:
 - **Structured arguments**: `.array("steps", R"({"type":"array","items":{...}})")` and `.object(...)`
   take a JSON schema, which AI agents and the dashboard get as it is; the handler loops over
   `a.array("steps")` and checks what is in it.
+- **Long waits**: `.concurrent()` on an action that answers late (`r.defer()`) lets everything else go on
+  meanwhile; without it the hub sends the next request only after its answer. At most two at a time.
 - **Who asked**: `r.by().name()` ("Claude", or a person's login) for the device's own log. The hub has
   checked the access already; never decide anything on it.
 - **Answers**: `r.text(...)`, `r.json()["key"] = value`, `r.image(data, len)`, `r.largeText(...)`,

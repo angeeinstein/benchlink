@@ -27,6 +27,8 @@ class ActionSpec:
     ui: dict | None = None
     access_min: str | None = None
     history: bool = False
+    #: It may run beside another action (a long wait): the hub sends it at once (PROTOCOL.md section 3.4).
+    concurrent: bool = False
     #: What the action uses (camera, microphone, sensors, location): the owner sets access per category.
     category: str | None = None
 
@@ -46,6 +48,8 @@ class ActionSpec:
             entry["confirm"] = True
         if self.history:
             entry["history"] = True
+        if self.concurrent:
+            entry["concurrent"] = True
         if self.category:
             entry["category"] = self.category
         if self.ui:
@@ -67,6 +71,7 @@ def action(
     access_min: str | None = None,
     history: bool = False,
     category: str | None = None,
+    concurrent: bool = False,
 ):
     """Decorator marking a driver method as a manifest action.
 
@@ -81,6 +86,8 @@ def action(
     access "explicit", access_min "normal" for its free mode).
     category: what the action uses ("camera", "microphone", "sensors", "location"); without it, the
     driver's own `category`. The owner sets access per category in the dashboard.
+    concurrent: it may run beside another action, e.g. one that waits for minutes. Its method must
+    not use an instrument connection in the middle of what another action does there.
     """
     if access not in ACCESS_LEVELS:
         raise ValueError(f"action {name}: access must be one of {ACCESS_LEVELS}")
@@ -100,6 +107,7 @@ def action(
             access_min=access_min,
             history=history,
             category=category,
+            concurrent=concurrent,
         )
         return fn
 

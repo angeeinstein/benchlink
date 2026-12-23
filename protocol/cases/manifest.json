@@ -1033,6 +1033,41 @@
           "get_location": "location"
         }
       }
+    },
+    {
+      "name": "concurrent: only true counts, never for emergency_stop",
+      "manifest": {
+        "vendor": "v",
+        "model": "m",
+        "kind": "k",
+        "description": "d",
+        "actions": [
+          {
+            "name": "wait",
+            "description": "x",
+            "mutating": false,
+            "concurrent": true
+          },
+          {
+            "name": "other",
+            "description": "x",
+            "mutating": false,
+            "concurrent": "yes"
+          },
+          {
+            "name": "emergency_stop",
+            "description": "x",
+            "mutating": true,
+            "concurrent": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "concurrent": [
+          "wait"
+        ]
+      }
     }
   ]
 }
