@@ -231,15 +231,16 @@ object AppUpdate {
         private set
     private var checkedAt = 0L
 
-    /** Settings opened: checks by itself, at most every few hours. */
+    /** Settings opened: checks by itself, at most every few hours, also after a version was found or saved. */
     fun checkNowAndThen(ctx: Context) {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (shown.step == Step.CHECK && (checkedAt == 0L || now - checkedAt > 6 * 3600_000L)) check(ctx)
+        if (checkedAt == 0L || now - checkedAt > 6 * 3600_000L) check(ctx)
     }
 
     /** Compares the installed version with the newest release. Call from the main thread. */
     fun check(ctx: Context) {
-        if (shown.step == Step.BUSY) return
+        val before = shown
+        if (before.step == Step.BUSY) return
         checkedAt = android.os.SystemClock.elapsedRealtime()
         shown = Shown("checking for updates\u2026", Step.BUSY)
         val app = ctx.applicationContext
@@ -250,7 +251,8 @@ object AppUpdate {
                 else Shown("up to date", Step.CHECK)
             } catch (e: Exception) {
                 Log.w("benchlink.update", "update check: ${e.message}")
-                Shown("could not check for updates: ${e.message}", Step.CHECK)
+                // a version that was found or saved stays on offer
+                if (before.release != null) before else Shown("could not check for updates: ${e.message}", Step.CHECK)
             }
         }
     }
