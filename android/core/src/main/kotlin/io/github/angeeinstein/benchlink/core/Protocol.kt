@@ -91,6 +91,11 @@ object Protocol {
     }
 
     /** A recording, e.g. a WAV from a phone's microphone (PROTOCOL.md section 3.5). */
+    /** A piece of a file for the dashboard (never for AI agents: the hub leaves it out there). */
+    fun data(data: ByteArray, mimeType: String = "application/octet-stream") = buildJsonObject {
+        put("type", "data"); put("mime_type", mimeType); put("data", b64encode(data))
+    }
+
     fun audio(data: ByteArray, mimeType: String = "audio/wav") = buildJsonObject {
         put("type", "audio"); put("mime_type", mimeType); put("data", b64encode(data))
     }
@@ -135,7 +140,7 @@ object Protocol {
     private fun utf8Len(s: String) = s.toByteArray(Charsets.UTF_8).size
 
     private fun itemPayload(item: JsonObject): ByteArray = when (item.str("type")) {
-        "image", "audio" -> b64decode(item.str("data"))
+        "image", "audio", "data" -> b64decode(item.str("data"))
         "text" -> item.str("text").toByteArray(Charsets.UTF_8)
         "json" -> dumps(item["data"] ?: JsonNull).toByteArray(Charsets.UTF_8)
         else -> throw IllegalArgumentException("cannot chunk content type '${item.str("type")}'")

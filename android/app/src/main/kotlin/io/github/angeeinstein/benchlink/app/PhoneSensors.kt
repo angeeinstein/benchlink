@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import io.github.angeeinstein.benchlink.core.DeviceConfig
 import io.github.angeeinstein.benchlink.core.SensorKind
 import io.github.angeeinstein.benchlink.core.SensorsDriver
@@ -88,10 +89,13 @@ class PhoneSensors(private val ctx: Context, dev: DeviceConfig) : SensorSource {
         // wants the high sampling rate permission, which the manifest has) and the driver keeps one reading per period on schedule
         val ask = if (rateHz > SensorsDriver.IDLE_RATE_HZ) minOf(rateHz * 2, maxRateHz) else rateHz
         val periodUs = (1_000_000 / ask.coerceIn(1.0, maxRateHz)).toInt()
-        for ((k, type) in TYPES) {
+        // light and air pressure change slowly: 5 readings a second are plenty. They come first: some sensor
+        // drivers have one rate for all sensors, the one asked for last (Android 7.1's emulator), and that must
+        // be the motion sensors'
+        val slow = setOf(SensorKind.LIGHT, SensorKind.PRESSURE)
+        for ((k, type) in TYPES.entries.sortedByDescending { it.key in slow }) {
             val s = m.getDefaultSensor(type) ?: continue
-            // light and air pressure change slowly: 5 readings a second are plenty
-            m.registerListener(l, s, if (k == SensorKind.LIGHT || k == SensorKind.PRESSURE) 200_000 else periodUs, Handler(t.looper))
+            m.registerListener(l, s, if (k in slow) 200_000 else periodUs, Handler(t.looper))
         }
         listener = l
     }
@@ -153,6 +157,26 @@ class PhoneSensors(private val ctx: Context, dev: DeviceConfig) : SensorSource {
             }
         } ?: throw IOException("no position within ${timeoutMs / 1000} s (indoors, GPS may need a window)")
         return describe(fix)
+    }
+
+    @SuppressLint("MissingPermission") // checked first
+    override fun trackLocation(sink: (Long, JsonObject) -> Unit): AutoCloseable {
+        if (!hasLocationPermission(ctx)) throw IOException("no permission for the position: open the benchlink app on the phone and allow it (Allow location)")
+        val lm = ctx.service<LocationManager>(Context.LOCATION_SERVICE) ?: throw IOException("this device has no location service")
+        // GPS where the phone has it; the network's coarser positions only without it, so the track does not jump
+        val precise = ctx.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        val provider = listOfNotNull(LocationManager.GPS_PROVIDER.takeIf { precise }, LocationManager.NETWORK_PROVIDER).firstOrNull { it in lm.allProviders && lm.isProviderEnabled(it) }
+            ?: throw IOException("the position is switched off in Android's settings (Location)")
+        val l = object : LocationListener {
+            override fun onLocationChanged(loc: Location) = sink(SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos, describe(loc))
+
+            @Deprecated("only for Android before 10")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+        lm.requestLocationUpdates(provider, 1000L, 0f, l, Looper.getMainLooper())
+        return AutoCloseable { lm.removeUpdates(l) }
     }
 
     private fun describe(l: Location) = buildJsonObject {

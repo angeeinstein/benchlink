@@ -162,6 +162,9 @@ object Drivers {
     /** Classic Bluetooth serial (SPP) to one address, set by the app: a serial instrument behind the phone (options.bluetooth). */
     @Volatile var btSerial: ((DeviceConfig, String) -> ByteTransport)? = null
 
+    /** Where session recordings are kept, set by the app; null where there is no such place (the JVM). */
+    @Volatile var sessionStore: (() -> SessionStore)? = null
+
     val factories: Map<String, (String, DeviceConfig) -> Driver> = linkedMapOf(
         "scpi_raw" to ::ScpiDriver,
         "rigol_mho" to ::RigolDriver,
@@ -213,6 +216,12 @@ object Drivers {
         val camera = parts["camera"] as? CameraDriver
         if (sensors?.sharedKinds?.isNotEmpty() == true || micSource != null || camera?.canStream == true) {
             parts["measure"] = MeasureDriver(id, PhoneDriver.partConfig(dev, "measure"), sensors, micSource, micLock, camera)
+        }
+        // recordings of an hour, in files on the phone: only where the program has a place for them (the app)
+        sessionStore?.let { store ->
+            if (sensors?.sharedKinds?.isNotEmpty() == true || sensors?.canLocate == true || micSource != null) {
+                parts["sessions"] = SessionDriver(id, PhoneDriver.partConfig(dev, "sessions"), store(), sensors, micSource, micLock)
+            }
         }
         if (parts.isEmpty() && listed == null) {
             throw ConfigException("device '$id': this program has none of a phone's features (camera, sensors, microphone); backend = \"sim\" gives simulated ones")

@@ -94,7 +94,7 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
   );
 }
 
-const CATEGORY_LABEL: Record<string, string> = { camera: "Camera", microphone: "Microphone", sensors: "Sensors", location: "Position (GPS)", generator: "Sound output", bluetooth: "Bluetooth", measure: "Measurements" };
+const CATEGORY_LABEL: Record<string, string> = { camera: "Camera", microphone: "Microphone", sensors: "Sensors", location: "Position (GPS)", generator: "Sound output", bluetooth: "Bluetooth", measure: "Measurements", sessions: "Session recordings" };
 
 /** One choice for AI agents: everything of a kind (e.g. the camera), or an instrument as a whole. */
 function CategoryRow({ id, category, label, actions, set, scpi, onDone }: { id: string; category: string; label: string; actions: ActionSpec[]; set?: Access; scpi?: Access; onDone: (r: { ok: boolean; error?: string }, text: string) => void }) {

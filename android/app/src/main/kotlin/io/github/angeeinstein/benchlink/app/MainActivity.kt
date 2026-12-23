@@ -553,6 +553,7 @@ class MainActivity : Activity() {
         Build.VERSION.SDK_INT >= 23 && service<android.os.PowerManager>(POWER_SERVICE)?.isIgnoringBatteryOptimizations(packageName) == false,
         UsbSerialTransport.withoutPermission(this).map { it.deviceName },
         AgentState.links.map { it.deviceId }, AgentState.running, Settings.enabled(this),
+        AgentState.sessions()?.running()?.id,
     )
 
     private fun refresh() {

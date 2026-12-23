@@ -45,6 +45,7 @@ import {
   type TelemetryResult,
   type TelemetrySample,
   accessError,
+  withUses,
   accessFloor,
   effectiveAction,
   accessOverrideError,
@@ -99,7 +100,7 @@ interface Attachment {
 }
 
 /** Why the caller may not run the action as the owner's settings are now, or null. */
-type Denied = (spec: Manifest["actions"][number]) => string | null;
+type Denied = (spec: Manifest["actions"][number], m: Manifest) => string | null;
 
 interface Pending {
   id: string;
@@ -724,13 +725,16 @@ export class DeviceHub extends DurableObject<Env> {
       result = fail(e instanceof ProtocolError ? e.message : `hub error: ${String(e)}`);
     }
     const duration_ms = Date.now() - t0;
-    if (record && !input.noHistory && result.ok && result.content.length) {
+    const file = result.ok && result.content.some((c) => c.type === "data");
+    if (record && !file && !input.noHistory && result.ok && result.content.length) {
       try {
         this.recordHistory(input, result.content);
       } catch (e) {
         console.error("history write failed", e);
       }
     }
+    // a file's download is one entry: its first piece
+    if (file && Number((input.args as Record<string, unknown> | undefined)?.offset ?? 0) > 0) return { ...result, duration_ms };
     try {
       await db.writeAudit(this.env.DB, {
         caller: input.caller,
@@ -777,7 +781,7 @@ export class DeviceHub extends DurableObject<Env> {
       if (!spec) {
         return fail(`unknown action '${input.action}'. Available: ${manifest.actions.map((a) => a.name).join(", ")}${manifest.supports_scpi ? ", scpi" : ""}`);
       }
-      const denied = accessError(spec, input.source, input.confirmed === true);
+      const denied = accessError(withUses(manifest, spec, input.args), input.source, input.confirmed === true);
       if (denied) return fail(denied);
       args = validateArgs(input.args, spec.input_schema);
       mutating = spec.mutating;
@@ -808,7 +812,7 @@ export class DeviceHub extends DurableObject<Env> {
       } else if (input.action !== "emergency_stop") {
         const now = await this.effectiveManifest((await this.ctx.storage.get<Manifest>("manifest")) ?? null);
         const spec = now?.actions.find((a) => a.name === input.action);
-        const denied = spec ? accessError(spec, input.source, input.confirmed === true) : `action '${input.action}' is gone`;
+        const denied = spec ? accessError(withUses(now!, spec, args), input.source, input.confirmed === true) : `action '${input.action}' is gone`;
         if (denied) return fail(`${denied} (changed while '${input.action}' waited in the queue; it was not sent)`);
       }
       // Read-only may have been switched on while this request waited in the queue.
@@ -818,7 +822,7 @@ export class DeviceHub extends DurableObject<Env> {
       const sock = this.activeSocket();
       if (!sock) return fail(`device '${input.deviceId}' went offline`);
       return this.send(sock, input.action, args, timeout, requestBy(input),
-        !mutating && input.action !== "scpi" ? (spec) => accessError(spec, input.source, input.confirmed === true) : undefined);
+        !mutating && input.action !== "scpi" ? (spec, m) => accessError(withUses(m, spec, args), input.source, input.confirmed === true) : undefined);
     });
   }
 
@@ -1241,7 +1245,7 @@ export class DeviceHub extends DurableObject<Env> {
       const { args, by, deadline, denied } = p.again;
       p.again = undefined; // once: two agents with one key would pass it back and forth
       const spec = now?.actions.find((a) => a.name === p.action);
-      const no = !spec || spec.mutating ? `action '${p.action}' is gone` : denied(spec);
+      const no = !spec || spec.mutating ? `action '${p.action}' is gone` : denied(spec, now!);
       if (no) {
         this.finish(p, fail(`${no} (changed while the device reconnected; '${p.action}' was not sent again)`));
         continue;

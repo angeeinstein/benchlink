@@ -10,6 +10,7 @@ this computer; the emulator reaches it at 10.0.2.2), stop and start over ADB, an
 back by itself after a reboot of the emulator.
 """
 import asyncio
+import base64
 import http.server
 import json
 import os
@@ -241,7 +242,7 @@ try:
     check("the phone device comes online too (one app, several devices)", wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
     phone = next((c["data"] for c in call("get_info", device=CAM).get("content", []) if c.get("type") == "json"), {})
     # the measurements come with the camera and sensors (docs/MEASURE.md)
-    check("phone: get_info has a section per feature", phone.get("features") == ["camera", "sensors", "measure"] and "measure" in phone, json.dumps(phone)[:300])
+    check("phone: get_info has a section per feature", phone.get("features") == ["camera", "sensors", "measure", "sessions"] and "measure" in phone, json.dumps(phone)[:300])
     hw = next((c["data"] for c in call("get_hardware", device=CAM).get("content", []) if c.get("type") == "json"), {})
     back = hw.get("camera", {}).get("back", {})
     check("phone: get_hardware tells what the camera and the sensors can do", "level" in back and "high_speed_video" in back and hw.get("sensors", {}).get("accel", {}).get("max_rate_hz", 0) > 0,
@@ -250,6 +251,23 @@ try:
     check("sensors: the fastest rate is the phone's own", fastest == max(hw["sensors"][k].get("max_rate_hz", 0) for k in ("accel", "gyro") if k in hw["sensors"]), f"{fastest} {json.dumps(hw.get('sensors'))[:300]}")
     res = call("record", {"seconds": 1, "rate_hz": fastest}, device=CAM)
     check("sensors: a recording at that rate works", res.get("ok") is True, json.dumps(res)[:300])
+    # a session: the emulator's sensors into files on the phone, read back in part and as a whole file
+    def data_of(r: dict) -> dict:
+        return next((c["data"] for c in r.get("content", []) if c.get("type") == "json"), {})
+
+    res = call("session_start", {"name": "emulator", "rate_hz": 50}, device=CAM)
+    started = data_of(res)
+    time.sleep(3)
+    call("session_mark", {"text": "here"}, device=CAM)
+    done = data_of(call("session_stop", device=CAM))
+    accel = next((f for f in done.get("files", []) if f["name"] == "acceleration.csv"), {})
+    check("sessions: a recording with the phone's sensors, a mark and its files", started.get("state") == "recording" and done.get("ended_by") == "stopped"
+          and [m["text"] for m in done.get("marks", [])] == ["here"] and accel.get("bytes", 0) > 500 and not done.get("problems"), json.dumps(res)[:300] + json.dumps(done)[:600])
+    part = data_of(call("session_sensors", {"sensor": "acceleration", "from_s": 1, "to_s": 2}, device=CAM))
+    check("sessions: a time range of it", 10 <= part.get("samples", 0) <= 70, json.dumps(part)[:300])
+    res = call("session_read", {"session": done.get("session", ""), "file": "acceleration.csv"}, device=CAM)
+    raw = base64.b64decode(next((c["data"] for c in res.get("content", []) if c.get("type") == "data"), ""))
+    check("sessions: the whole file for the download", raw.startswith(b"t_s,x_m_s2") and len(raw) == accel.get("bytes"), json.dumps(res)[:200])
     info = phone.get("camera", {})
     names = [c.get("id") for c in info.get("cameras", [])]
     check("camera: get_info lists the phone's cameras by where they face", "back" in names and info.get("backend") == "android", json.dumps(info)[:300])

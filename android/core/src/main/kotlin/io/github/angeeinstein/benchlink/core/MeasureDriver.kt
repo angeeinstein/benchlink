@@ -345,25 +345,6 @@ class MeasureDriver(
         }
     }
 
-    /**
-     * A source's own timestamps on the run's clock: the smallest delay between a sample and its arrival
-     * over its first samples is taken as none, then kept, so the source's own spacing stays exact.
-     */
-    private class Aligner(val t0: Long) {
-        private var off = Long.MAX_VALUE
-        private var seen = 0
-        fun at(stamp: Long): Double {
-            if (seen < SETTLE_SAMPLES) {
-                seen++
-                val o = System.nanoTime() - stamp
-                if (o < off) off = o
-            }
-            return (stamp + off - t0) / 1e9
-        }
-
-        companion object { const val SETTLE_SAMPLES = 8 }
-    }
-
     private inner class Run(val id: Int, val engine: MeasureEngine, val preset: String?, val spec: JsonObject, val light: Light?) {
         lateinit var job: Job
         private val lock = Any()
@@ -652,4 +633,24 @@ class MeasureDriver(
             "flash" to "the camera's light",
         )
     }
+}
+
+/**
+ * A source's own timestamps on the clock of a measurement or session that began at [t0]: the smallest
+ * delay between a sample and its arrival over its first samples is taken as none, then kept, so the
+ * source's own spacing stays exact.
+ */
+internal class Aligner(val t0: Long) {
+    private var off = Long.MAX_VALUE
+    private var seen = 0
+    fun at(stamp: Long): Double {
+        if (seen < SETTLE_SAMPLES) {
+            seen++
+            val o = System.nanoTime() - stamp
+            if (o < off) off = o
+        }
+        return (stamp + off - t0) / 1e9
+    }
+
+    companion object { const val SETTLE_SAMPLES = 8 }
 }

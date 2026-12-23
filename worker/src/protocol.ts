@@ -46,7 +46,9 @@ export type ContentItem =
   | { type: "text"; text: string }
   | { type: "json"; data: JsonValue }
   | { type: "image"; mime_type: string; data: string }
-  | { type: "audio"; mime_type: string; data: string };
+  | { type: "audio"; mime_type: string; data: string }
+  /** A piece of a file for the dashboard (base64): never for AI agents, never kept in the history. */
+  | { type: "data"; mime_type: string; data: string };
 
 /** Audio a device may return (a recording, e.g. a phone's microphone); anything else is dropped. */
 export const AUDIO_TYPES = new Set(["audio/wav", "audio/mpeg", "audio/ogg", "audio/webm", "audio/mp4", "audio/aac", "audio/flac"]);
@@ -89,6 +91,8 @@ export interface ActionSpec {
   history?: boolean;
   /** What the action uses (camera, microphone, sensors, location): the owner sets access per category. */
   category?: string;
+  /** Arguments that make it use another category too (argument -> category): see withUses. */
+  uses?: Record<string, string>;
   ui?: UiHints;
 }
 
@@ -218,6 +222,10 @@ export function validateManifest(raw: unknown): Manifest {
     if (act.history === true) spec.history = true;
     // emergency_stop belongs to no category: it is always allowed
     if (name !== "emergency_stop" && typeof act.category === "string" && CATEGORY_RE.test(act.category)) spec.category = act.category;
+    if (name !== "emergency_stop" && act.uses && typeof act.uses === "object" && !Array.isArray(act.uses)) {
+      const uses = Object.entries(act.uses).filter((e): e is [string, string] => typeof e[1] === "string" && CATEGORY_RE.test(e[1])).slice(0, 16);
+      if (uses.length) spec.uses = Object.fromEntries(uses);
+    }
     const ui = sanitizeUi(act.ui);
     if (ui) spec.ui = ui;
     actions.push(spec);
@@ -479,6 +487,26 @@ export function requestBy(input: { source: CallSource; caller: string; client?: 
   if (user && user !== "unknown") by.user = user.slice(0, 100);
   if (input.source === "mcp" && input.client) by.client = input.client.slice(0, 100);
   return by;
+}
+
+/**
+ * The action as strict as everything this call uses: an argument named in its `uses` that is true (or
+ * true by its default) also needs that category's choice, e.g. a session with audio the microphone's.
+ * [m] is the manifest with the owner's choices. A category counts as strict as its strictest action
+ * among those the device lets the owner free; one without such an action adds nothing.
+ */
+export function withUses(m: Manifest, spec: ActionSpec, args: unknown): ActionSpec {
+  let access = spec.access ?? "normal";
+  const given = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+  for (const [arg, category] of Object.entries(spec.uses ?? {})) {
+    const value = Object.hasOwn(given, arg) ? given[arg] : spec.input_schema.properties?.[arg]?.default;
+    if (!value) continue;
+    for (const a of m.actions) {
+      if (a.category !== category || accessFloor({ ...a, access: a.access_default ?? a.access }) !== "normal") continue;
+      if (accessRank(a.access ?? "normal") > accessRank(access)) access = a.access!;
+    }
+  }
+  return access === (spec.access ?? "normal") ? spec : { ...spec, access };
 }
 
 /** Null if the caller may run the action, else the reason it is refused. */
@@ -832,6 +860,8 @@ export function normalizeContent(raw: unknown): ContentItem[] {
     } else if (i.type === "audio" && typeof i.data === "string") {
       const mime = typeof i.mime_type === "string" ? i.mime_type : "audio/wav";
       if (AUDIO_TYPES.has(mime)) out.push({ type: "audio", mime_type: mime, data: i.data });
+    } else if (i.type === "data" && typeof i.data === "string") {
+      out.push({ type: "data", mime_type: "application/octet-stream", data: i.data });
     }
   }
   return out;
@@ -888,7 +918,7 @@ export class ChunkAssembler {
     const items = (this.head.content as Record<string, unknown>[]).map((item) => {
       if (item.chunked !== true) return item;
       const { chunked: _c, ...rest } = item;
-      if (rest.type === "image" || rest.type === "audio") return { ...rest, data: bytesToB64(all) };
+      if (rest.type === "image" || rest.type === "audio" || rest.type === "data") return { ...rest, data: bytesToB64(all) };
       const text = new TextDecoder().decode(all);
       if (rest.type === "text") return { ...rest, text };
       if (rest.type === "json") {
@@ -922,6 +952,8 @@ export function toMcpContent(items: ContentItem[]): McpContent[] {
       const bytes = Math.floor((it.data.length * 3) / 4);
       if (bytes > MAX_AUDIO_BYTES) out.push({ type: "text", text: `[audio of ${bytes} bytes omitted: larger than ${MAX_AUDIO_BYTES}]` });
       else out.push({ type: "audio", data: it.data, mimeType: it.mime_type });
+    } else if (it.type === "data") {
+      out.push({ type: "text", text: `[${Math.floor((it.data.length * 3) / 4)} bytes of a file omitted: a person can download it in the dashboard]` });
     }
   }
   return out;

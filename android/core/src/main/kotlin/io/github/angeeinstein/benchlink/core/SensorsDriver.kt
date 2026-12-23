@@ -41,6 +41,11 @@ interface SensorSource {
     fun battery(): Pair<Double?, Double?> = null to null
     /** Whether [location] can work at all (the configuration allows it and the device has it). */
     val hasLocation: Boolean get() = false
+    /**
+     * Every position fix from now on (as [location]'s) until the handle is closed, each with its age in
+     * nanoseconds; or an exception saying why there are none.
+     */
+    fun trackLocation(sink: (ageNanos: Long, fix: JsonObject) -> Unit): AutoCloseable = throw UnsupportedOperationException("no location on this device")
     /** One position fix (lat, lon, accuracy_m, ...), or an exception saying why there is none. */
     suspend fun location(timeoutMs: Long): JsonObject = throw UnsupportedOperationException("no location on this device")
 }
@@ -88,6 +93,12 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
 
     /** The fastest rate this phone's motion sensors give. */
     val maxRateHz: Double = source.maxRateHz
+
+    /** Whether the position is shared and this phone has one. */
+    val canLocate: Boolean get() = source.hasLocation
+
+    /** Every position fix (a session recording), see [SensorSource.trackLocation]. */
+    fun trackLocation(sink: (Long, JsonObject) -> Unit): AutoCloseable = source.trackLocation(sink)
 
     override suspend fun hardware(): JsonObject? = source.hardware()
 

@@ -210,6 +210,7 @@ before.
 | `actions[].access_min` | string | the loosest level the device's owner may choose in the dashboard (e.g. a camera: `access` `"explicit"`, `access_min` `"normal"` for its free mode). Only a known level looser than `access` counts. Without it the owner can only make the action stricter. |
 | `actions[].confirm` | bool | the dashboard asks before running it |
 | `actions[].category` | string | what the action uses, e.g. `"camera"`, `"microphone"`, `"sensors"`, `"location"` (`[a-z][a-z0-9_]{0,31}`): the owner can set access for a whole category at once. Optional; ignored on `emergency_stop` and when not such a name. |
+| `actions[].uses` | object | arguments that make the action use another category as well, e.g. `{"audio": "microphone"}`: when such an argument is true (or left out with a true default), an AI agent also needs the owner's choice for that category, as strict as its strictest action that the owner may set free. Optional; names as for `category`, at most 16 |
 | `actions[].history` | bool | keep the results in the measurement history although the action is `mutating` (e.g. a measurement that also switches a channel on); optional |
 | `actions[].ui` | object | dashboard hints: `group` (section name), `widget` (`readout`: show the result inside the action), `unit`, `label`, `order` |
 | `input_schema.properties.<arg>.ui` | object | per-argument hints: `widget` (`slider` for numbers with `minimum` and `maximum`, `toggle` for booleans, `number`: typed only), `unit`, `step`, `channel` (the telemetry channel with the argument's current value; `{relay}` in it stands for the action's argument `relay`, e.g. `"relay{relay}.on"`; `null` in it: not known, so the control shows no value). A bench builds a switch, slider or knob from a boolean or a number with `minimum` and `maximum` (whole numbers, a `step` or the widget `slider`), one per choice where the action needs a second argument with an `enum`; not for actions marked `confirm` |
@@ -359,6 +360,7 @@ Content items:
 | `json` | `data` | any JSON value; returned to the model as compact JSON text |
 | `image` | `mime_type`, `data` | `data` is standard base64 (with padding); `image/png` or `image/jpeg` |
 | `audio` | `mime_type`, `data` | a recording, standard base64; `audio/wav` (also `audio/mpeg`, `audio/ogg`, `audio/webm`, `audio/mp4`, `audio/aac`, `audio/flac`; the hub drops other types). MCP clients get it as audio content. Hubs before December 2026 drop it, so return a summary as `json` next to it |
+| `data` | `mime_type`, `data` | a piece of a file, standard base64, for a download in the dashboard (docs/SESSIONS.md). The hub passes it on as `application/octet-stream`, never gives it to AI agents, never keeps it in the history, and logs only the piece with `offset` 0 or none in the audit log. At most one per response. Hubs before the end of December 2026 drop it |
 
 `error` is a short human-readable string. `content` may be empty or omitted on failure.
 
@@ -389,8 +391,8 @@ Rules:
 - `data_b64` is standard base64 of **raw bytes**. Each chunk carries at most `chunk_bytes` raw
   bytes (from `welcome`, default **49152 bytes = 48 KiB**, i.e. 64 KiB of base64 text per frame).
   Every chunk except the last must be exactly `chunk_bytes` long.
-- The hub concatenates the raw bytes and puts them into the marked item: for `image` and `audio`
-  as base64 `data`; for `text` decoded as UTF-8 into `text`; for `json` decoded as UTF-8 and parsed into
+- The hub concatenates the raw bytes and puts them into the marked item: for `image`, `audio` and
+  `data` as base64 `data`; for `text` decoded as UTF-8 into `text`; for `json` decoded as UTF-8 and parsed into
   `data`.
 - Maximum reassembled size: **16 MiB**. Larger → the hub fails the request with `too_large`.
 - The `timeout_ms` of the request covers the whole transfer.
