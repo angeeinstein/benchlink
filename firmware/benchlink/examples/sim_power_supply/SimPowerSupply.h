@@ -133,7 +133,8 @@ class SimPowerSupply {
   /** Call from loop(): runs the ramp and the protection. */
   void loop() {
     measure();  // trips the protection on a short circuit
-    if (stop_.active() && link_ && clock_() - stopAt_ >= kReadBackMs) stop_.text("output off, confirmed"), stop_.send();
+    // what was read back decides, not that the "off" was sent
+    if (stop_.active() && link_ && !enabled_ && clock_() - stopAt_ >= kReadBackMs) stop_.text("output off, confirmed"), stop_.send();
     if (!ramping_) return;
     if (!ramp_.active()) {  // cancelled by the hub or the connection dropped: stop where it is
       ramping_ = false;
@@ -232,6 +233,7 @@ class SimPowerSupply {
     if (!a.has("voltage_v") && !a.has("current_a") && !a.has("enabled")) return r.error("give voltage_v, current_a and/or enabled");
     if (a.has("voltage_v") && a.number("voltage_v") > vMax_) return (void)refuse(r, "voltage", a.number("voltage_v"), "V", vMax_);
     if (a.has("current_a") && a.number("current_a") > iMax_) return (void)refuse(r, "current", a.number("current_a"), "A", iMax_);
+    if (a.boolean("enabled") && stop_.active()) return r.error("an emergency stop is not confirmed yet: nothing was changed");
     if (a.boolean("enabled") && tripped_) return r.error("protection tripped (SCP): a person must reset it in the dashboard (reset_protection) first");
     if (a.has("voltage_v")) {
       if (ramping_) stopRamp("replaced by a new voltage setpoint (set_output)");

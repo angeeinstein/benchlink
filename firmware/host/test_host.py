@@ -275,6 +275,15 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.data(await h.call("set_link", {"answers": True}))["outputs"][0]["enabled"])
         self.assertTrue((await h.call("emergency_stop"))["ok"])
 
+    async def test_nothing_switches_on_while_a_stop_is_being_confirmed(self):
+        h = self.hub
+        stop = await h.send_request("emergency_stop")
+        on = await h.call("set_output", {"voltage_v": 5, "enabled": True})  # within the 150 ms of the read back
+        self.assertFalse(on["ok"])
+        self.assertIn("not confirmed yet", on["error"])
+        self.assertTrue((await h.response(stop))["ok"])
+        self.assertFalse(self.data(await h.call("get_status"))["outputs"][0]["enabled"])
+
     async def test_a_stop_pressed_again_and_again_always_gets_through(self):
         h = self.hub
         await h.call("set_link", {"answers": False})
