@@ -274,7 +274,7 @@ before.
   "offline_after_s": 60,
   "max_frame_bytes": 262144,
   "chunk_bytes": 49152,
-  "features": ["telemetry", "event_levels", "remote_screen", "telemetry_live"],
+  "features": ["telemetry", "event_levels", "remote_screen", "telemetry_live", "files"],
   "telemetry_interval_s": 5
 }
 ```
@@ -378,6 +378,7 @@ Content items:
 | `json` | `data` | any JSON value; returned to the model as compact JSON text |
 | `image` | `mime_type`, `data` | `data` is standard base64 (with padding); `image/png` or `image/jpeg` |
 | `audio` | `mime_type`, `data` | a recording, standard base64; `audio/wav` (also `audio/mpeg`, `audio/ogg`, `audio/webm`, `audio/mp4`, `audio/aac`, `audio/flac`; the hub drops other types). MCP clients get it as audio content. Hubs before December 2026 drop it, so return a summary as `json` next to it |
+| `file` | `name`, `mime_type`, `data` | a whole file, standard base64, e.g. a recording as CSV. The dashboard shows its name and size and offers **Download**; an AI agent gets name, type, size and, of a text (`text/…`, JSON, XML), the first lines (at most 30, 4,000 characters), and is told that this is only a part. `name`: at most 100 characters, not a path; the hub replaces what does not fit. Only if `welcome.features` has `"files"`: older hubs drop it, so send a text as `text` there |
 | `data` | `mime_type`, `data` | a piece of a file, standard base64, for a download in the dashboard (docs/SESSIONS.md). The hub passes it on as `application/octet-stream`, never gives it to AI agents, never keeps it in the history, and logs only the piece with `offset` 0 or none in the audit log. At most one per response. Hubs before the end of December 2026 drop it |
 
 `error` is a short human-readable string. `content` may be empty or omitted on failure.
@@ -409,7 +410,7 @@ Rules:
 - `data_b64` is standard base64 of **raw bytes**. Each chunk carries at most `chunk_bytes` raw
   bytes (from `welcome`, default **49152 bytes = 48 KiB**, i.e. 64 KiB of base64 text per frame).
   Every chunk except the last must be exactly `chunk_bytes` long.
-- The hub concatenates the raw bytes and puts them into the marked item: for `image`, `audio` and
+- The hub concatenates the raw bytes and puts them into the marked item: for `image`, `audio`, `file` and
   `data` as base64 `data`; for `text` decoded as UTF-8 into `text`; for `json` decoded as UTF-8 and parsed into
   `data`.
 - Maximum reassembled size: **16 MiB**. Larger → the hub fails the request with `too_large`.

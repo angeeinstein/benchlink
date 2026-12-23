@@ -35,7 +35,7 @@ export type Access = "normal" | "explicit" | "dashboard" | "none";
 export interface JsonSchema { type?: string; properties?: Record<string, JsonSchema & { ui?: Record<string, unknown> }>; required?: string[]; enum?: unknown[]; minimum?: number; maximum?: number; default?: unknown; description?: string; ui?: Record<string, unknown> }
 export interface ActionSpec { name: string; description: string; input_schema: JsonSchema; mutating: boolean; access?: Access; access_min?: Access; access_default?: Access; confirm?: boolean; check_action?: string; category?: string; ui?: { group?: string; widget?: string; unit?: string; label?: string; order?: number } }
 export interface Manifest { vendor: string; model: string; kind: string; description?: string; actions: ActionSpec[]; traits?: string[]; telemetry?: Channel[]; supports_scpi?: boolean; remote_screen?: { codec: string; width: number; height: number }; outputs?: false }
-export interface ContentItem { type: string; text?: string; data?: unknown; mime_type?: string }
+export interface ContentItem { type: string; text?: string; data?: unknown; mime_type?: string; name?: string }
 export interface DeviceDetail {
   device: { id: string; label: string; online: boolean; last_seen: string | null; connected_since: string | null; read_only: boolean; agent_version: string | null; gateway_id?: string | null };
   manifest: Manifest | null;

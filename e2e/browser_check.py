@@ -37,6 +37,10 @@ cfg += f'\n[[device]]\nid = "phone-browser"\ndriver = "sim_phone"\nkey = "{pkey}
 e2e.delete_device(b, csrf, "relay-browser")
 rkey = e2e.add_device(b, csrf, "relay-browser")
 cfg += f'\n[[device]]\nid = "relay-browser"\ndriver = "sim_relay"\nkey = "{rkey}"\n'
+# a simulated charger: the job panels (charge, programs, recordings)
+e2e.delete_device(b, csrf, "jobs-browser")
+jkey = e2e.add_device(b, csrf, "jobs-browser")
+cfg += f'\n[[device]]\nid = "jobs-browser"\ndriver = "sim_charger"\nkey = "{jkey}"\n[device.options]\nnoise = 0\ncharge_s = 8\nstep_s = 0.3\n'
 # a second simulated supply, with the optional parts of the panel: locked, Release STOP, OVP and OCP
 e2e.delete_device(b, csrf, "latch-browser")
 latkey = e2e.add_device(b, csrf, "latch-browser")
@@ -66,7 +70,7 @@ sesskey = e2e.add_device(b, csrf, "session-browser")
 recorder = subprocess.Popen([e2e.AGENT_PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "session_standin.py"), e2e.HUB.replace("http://", "ws://"), "session-browser", sesskey],
                             env=dict(os.environ, NO_PROXY="localhost,127.0.0.1"), stdout=subprocess.DEVNULL)
 try:
-    parts = {"PSU": "psu-browser", "LEVEL": "level-browser", "MIC": "mic-browser", "PHONE": "phone-browser", "SCREEN": "scope-screen", "UPDATE": "app-update", "RELAY": "relay-browser", "SESSION": "session-browser", "LATCH": "latch-browser"}
+    parts = {"PSU": "psu-browser", "LEVEL": "level-browser", "MIC": "mic-browser", "PHONE": "phone-browser", "SCREEN": "scope-screen", "UPDATE": "app-update", "RELAY": "relay-browser", "SESSION": "session-browser", "LATCH": "latch-browser", "JOBS": "jobs-browser"}
     # BENCHLINK_PARTS="PSU" or "LEVEL,MIC,...": only these parts, e.g. to run two halves side by side, each
     # on a hub of its own (default: all)
     only = [x for x in os.environ.get("BENCHLINK_PARTS", "").split(",") if x]
@@ -86,6 +90,7 @@ finally:
             e2e.delete_device(b, csrf, d["id"])
     e2e.delete_device(b, csrf, "psu-browser")
     e2e.delete_device(b, csrf, "latch-browser")
+    e2e.delete_device(b, csrf, "jobs-browser")
     e2e.delete_device(b, csrf, "level-browser")
     e2e.delete_device(b, csrf, "mic-browser")
     e2e.delete_device(b, csrf, "phone-browser")

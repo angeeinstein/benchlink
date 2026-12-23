@@ -4,6 +4,7 @@ from .base import ActionError, Driver, action
 from .camera import CameraDriver
 from .rigol_mho import RigolMhoDriver
 from .scpi_raw import ScpiRawDriver
+from .sim_charger import SimChargerDriver
 from .sim_psu import SimPsuDriver
 from .sim_microphone import SimMicrophoneDriver
 from .sim_phone import SimPhoneDriver
@@ -15,6 +16,7 @@ DRIVERS: dict[str, type[Driver]] = {
     "scpi_raw": ScpiRawDriver,
     "rigol_mho": RigolMhoDriver,
     "sim_psu": SimPsuDriver,
+    "sim_charger": SimChargerDriver,
     "camera": CameraDriver,
     "sim_sensors": SimSensorsDriver,
     "sim_microphone": SimMicrophoneDriver,

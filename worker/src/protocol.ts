@@ -49,6 +49,8 @@ export type ContentItem =
   | { type: "json"; data: JsonValue }
   | { type: "image"; mime_type: string; data: string }
   | { type: "audio"; mime_type: string; data: string }
+  /** A whole file (base64) with its name: a download in the dashboard; an AI agent gets its first lines. */
+  | { type: "file"; name: string; mime_type: string; data: string }
   /** A piece of a file for the dashboard (base64): never for AI agents, never kept in the history. */
   | { type: "data"; mime_type: string; data: string };
 
@@ -860,6 +862,35 @@ export function bytesToB64(bytes: Uint8Array): string {
   return btoa(s);
 }
 
+/** A file's name without anything that is a path or could hide what it is; "file" when nothing is left. */
+export function fileName(raw: unknown): string {
+  // eslint-disable-next-line no-control-regex
+  const n = (typeof raw === "string" ? raw : "").replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").replace(/[\\/:*?"<>|]/g, "_").replace(/^[.\s]+/, "").trim();
+  return Array.from(n).slice(0, 100).join("") || "file";
+}
+
+/** What an AI agent sees of a file: name, type, size and, of a text, its first lines. */
+const FILE_LINES = 30, FILE_CHARS = 4000;
+function fileText(it: { name: string; mime_type: string; data: string }): string {
+  const size = Math.floor((it.data.length * 3) / 4) - (it.data.endsWith("==") ? 2 : it.data.endsWith("=") ? 1 : 0);
+  const head = `File ${JSON.stringify(it.name)} (${it.mime_type}, ${size} bytes)`;
+  const whole = "a person can download the whole file in the dashboard";
+  if (!/^text\/|[/+]json$|[/+]xml$/.test(it.mime_type)) return `[${head}: ${whole}]`;
+  let start: string;
+  try {
+    // enough for the excerpt: a character has at most 4 bytes; a cut one at the end is dropped below
+    start = new TextDecoder().decode(b64ToBytes(it.data.slice(0, Math.ceil((FILE_CHARS * 4 + 4) / 3) * 4)));
+  } catch {
+    return `[${head}: its content is not valid base64]`;
+  }
+  const lines = start.split("\n");
+  let part = lines.slice(0, FILE_LINES).join("\n");
+  if (part.length > FILE_CHARS) part = part.slice(0, FILE_CHARS);
+  // everything was decoded and shown
+  if (size <= FILE_CHARS * 4 && part.length === start.length) return `${head}, complete:\n${part}`;
+  return `${head}. Only its beginning follows; ${whole}:\n${part}\n[… only the beginning of the file]`;
+}
+
 export function normalizeContent(raw: unknown): ContentItem[] {
   if (!Array.isArray(raw)) return [];
   const out: ContentItem[] = [];
@@ -873,6 +904,9 @@ export function normalizeContent(raw: unknown): ContentItem[] {
     } else if (i.type === "audio" && typeof i.data === "string") {
       const mime = typeof i.mime_type === "string" ? i.mime_type : "audio/wav";
       if (AUDIO_TYPES.has(mime)) out.push({ type: "audio", mime_type: mime, data: i.data });
+    } else if (i.type === "file" && typeof i.data === "string") {
+      const mime = typeof i.mime_type === "string" && /^[a-z]+\/[a-z0-9.+-]{1,80}$/.test(i.mime_type) ? i.mime_type : "application/octet-stream";
+      out.push({ type: "file", name: fileName(i.name), mime_type: mime, data: i.data });
     } else if (i.type === "data" && typeof i.data === "string") {
       out.push({ type: "data", mime_type: "application/octet-stream", data: i.data });
     }
@@ -931,7 +965,7 @@ export class ChunkAssembler {
     const items = (this.head.content as Record<string, unknown>[]).map((item) => {
       if (item.chunked !== true) return item;
       const { chunked: _c, ...rest } = item;
-      if (rest.type === "image" || rest.type === "audio" || rest.type === "data") return { ...rest, data: bytesToB64(all) };
+      if (rest.type === "image" || rest.type === "audio" || rest.type === "file" || rest.type === "data") return { ...rest, data: bytesToB64(all) };
       const text = new TextDecoder().decode(all);
       if (rest.type === "text") return { ...rest, text };
       if (rest.type === "json") {
@@ -965,6 +999,8 @@ export function toMcpContent(items: ContentItem[]): McpContent[] {
       const bytes = Math.floor((it.data.length * 3) / 4);
       if (bytes > MAX_AUDIO_BYTES) out.push({ type: "text", text: `[audio of ${bytes} bytes omitted: larger than ${MAX_AUDIO_BYTES}]` });
       else out.push({ type: "audio", data: it.data, mimeType: it.mime_type });
+    } else if (it.type === "file") {
+      out.push({ type: "text", text: fileText(it) });
     } else if (it.type === "data") {
       out.push({ type: "text", text: `[${Math.floor((it.data.length * 3) / 4)} bytes of a file omitted: a person can download it in the dashboard]` });
     }

@@ -393,6 +393,20 @@ def check_content(items: Any, chunked_ok: bool = False) -> list[Finding]:
                 out.append(("fail", f"{where}: audio data is not valid standard base64"))
             if it.get("mime_type", "audio/wav") not in AUDIO_MIME_TYPES:
                 out.append(("fail", f"{where}: mime_type {json.dumps(it.get('mime_type'))} is not an audio type the hub passes ({', '.join(sorted(AUDIO_MIME_TYPES))})"))
+        elif t == "file":
+            data = it.get("data")
+            if not isinstance(data, str):
+                out.append(("fail", f"{where}: file item without base64 'data' (the hub drops it)"))
+                continue
+            try:
+                base64.b64decode(data, validate=True)
+            except ValueError:
+                out.append(("fail", f"{where}: file data is not valid standard base64"))
+            name = it.get("name")
+            if not isinstance(name, str) or not name.strip() or len(name) > 100 or any(c in '\\/:*?"<>|' or ord(c) < 32 for c in name):
+                out.append(("note", f"{where}: file name {json.dumps(name)}: the hub changes a name that is empty, a path or longer than 100 characters"))
+            if not isinstance(it.get("mime_type"), str):
+                out.append(("note", f"{where}: file item without mime_type; an AI agent then does not see its first lines"))
         else:
             out.append(("fail", f"{where}: unknown content type {json.dumps(t)} (the hub drops it)"))
     return out

@@ -43,7 +43,7 @@ dependencies:
   benchlink:
     git: https://github.com/angeeinstein/benchlink.git
     path: firmware/benchlink
-    version: firmware-v0.8.0   # a tag: a newer library never changes your build unnoticed
+    version: firmware-v0.9.0   # a tag: a newer library never changes your build unnoticed
 ```
 
 Then `PRIV_REQUIRES benchlink` in your component's `CMakeLists.txt`, as below. To move to a newer
@@ -189,6 +189,7 @@ What the library does for you:
 - **Who asked**: `r.by().name()` ("Claude", or a person's login) for the device's own log. The hub has
   checked the access already; never decide anything on it.
 - **Answers**: `r.text(...)`, `r.json()["key"] = value`, `r.image(data, len)`, `r.largeText(...)`,
+  `r.file("run 12.csv", "text/csv", data, len)` (a download in the dashboard),
   `r.error("why")`. Large answers go out in chunks without copying (the data must stay valid
   until `send()` returns; between the chunks the library handles incoming messages, so an
   emergency stop is not held up by a long transfer). A handler that needs time calls

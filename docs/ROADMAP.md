@@ -67,7 +67,9 @@ A trait is a short, versioned agreement on a few action names, argument names an
 | `power_output/1` | `get_status` → `{outputs: [{id, enabled, v_set, i_set, v_meas, i_meas, mode: "CV"\|"CC"}]}`; `set_output {id, voltage_v?, current_a?, enabled?}` | power-supply panel with setpoints, output switch, CV/CC indicator |
 | `telemetry/1` | device streams measurements (section 3) | live charts, history, `get_telemetry` MCP tool |
 | `limits/1` | `get_limits`, `set_limits` (usually dashboard-only, section 2) | limits panel; shows limits next to setpoints |
-| `sequencer/1` | `load_sequence`, `run_sequence`, `stop_sequence`, `get_sequence_status`; the sequence format is the device's own `input_schema` | sequence editor (JSON with the device's schema), progress, stop |
+| `battery_charger/1` | `list_batteries`, `check_charge`, `start_charge`, `stop_charge`, `get_charge_status` (docs/traits/README.md) | charger panel: choose, check, start, progress, stop |
+| `sequencer/1` | `list_sequences`, `check_sequence`, `run_sequence`, `stop_sequence`, `get_sequence_status`, `get_sequence_results`; a program's format stays the device's own | programs panel: the same, and results as table and curve |
+| `recorder/1` | `list_recordings`, `start_recording`, `stop_recording`, `get_recording_csv` | recordings panel with download |
 | `waveform/1` | `get_waveform` with `summary`/`decimated` output as in `rigol_mho` | waveform plot (already on the control page) |
 | `screenshot/1` | `screenshot` returns one image | screen panel (already on the control page) |
 

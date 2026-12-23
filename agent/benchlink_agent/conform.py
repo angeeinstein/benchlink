@@ -39,6 +39,21 @@ from . import AGENT_VERSION, rules
 DEFAULT_PORT = 8799
 HELLO_TIMEOUT_S = 10.0
 RECONNECT_WAIT_S = 75.0
+#: The job traits of docs/traits/README.md: what the dashboard's panel needs.
+JOB_TRAITS = {
+    "battery_charger/1": {
+        "read": ("list_batteries", "check_charge", "get_charge_status"), "change": ("start_charge", "stop_charge"),
+        "check": "check_charge", "list": ("list_batteries", "batteries"), "status": "get_charge_status", "share": "soc",
+    },
+    "sequencer/1": {
+        "read": ("list_sequences", "check_sequence", "get_sequence_status"), "change": ("run_sequence", "stop_sequence"),
+        "check": "check_sequence", "list": ("list_sequences", "sequences"), "status": "get_sequence_status", "share": "progress",
+    },
+    "recorder/1": {
+        "read": ("list_recordings", "get_recording_csv"), "change": ("start_recording", "stop_recording"),
+        "list": ("list_recordings", "recordings"),
+    },
+}  # fmt: skip
 ESTOP_FAST_S = 2.0
 ESTOP_TIMEOUT_S = 10.0
 SLOW_ACTION_S = 0.5
@@ -229,7 +244,7 @@ class Pending:
                 continue
             item = {k: v for k, v in item.items() if k != "chunked"}
             try:
-                if item.get("type") in ("image", "audio"):
+                if item.get("type") in ("image", "audio", "file"):
                     item["data"] = base64.b64encode(data).decode()
                 elif item.get("type") == "text":
                     item["text"] = data.decode("utf-8")
@@ -841,8 +856,45 @@ class Conformance:
         if s.inexact_pings:
             r.add("note", "keepalive: ping format", f"send pings byte for byte as {PING_FRAME} so the hub answers without waking up; got {s.inexact_pings[0]}")
 
+    def _job_findings(self, trait: str, manifest: dict) -> list[rules.Finding]:
+        """The actions of a job trait, and the shape of the lists and the status that were read."""
+        t = JOB_TRAITS[trait]
+        acts = {a["name"]: a for a in manifest["actions"]}
+        out: list[rules.Finding] = []
+        for name in (*t["read"], *t["change"]):
+            if name not in acts:
+                out.append(("fail", f"{trait} needs the action '{name}'"))
+            elif acts[name]["mutating"] != (name in t["change"]):
+                out.append(("fail" if name in t["change"] else "note", f"'{name}' should {'' if name in t['change'] else 'not '}be mutating"))
+        start = acts.get(t["change"][0])
+        if t.get("check") and start and not start.get("check_action"):
+            out.append(("note", f"'{t['change'][0]}' does not name '{t['check']}' as its check_action; only the dashboard's panel runs it then"))
+        if trait == "battery_charger/1" and start and start.get("access", "normal") == "normal":
+            out.append(("note", "start_charge has access \"normal\": an AI agent may start a charge without being asked; the trait uses \"explicit\""))
+
+        def data(name: str):
+            p = self._answers.get(name)
+            return next((i.get("data") for i in p.content if isinstance(i, dict) and i.get("type") == "json"), None) if p is not None and p.ok else None
+
+        name, items = t["list"]
+        if (d := data(name)) is not None:
+            got = d.get(items) if isinstance(d, dict) else None
+            if not isinstance(got, list):
+                out.append(("fail", f"'{name}' should answer {{\"{items}\": [...]}}"))
+            elif any(not isinstance(i, dict) or not isinstance(i.get("id"), (str, int)) or not i.get("name") for i in got):
+                out.append(("fail", f"every entry of '{name}' needs an id and a name"))
+        if t.get("status") and (d := data(t["status"])) is not None:
+            if not isinstance(d, dict) or not isinstance(d.get("active"), bool) or not isinstance(d.get("text"), str):
+                out.append(("fail", f"'{t['status']}' needs active (true or false) and text"))
+            elif (v := d.get(t["share"])) is not None and not (rules.is_finite_number(v) and 0 <= v <= 1):
+                out.append(("fail", f"'{t['status']}': {t['share']} is a share from 0 to 1, not {json.dumps(v)}"))
+        return out
+
     def _trait_checks(self, manifest: dict) -> None:
-        """Conventions the device declares (docs/traits/README.md); for now camera/1."""
+        """Conventions the device declares (docs/traits/README.md): camera/1 and the jobs."""
+        for trait in JOB_TRAITS:
+            if trait in manifest.get("traits", []):
+                self.report.findings(f"trait {trait}", self._job_findings(trait, manifest), "actions and answers as agreed")
         if "camera/1" not in manifest.get("traits", []):
             return
         r = self.report

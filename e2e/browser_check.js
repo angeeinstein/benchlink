@@ -655,6 +655,84 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: ...also when none is left", await again("—"), await names());
     await page.unroute("**/dashboard/api/call", changed);
   }
+  // Jobs: charge a battery, run a program, record (docs/traits/README.md)
+  const jobs = process.env.BENCHLINK_JOBS_DEVICE;
+  if (jobs) {
+    const until = async (fn, ms = 10000) => { for (let t = 0; t < ms; t += 200) { if (await fn().catch(() => false)) return true; await page.waitForTimeout(200); } return false; };
+    const shot = async (loc, name) => { if (process.env.BENCHLINK_SCREENSHOTS) await loc.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/${name}.png` }); };
+    await until(async () => (await (await ctx.request.get(`${HUB}/dashboard/api/devices?id=${jobs}`)).json())[0]?.online, 20000);
+    await page.goto(`${HUB}/app/devices/${jobs}`);
+    const panel = (type) => page.locator(`.devpage [data-panel="${type}"]`);
+    const ch = panel("battery_charger"), sq = panel("sequencer"), rec = panel("recorder");
+    await ch.waitFor();
+    const battery = ch.locator('.jobform select[data-name="battery_id"]');
+    check("browser: the charger offers the stored batteries by name", await until(async () => (await battery.locator("option").allTextContents()).join("|") === "—|Drone pack 1|Car battery|E-bike pack"), await ch.textContent());
+    const start = ch.locator("button", { hasText: "Start charging" }), pmsg = ch.locator(".pmsg");
+    await start.click();
+    check("browser: ...without a battery it asks for one, and starts nothing", await until(async () => (await pmsg.textContent()).includes("Choose: Battery")) && await start.isVisible(), await ch.textContent());
+    let asked = "", answer = false;
+    const onAsk = (d) => { asked = d.message(); return answer ? d.accept() : d.dismiss(); };
+    page.on("dialog", onAsk);
+    await battery.selectOption({ label: "E-bike pack" });
+    await start.click();
+    check("browser: a charge that the check refuses is not offered", await until(async () => (await pmsg.textContent()).includes("above the hard limits")) && asked === "", asked + await pmsg.textContent());
+    await battery.selectOption({ label: "Drone pack 1" });
+    await ch.locator("button", { hasText: "Check" }).click();
+    check("browser: Check says what would happen", await until(async () => (await pmsg.textContent()).includes("Ready: 4 cells of NMC, to 16.80 V at 2.50 A")), await pmsg.textContent());
+    await shot(ch, "charger-ready");
+    await start.click();
+    check("browser: the question before a charge is the device's own sentence", await until(async () => asked.includes("4 cells of NMC, to 16.80 V at 2.50 A")), asked);
+    check("browser: ...No starts nothing", await start.isVisible() && (await ch.getAttribute("data-panel")) === "battery_charger" && (await ch.getAttribute("data-active")) === "false");
+    answer = true;
+    await start.click();
+    const stop = ch.locator("button", { hasText: "Stop charging" });
+    check("browser: a running charge shows phase, progress and Stop instead of the form", await until(async () => await stop.isVisible() && !(await start.isVisible()) && await ch.locator(".jobbar").isVisible() && /Constant (current|voltage)/.test(await ch.locator(".badge").textContent())), await ch.textContent());
+    check("browser: ...voltage, current and time left", await until(async () => /V\s*Voltage/.test(await ch.textContent()) && /about 0:0\dLeft/.test(await ch.textContent())), await ch.textContent());
+    await shot(ch, "charger-running");
+    check("browser: ...and the power panel says why its output is locked", await until(async () => (await panel("power_output").locator("[data-locked]").textContent()).includes("A charge controls the output"), 14000), await panel("power_output").textContent());
+    check("browser: the end is shown without a reload", await until(async () => (await ch.locator(".badge").textContent()) === "Done" && (await ch.textContent()).includes("Charged Drone pack 1") && await start.isVisible(), 20000), await ch.textContent());
+    await ch.locator("summary", { hasText: "Last charges" }).click();
+    check("browser: ...and in the battery's last charges", await until(async () => (await ch.locator(".jobrow").count()) === 1 && (await ch.locator(".jobrow").textContent()).includes("Charged Drone pack 1")), await ch.textContent());
+    await battery.selectOption({ label: "Car battery" });
+    check("browser: ...which follow the chosen battery", await until(async () => (await ch.locator(".jobrow").count()) === 0 && (await ch.textContent()).includes("None yet.")), await ch.textContent());
+    await battery.selectOption({ label: "—" });
+    check("browser: ...and without one ask for it", await until(async () => (await ch.textContent()).includes("Choose a battery first.")), await ch.textContent());
+    await battery.selectOption({ label: "Drone pack 1" });
+    check("browser: ...and come back", await until(async () => (await ch.locator(".jobrow").count()) === 1), await ch.textContent());
+    // a program
+    const program = sq.locator('.jobform select[data-name="sequence_id"]');
+    await until(async () => (await program.count()) === 1);
+    await program.selectOption({ label: "Sweep 0 to 10 V" });
+    asked = "";
+    await sq.locator("button", { hasText: "Run" }).click();
+    check("browser: a program asks with its own check", await until(async () => asked.includes("11 steps, at most 10.00 V")), asked);
+    check("browser: ...shows its step while it runs", await until(async () => /\d+ of 11Step/.test(await sq.textContent()) && await sq.locator("button", { hasText: "Stop program" }).isVisible()), await sq.textContent());
+    check("browser: ...and its results as a table and a curve", await until(async () => (await sq.locator("[data-results] tbody tr").count()) === 11 && (await sq.locator("[data-results] svg circle").count()) === 11, 20000), await sq.textContent());
+    await shot(sq, "program-results");
+    const [csv] = await Promise.all([page.waitForEvent("download"), sq.locator("button", { hasText: "Download CSV" }).click()]);
+    check("browser: ...and as a CSV", csv.suggestedFilename() === "Sweep 0 to 10 V.csv" && (await (await import("node:fs/promises")).readFile(await csv.path(), "utf8")).startsWith("Step,Setpoint (V),Voltage (V),Current (A)\r\n1,0,"), csv.suggestedFilename());
+    // a recording, downloaded under its name
+    await rec.locator('input[data-name="name"]').fill("Bench test");
+    await rec.locator("button", { hasText: "Start recording" }).click();
+    check("browser: a running recording shows its name and Stop", await until(async () => await rec.locator("button", { hasText: "Stop recording" }).isVisible() && (await rec.textContent()).includes("Bench test")), await rec.textContent());
+    await page.waitForTimeout(500);
+    await rec.locator("button", { hasText: "Stop recording" }).click();
+    const save = rec.locator('[data-download="r1"]');
+    check("browser: ...and is listed when it ended", await until(async () => await save.isVisible()), await rec.textContent());
+    await shot(rec, "recordings");
+    const [file] = await Promise.all([page.waitForEvent("download"), save.click()]);
+    const body = await (await import("node:fs/promises")).readFile(await file.path(), "utf8");
+    check("browser: a recording downloads under its name", file.suggestedFilename() === "Bench test.csv" && body.startsWith("t_s,voltage_v,current_a\r\n0.0,"), file.suggestedFilename() + " " + body.slice(0, 60));
+    // the same file from the generic action
+    const form = page.locator('form[data-action="get_recording_csv"]');
+    await form.evaluate((f) => { f.closest("details").open = true; });
+    await form.locator("input").focus(); // the list was empty when the page opened: it is read again now
+    check("browser: a list that was empty at first is offered once there is something", await until(async () => (await form.locator("select").count()) === 1), await form.textContent());
+    await form.locator("select").selectOption({ label: "Bench test" });
+    await form.locator("button[type=submit]").click();
+    check("browser: an action's file result has a name, a size and Download", await until(async () => (await form.locator('[data-file="Bench test.csv"] button').count()) === 1), await form.textContent());
+    page.off("dialog", onAsk);
+  }
   // App update card: a stand-in for the Android app's dashboard-only app_update (e2e/update_standin.py)
   const upd = process.env.BENCHLINK_UPDATE_DEVICE;
   if (upd) {
