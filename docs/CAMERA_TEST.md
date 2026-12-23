@@ -1,7 +1,8 @@
 # Testing a phone's cameras
 
 Two actions of the app's camera for finding out how a phone's cameras behave, without a new version of the app for
-every idea. They are for the time of testing and may go again; for pictures use `capture`.
+every idea, e.g. on a phone type nobody has tried yet. For pictures use `capture`: these two are marked `advanced`
+(docs/PROTOCOL.md section 3.1), so an AI agent gets only their names at first and the dashboard keeps them folded.
 
 ## camera_test
 
@@ -47,13 +48,15 @@ The answer: `steps` (when, how long, whether `until` was `met`), `pictures` (in 
 ## camera_tuning
 
 The limits telephoto lenses are used with in the app's own pictures, series and videos (docs/traits/README.md).
-Without arguments it tells them, `set` changes some, `reset: true` gives the normal ones back. They are kept in memory only: a new
-start of the app has the normal ones again. Results say `tuned: true` while they are not the normal ones.
+Without arguments it tells them, `set` changes some, `reset: true` gives the normal ones back. They are kept in memory only, and for
+3 hours after the last change (`normal_again_in_min`): then, or after a new start of the app, the normal ones hold again.
+Only phones with a telephoto lens have this action. Results say `tuned: true` while they are not the normal ones.
 
 | Limit | Normal | |
 |---|---|---|
-| `own_focus_ms` | 3500 | how long the lens may focus by itself |
-| `search_ms` | 3500 | how long a search asked for may take; 0: none |
+| `own_focus_ms` | 3500 | how long the lens may focus by itself, where no search is asked for at once |
+| `search_ms` | 5000 | how long a search asked for may take (a second one at most 3500); 0: none |
+| `from_near` | true | such a search starts at the nearest distance the lens says it can focus, then four times nearer; `false`: where the lens stands |
 | `blur_below` | 0.25 | a picture with a `sharpness` below is blurred; 0: not checked |
 | `pause_ms` | 30000 | how long the lens is not asked again after no focus |
 | `direct` | `auto` | `always`: the lens itself, also without a focus; `never`: by zoom only |

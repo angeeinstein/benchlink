@@ -60,6 +60,8 @@ class SharedCasesTest(unittest.TestCase):
                     self.assertEqual({a["name"]: a["access"] for a in m["actions"] if "access" in a}, e["access"])
                 if "access_min" in e:
                     self.assertEqual({a["name"]: a["access_min"] for a in m["actions"] if "access_min" in a}, e["access_min"])
+                if "advanced" in e:
+                    self.assertEqual([a["name"] for a in m["actions"] if a.get("advanced")], e["advanced"])
                 if "check_action" in e:
                     self.assertEqual({a["name"]: a["check_action"] for a in m["actions"] if "check_action" in a}, e["check_action"])
                 if "category" in e:

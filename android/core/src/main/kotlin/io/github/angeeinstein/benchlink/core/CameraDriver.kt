@@ -137,8 +137,8 @@ interface CameraSource {
     /** Runs the camera as [plan] says (feature "lab"; for testing, see [CameraPlan]). */
     suspend fun lab(camera: CameraInfo, rotation: Int, plan: CameraPlan): LabResult = throw UnsupportedOperationException("no camera tests here")
 
-    /** The limits telephoto lenses are used with (feature "lab"), set to [new] where given. */
-    fun tune(new: CameraTuning?): CameraTuning = throw UnsupportedOperationException("no camera tests here")
+    /** The limits telephoto lenses are used with (feature "lab"), set to [new] where given; [TuningFor.now] tells them. */
+    fun tune(new: CameraTuning?): TuningFor = throw UnsupportedOperationException("no camera tests here")
 }
 
 /**
@@ -255,7 +255,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                     shotProperties(this)
                     if ("series" in source.features) {
                         putJsonObject("count") { put("type", "integer"); put("minimum", 1); put("maximum", MAX_SERIES); put("description", "several pictures in one answer (a display over time)") }
-                        putJsonObject("interval_s") { put("type", "number"); put("minimum", 0); put("maximum", 60); put("description", "seconds between them (default 2); count × interval_s plus about 2 s each (up to 5 s with the exposure by hand, up to 18 s with a telephoto lens that finds no focus: give focus_m) must fit timeout_ms") }
+                        putJsonObject("interval_s") { put("type", "number"); put("minimum", 0); put("maximum", 60); put("description", "seconds between them (default 2); count × interval_s plus about 2 s each (up to 5 s with the exposure by hand, up to 25 s with a telephoto lens that finds no focus: give focus_m) must fit timeout_ms") }
                     }
                 }
                 put("additionalProperties", false)
@@ -269,7 +269,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             "Watch part of the picture (crop: e.g. an instrument's display or an LED) and answer when it changes, " +
                 "with a picture of that moment (cropped as asked): the phone compares small frames itself, so nothing " +
                 "needs to be fetched while waiting. Without a change within timeout_s: changed false and a picture of " +
-                "the end. Pass timeout_ms of at least timeout_s × 1000 + 35000. Focus and exposure as in capture.",
+                "the end. Pass timeout_ms of at least timeout_s × 1000 + 50000. Focus and exposure as in capture.",
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
@@ -524,6 +524,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             },
             access = "explicit",
             accessMin = "normal",
+            advanced = true,
             ui = buildJsonObject { put("group", "Camera test") },
         )) { a ->
             val (name, cam) = cameraOf(a)
@@ -534,26 +535,30 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 ?: throw ActionException("the camera did not finish within ${plan.limitMs / 1000} s")
             got.pictures.map { Protocol.image(it, mime(it)) } + Protocol.jsonContent(JsonObject(mapOf<String, kotlinx.serialization.json.JsonElement>("camera" to JsonPrimitive(name)) + got.report))
         }
-        action(ActionSpec(
+        // only telephoto lenses have such limits
+        if (cameras.values.any { it.zoom != null }) action(ActionSpec(
             "camera_tuning",
             "For testing: the limits telephoto lenses are used with in this app's pictures and videos. Without anything it tells them; set changes some, " +
-                "reset: true gives the normal ones back. Kept until the app starts anew; pictures say tuned: true meanwhile.",
+                "reset: true gives the normal ones back. Kept for ${TuningFor.KEEP_MS / 3_600_000} hours after the last change, or until the app starts anew; pictures say tuned: true meanwhile.",
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
-                    putJsonObject("set") { put("type", "object"); put("description", "own_focus_ms, search_ms (0: no second search), blur_below (0: not checked), pause_ms, direct (${CameraTuning.DIRECT.joinToString(", ")}), near (true/false), keys ({Android's setting: value} on every request to the lens itself)") }
+                    putJsonObject("set") { put("type", "object"); put("description", "own_focus_ms, search_ms (0: no search is asked for), from_near (true/false), blur_below (0: not checked), pause_ms, direct (${CameraTuning.DIRECT.joinToString(", ")}), near (true/false), keys ({Android's setting: value} on every request to the lens itself)") }
                     putJsonObject("reset") { put("type", "boolean") }
                 }
                 put("additionalProperties", false)
             },
             mutating = true,
+            advanced = true,
             ui = buildJsonObject { put("group", "Camera test") },
         )) { a ->
-            val from = if ((a["reset"] as? JsonPrimitive)?.booleanOrNull == true) CameraTuning() else source.tune(null)
+            val from = if ((a["reset"] as? JsonPrimitive)?.booleanOrNull == true) CameraTuning() else source.tune(null).now
             val new = when (val s = a["set"]) { null, kotlinx.serialization.json.JsonNull -> from; is JsonObject -> from.with(s); else -> throw ActionException("set must be an object") }
             for ((k, v) in new.keys) CameraSettings.check(k, v, lit.isNotEmpty())
-            val now = try { source.tune(new) } catch (e: IllegalArgumentException) { throw ActionException(e.message ?: "not possible") }
-            buildJsonObject { put("limits", now.json()); put("normal", CameraTuning().json()); put("tuned", now != CameraTuning()) }
+            // only asked: how long they are kept stays as it is
+            val changes = (a["reset"] as? JsonPrimitive)?.booleanOrNull == true || (a["set"] as? JsonObject)?.isNotEmpty() == true
+            val kept = try { source.tune(new.takeIf { changes }) } catch (e: IllegalArgumentException) { throw ActionException(e.message ?: "not possible") }
+            buildJsonObject { put("limits", kept.now.json()); put("normal", CameraTuning().json()); put("tuned", kept.now != CameraTuning()); kept.leftMs?.let { put("normal_again_in_min", (it + 59_999) / 60_000) } }
         }
     }
 
@@ -950,7 +955,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     companion object {
         const val MAX_SIDE = 4096
         const val MAX_SERIES = 10
-        const val MAX_WATCH_S = 265.0 // and 35 s for the camera's start and the last picture: the hub waits 300 s at most
+        const val MAX_WATCH_S = 250.0 // and 50 s for the camera's start and the last picture: the hub waits 300 s at most
         const val MAX_DELAY_S = 30.0
         fun cropSchema(text: String) = buildJsonObject {
             put("type", "object")

@@ -159,7 +159,7 @@ shows after each change while debugging.
 | `get_info` | normal, not mutating | none | `{"cameras": [{"id", "name"}], "default_size": [w, h], "light": bool, "zoom": bool}` |
 | `set_light` (optional, only where a camera has a light) | normal, mutating | `on`, `camera`? | `{"light": bool, "camera"}`; stays so until switched again; `emergency_stop` switches it off |
 | `measure_flicker` (optional: a camera with exposure by hand) | as `capture` | `camera`?, `crop`?, `exposure_ms`?, `known_hz`? (calibrate) | `{"flicker", "frequency_hz"?, "error_hz"?, "flicker_percent"?, "duty_percent"?, "period"?, "range_hz", "notes"?, ...}` (below) |
-| `wait_for_change` (optional: a phone's camera) | as `capture` | `timeout_s`? (1–265, default 60; `timeout_ms` = `timeout_s` × 1000 + 35000), `sensitivity_percent`?, `level`?, and `capture`'s `crop`, `focus_m`, `exposure_ev`, `width`, `height`, `camera` | one `image` of the moment it changed (or of the end), and `{"changed", "after_s", "changed_percent"?}` |
+| `wait_for_change` (optional: a phone's camera) | as `capture` | `timeout_s`? (1–250, default 60; `timeout_ms` = `timeout_s` × 1000 + 50000), `sensitivity_percent`?, `level`?, and `capture`'s `crop`, `focus_m`, `exposure_ev`, `width`, `height`, `camera` | one `image` of the moment it changed (or of the end), and `{"changed", "after_s", "changed_percent"?}` |
 
 Optional arguments of `capture` where the camera offers them (a phone's camera, for watching an
 instrument's display): `crop` `{x, y, w, h}` (part of the picture as shown, fractions 0..1; taken
@@ -193,9 +193,12 @@ In dim light a lens can say it is in focus while its picture is a blur. So the a
 focus; sharp pictures have 0.3 and more). A blurred one counts as no focus found. Of the lens's own picture and the one
 by zoom the sharper is kept, as a plain wall never looks sharp. A video is looked at afterwards, `lens_note` says if it is blurred.
 A `focus_m` nearer than the lens says it can focus is tried all the same (not for videos): some lenses can.
-`lens_note` says why the lens was not used directly, and how far its focus got. Where the lens keeps
-searching or gives up, the app first asks it for one more search and holds what that finds;
-`lens_note` then says that too, and the focus stays there while the camera runs.
+From far away such a lens can miss a near thing altogether. So for a picture or a video the app moves it to the nearest
+distance it says it can focus, asks for a search from there, and if that finds nothing sharp for one from four times
+nearer. A picture is taken with what was found; in a video the lens then focuses by itself again. A series and other
+running frames begin with the lens's own focus, and get such a search only where that keeps searching, gives up or is
+blurred; the focus then stays there while the camera runs. `lens_note` says why the lens was not used directly, how far
+its focus got, and when a first search was not enough.
 
 `measure_flicker` tells how fast a light flickers, far faster than the camera's frames: the sensor
 reads its rows one after the other, so a flickering light makes stripes, and the time per row (which

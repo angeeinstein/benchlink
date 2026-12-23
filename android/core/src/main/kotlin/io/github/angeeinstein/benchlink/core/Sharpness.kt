@@ -11,6 +11,9 @@ class Sharpness(val value: Double, val contrast: Double) {
     /** Certainly out of focus: [value] under [below]. */
     fun blurred(below: Double = BELOW) = contrast >= LEAST && value < below
 
+    /** Certainly in focus: [value] is not under [below], and there is something to tell it by. */
+    fun sharp(below: Double = BELOW) = contrast >= LEAST && value >= below
+
     /**
      * Whether a picture is worth more than [other] of the same thing. Without contrast of its own its value is only that
      * of its noise: such a one is no better than one that shows something.

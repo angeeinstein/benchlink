@@ -37,6 +37,9 @@ class SharpnessTest {
 
     @Test fun ofAPlainWallNothingIsSaid() {
         assertFalse(of { _, _ -> 90 }.blurred())
+        assertFalse(of { _, _ -> 90 }.sharp())
+        assertTrue(of(picture(0)).sharp())
+        assertFalse(of(picture(30)).sharp())
         assertFalse(of { x, _ -> 90 + x / 200 }.blurred())
     }
 

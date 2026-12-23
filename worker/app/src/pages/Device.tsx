@@ -329,12 +329,15 @@ function Telemetry({ id, channels, latest }: { id: string; channels: { name: str
   );
 }
 
+const ADVANCED = "Advanced: testing and service";
+
 // -- actions: grouped forms ---------------------------------------------------------------------------
 function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string; actions: ActionSpec[]; covered: Set<string>; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult, inline?: boolean) => void }) {
   const groups = useMemo(() => {
     const g = new Map<string, ActionSpec[]>();
-    const grouped = actions.some((a) => a.ui?.group);
-    for (const a of actions) { const k = grouped ? a.ui?.group ?? "Other" : a.mutating ? "Changes the instrument" : "Read / measure"; if (!g.has(k)) g.set(k, []); g.get(k)!.push(a); }
+    const grouped = actions.some((a) => a.ui?.group && !a.advanced);
+    // what is for testing and service comes last, folded
+    for (const a of [...actions].sort((x, y) => +!!x.advanced - +!!y.advanced)) { const k = a.advanced ? ADVANCED : grouped ? a.ui?.group ?? "Other" : a.mutating ? "Changes the instrument" : "Read / measure"; if (!g.has(k)) g.set(k, []); g.get(k)!.push(a); }
     for (const list of g.values()) list.sort((x, y) => (x.ui?.order ?? 0) - (y.ui?.order ?? 0));
     return [...g.entries()];
   }, [actions]);
@@ -351,7 +354,7 @@ function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string
       {groups.map(([g, list]) => {
         const inPanel = list.every((a) => covered.has(a.name));
         return (
-          <details class="group" open={!inPanel}>
+          <details class="group" open={!inPanel && g !== ADVANCED}>
             <summary>{g} <span class="mut">({list.length}){inPanel ? " · also in Controls" : ""}</span></summary>
             {list.map((a) => <ActionForm key={a.name + " " + JSON.stringify(a.input_schema ?? {})} id={id} a={a} actions={actions} online={online} readOnly={readOnly} onRun={onRun} />)}
           </details>

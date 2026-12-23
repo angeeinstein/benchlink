@@ -32,6 +32,7 @@ import io.github.angeeinstein.benchlink.core.CameraInfo
 import io.github.angeeinstein.benchlink.core.CameraManual
 import io.github.angeeinstein.benchlink.core.CameraPlan
 import io.github.angeeinstein.benchlink.core.CameraTuning
+import io.github.angeeinstein.benchlink.core.TuningFor
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Crop
 import io.github.angeeinstein.benchlink.core.DirectLens
@@ -45,6 +46,7 @@ import io.github.angeeinstein.benchlink.core.SheetLayout
 import io.github.angeeinstein.benchlink.core.VideoMode
 import io.github.angeeinstein.benchlink.core.VideoTaken
 import io.github.angeeinstein.benchlink.core.LensSearch
+import io.github.angeeinstein.benchlink.core.SearchFrom
 import io.github.angeeinstein.benchlink.core.Settling
 import io.github.angeeinstein.benchlink.core.Sharpness
 import io.github.angeeinstein.benchlink.core.Shot
@@ -333,6 +335,14 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
     private class Way(val ch: CameraCharacteristics, val lens: String? = null, val lensCh: CameraCharacteristics = ch, val search: Boolean = true, @Volatile var note: String? = null) {
         /** How the lens focuses: [note] says so where it took more than the camera's own way. */
         @Volatile var focus = Focus.CONTINUOUS
+        /** Where the lens stands (dioptres) before a search. */
+        @Volatile var from = 0f
+        /** A search is asked for at once, without waiting for what the lens finds by itself. */
+        @Volatile var atOnce = false
+        /** After that search the lens focuses by itself again. */
+        @Volatile var follows = false
+        /** Its frames are looked at while it gets ready (a video's are not). */
+        @Volatile var looks = true
         /** The camera's report on the frames before a video. */
         @Volatile var seen: CaptureResult? = null
         /** To be tried at a distance nearer than the lens says it can focus. */
@@ -363,8 +373,8 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
         }
     }
 
-    /** By itself all the time; or one search asked for ([START] on a single request), then held. */
-    private enum class Focus { CONTINUOUS, START, HOLD }
+    /** By itself all the time; or standing at [Way.from]; or one search asked for ([START] on a single request), then held. */
+    private enum class Focus { CONTINUOUS, STAND, START, HOLD }
 
     /** The lens itself delivers, but not sharp: too near for it, or too dark, or nothing to focus on. */
     private class NoFocus(how: String) : IOException("the lens found no focus ($how)") {
@@ -439,6 +449,10 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
         if (!can(lens)) return by(Way(ch, note = "the lens itself does not offer this size or frame rate"))
         val own: Way = lens
         own.near = near
+        // frames that are watched can wait for the lens's own focus: they are looked at all the time
+        own.atOnce = kind != "frames"
+        own.follows = kind == "video"
+        own.looks = kind != "video"
         if (limits.direct == "never") return by(Way(ch, note = "not asked directly (camera_tuning)"))
         if (limits.direct == "always") return by(own)
         return direct.first("${camera.key}:$kind" + if (near) nearKey(shot) else "", ::nowMs, shot.focusM != null && !near, { by(own) }, { e ->
@@ -477,17 +491,25 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
 
     /**
      * Sees to it that the lens itself is sharp, or fails. A long lens can search on and on, or give up, or say in dim
-     * light that it is sharp when it is not: then one search is asked for and what it finds is held. [again] repeats the request, [once] sends it a single time;
+     * light that it is sharp when it is not, above all for near things: so searches are asked for that start near
+     * ([SearchFrom]), at once for a picture or a video, else where its own focus was not good; what one finds is held. [again] repeats the request, [once] sends it a single time;
      * [slowMs]: how long its exposure is.
      */
     private suspend fun ownFocus(camera: CameraInfo, way: Way, shot: Shot, newest: Newest, slowMs: Double, again: () -> Unit, once: () -> Unit) {
         // by zoom it was no sharper a short while ago
-        if (way.lens == null || plain[camera.key + if (way.near) nearKey(shot) else ""]?.let { nowMs() < it } == true) return
+        if (way.lens == null) return
+        // that was found with pictures: a video is not compared
+        val asItIs = !way.follows && plain[camera.key + if (way.near) nearKey(shot) else ""]?.let { nowMs() < it } == true
+        // a picture gets its search all the same, or it would be worse than the one before
+        if (asItIs && (shot.focusM != null || !way.atOnce)) return
         try {
             focusOrFail(way, shot, newest, slowMs, again, once)
         } catch (e: NoFocus) {
-            if (tuning.direct != "always") throw e
-            way.note = e.message
+            if (tuning.direct != "always" && !asItIs) throw e
+            // asked twice for a picture: the first answer says more
+            way.note = way.note ?: e.message
+            // not to stay where the last search ended
+            if (way.follows && way.focus != Focus.CONTINUOUS) follow(way, newest, again)
         }
     }
 
@@ -496,29 +518,87 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
             if (way.near && blurred(way)) throw NoFocus("blurred at focus_m, which is nearer than the lens says it can focus")
             return
         }
-        val r = newest.result ?: return
-        if (!r.focusing && !r.unfocused && !blurred(way)) return
         val limits = tuning
-        val how = "${if (r.focusing) "still searching" else if (r.unfocused) "it gave up" else "it says it is sharp, but the picture is blurred,"}${r.standsAt}"
-        val can = way.lensCh.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.contains(CaptureRequest.CONTROL_AF_MODE_AUTO) == true
+        val modes = way.lensCh.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
         // a search needs many frames
-        if (way.focus != Focus.CONTINUOUS || !can || slowMs > 200 || limits.searchMs <= 0) throw NoFocus(how)
+        val can = way.focus == Focus.CONTINUOUS && CaptureRequest.CONTROL_AF_MODE_AUTO in modes && slowMs <= 200 && limits.searchMs > 0 && CaptureRequest.CONTROL_AF_MODE.name !in limits.keys
+        val starts = if (can && limits.fromNear && CaptureRequest.CONTROL_AF_MODE_OFF in modes) SearchFrom.of(way.lensCh.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.toDouble()).let { if (limits.near) it else it.take(1) } else emptyList()
+        var how = ""
+        // a lens that does not tell how its focus is could not tell the end of a search either
+        if (!way.atOnce || starts.isEmpty() || newest.result?.get(CaptureResult.CONTROL_AF_STATE) == null) {
+            if (way.atOnce && way.focus == Focus.CONTINUOUS) rest(way, newest, System.nanoTime(), 500, limits.ownFocusMs)
+            val r = newest.result ?: return
+            if (!r.focusing && !r.unfocused && !blurred(way)) return
+            how = "${if (r.focusing) "still searching" else if (r.unfocused) "it gave up" else "it says it is sharp, but the picture is blurred,"}${r.standsAt}"
+            if (!can) throw NoFocus(how)
+        }
+        for ((i, from) in starts.ifEmpty { listOf(null) }.withIndex()) {
+            // the second one is for what is very near, which it finds soon: the picture has to come in time
+            val missed = search(way, newest, from, if (i == 0) limits.searchMs else minOf(limits.searchMs, 3500), limits.blurBelow > 0, again, once)
+            if (missed == null) {
+                if (how.isNotEmpty()) way.note = "focused in another search ($how before)"
+                Log.i("benchlink.$deviceId", "lens ${way.lens}: focused${newest.result?.standsAt.orEmpty()}, searched from ${from?.let { metres(it.toFloat()) } ?: "where it stood"}${if (how.isEmpty()) "" else "; before: $how"}")
+                // a video's focus is to follow what moves, from here on; where the lens then loses the thing it is held
+                if (way.follows && !follow(way, newest, again)) {
+                    val lost = search(way, newest, from, minOf(limits.searchMs, 3500), limits.blurBelow > 0, again, once)
+                    if (lost != null) throw NoFocus("lost when the lens focused by itself; $lost")
+                    way.note = "the focus is held: the lens lost it when it focused by itself"
+                }
+                return
+            }
+            how += (if (how.isEmpty()) "" else "; ") + (from?.let { "searched from ${metres(it.toFloat())}: " } ?: "asked to search again: ") + missed
+        }
+        throw NoFocus(how)
+    }
+
+    /** The lens focuses by itself again: whether it is still in focus then. */
+    private suspend fun follow(way: Way, newest: Newest, again: () -> Unit): Boolean {
+        way.focus = Focus.CONTINUOUS
+        again()
+        val start = System.nanoTime()
+        // the frames on their way still tell of the search
+        while (newest.result?.get(CaptureResult.CONTROL_AF_MODE).let { it == null || it == CaptureResult.CONTROL_AF_MODE_AUTO } && System.nanoTime() - start < 1_000_000_000L) way.pause(50)
+        rest(way, newest, System.nanoTime(), 500, 1000)
+        return newest.result?.let { it.focusing || it.unfocused } != true
+    }
+
+    /** One focus search, starting at [from] (dioptres; null: where the lens stands), and its focus held: null, or why the lens is not sharp now. */
+    private suspend fun search(way: Way, newest: Newest, from: Double?, limitMs: Long, judged: Boolean, again: () -> Unit, once: () -> Unit): String? {
+        if (from != null) {
+            way.from = from.toFloat()
+            way.focus = Focus.STAND
+            again()
+            val start = System.nanoTime()
+            var there = 0L
+            // until the lens stands there, and the brightness has settled, which the search needs; some report neither
+            while (System.nanoTime() - start < 1_000_000_000L) {
+                way.pause(50)
+                val r = newest.result ?: continue
+                if (r.get(CaptureResult.CONTROL_AF_MODE) != CaptureResult.CONTROL_AF_MODE_OFF || r.get(CaptureResult.LENS_STATE) == CaptureResult.LENS_STATE_MOVING) { there = 0; continue }
+                if (there == 0L) there = System.nanoTime()
+                if (System.nanoTime() - there >= 150_000_000L && r.get(CaptureResult.CONTROL_AE_STATE) != CaptureResult.CONTROL_AE_STATE_SEARCHING) break
+            }
+        }
+        // the end of a search before this one is not that of this one
+        var begun = newest.result?.searched == null
         way.focus = Focus.HOLD
         again()
         way.focus = Focus.START
         try { once() } finally { way.focus = Focus.HOLD }
         val start = System.nanoTime()
-        // these two states only follow a search that was asked for
-        while (newest.result?.let { it.searched == null } != false && System.nanoTime() - start < limits.searchMs * 1_000_000) way.pause(50)
+        while (System.nanoTime() - start < limitMs * 1_000_000) {
+            if (newest.result?.searched == null) begun = true else if (begun) break
+            way.pause(50)
+        }
         val ms = (System.nanoTime() - start) / 1_000_000
         val end = newest.result
-        if (end?.searched != true) throw NoFocus("$how; asked to search again: ${if (end?.searched == false) "nothing found" else "no end (focus mode ${end?.get(CaptureResult.CONTROL_AF_MODE)}, state ${end?.get(CaptureResult.CONTROL_AF_STATE)})"} after $ms ms${end?.standsAt.orEmpty()}")
         // judged by frames taken since
         val found = System.nanoTime()
-        while (limits.blurBelow > 0 && way.sharpAt < found + 200_000_000L && System.nanoTime() - found < 1_000_000_000L) way.pause(50)
-        if (blurred(way)) throw NoFocus("$how; asked to search again: it says it is sharp${end.standsAt}, but the picture is still blurred")
-        way.note = "focused in a second search ($how before)"
-        Log.i("benchlink.$deviceId", "lens ${way.lens}: ${way.note}, $ms ms")
+        while (way.looks && judged && way.sharpAt < found + 200_000_000L && System.nanoTime() - found < 1_000_000_000L) way.pause(50)
+        // no end in time, but in focus as the frames show
+        val seen = judged && way.sharpAt >= found && end?.searched == null && way.sharp?.sharp(tuning.blurBelow) == true
+        if (!seen && (!begun || end?.searched != true)) return "${if (begun && end?.searched == false) "nothing found" else "no end (focus mode ${end?.get(CaptureResult.CONTROL_AF_MODE)}, state ${end?.get(CaptureResult.CONTROL_AF_STATE)})"} after $ms ms${end?.standsAt.orEmpty()}"
+        return if (blurred(way)) "it says it is sharp${end?.standsAt.orEmpty()}, but the picture is blurred" else null
     }
 
     private fun metres(dioptres: Float) = "${Math.round(100 / dioptres) / 100.0} m"
@@ -534,7 +614,8 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
         // the lens itself needs the zoom too: focus and exposure are then worked out for what it sees
         if (camera.zoom != null && Build.VERSION.SDK_INT >= 30) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomOf(camera, way).toFloat())
         if (shot.focusM == null && way.focus != Focus.CONTINUOUS) {
-            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+            b.set(CaptureRequest.CONTROL_AF_MODE, if (way.focus == Focus.STAND) CaptureRequest.CONTROL_AF_MODE_OFF else CaptureRequest.CONTROL_AF_MODE_AUTO)
+            if (way.focus == Focus.STAND) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, way.from)
             if (way.focus == Focus.START) b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
         }
         shot.focusM?.let { m ->
@@ -604,7 +685,7 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
                 if (System.nanoTime() - start > (2500 + 3 * slowMs) * 1e6) throw IOException(if (newest.result == null) "no frame of its own" else "a report, but no picture")
                 way.pause(50)
             }
-            rest(way, newest, start, 500, tuning.ownFocusMs)
+            if (!way.atOnce || shot.focusM != null) rest(way, newest, start, 500, tuning.ownFocusMs)
             ownFocus(camera, way, shot, newest, slowMs, again, once)
             Log.i("benchlink.$deviceId", "camera ${camera.name}: pictures directly from its lens ${way.lens}")
             return false
@@ -1011,18 +1092,18 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
     override suspend fun lab(camera: CameraInfo, rotation: Int, plan: CameraPlan): LabResult =
         io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock { PhoneLab(this).run(camera, rotation, plan) } }
 
-    override fun tune(new: CameraTuning?): CameraTuning {
-        if (new != null && new != tuning) {
+    override fun tune(new: CameraTuning?): TuningFor {
+        if (new != null) {
             // a wrong name or value now, not at the next picture
             for (c in cameras().filter { it.zoom != null }) {
                 val ch = mgr.getCameraCharacteristics(c.id)
                 for ((k, v) in new.keys) CameraKeys.check(ch, k, v)
             }
-            tuning = new
+            limits.set(new)
             direct.forgetAll()
             plain.clear()
         }
-        return tuning
+        return limits
     }
 
     /** The request an exposure by hand works with is a video's; else a preview's, as ever. */
@@ -1748,8 +1829,9 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
         private val direct = DirectLens { tuning.pauseMs }
         /** Until when (ms) a telephoto camera's own pictures are taken as they are, blurred or not: by zoom they were no sharper. */
         private val plain = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        /** The limits a telephoto lens is used with, until the app starts anew (camera_tuning). */
-        @Volatile private var tuning = CameraTuning()
+        /** The limits a telephoto lens is used with (camera_tuning changes them for a while). */
+        private val limits = TuningFor { android.os.SystemClock.elapsedRealtime() }
+        private val tuning get() = limits.now
 
         /** This report as [lens] itself gives it (null: the camera's). */
         @Suppress("DEPRECATION") // its successor came with Android 12

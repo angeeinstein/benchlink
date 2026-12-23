@@ -5,6 +5,14 @@ import kotlin.test.assertEquals
 
 /** Which lenses behind a phone's camera are telephoto lenses, and the zoom that reaches them. */
 class LensesTest {
+    @Test
+    fun `a focus search starts where the lens can just focus, then nearer`() {
+        assertEquals(listOf(1.25, 5.0), SearchFrom.of(1.25))
+        assertEquals(listOf(4.0, 10.0), SearchFrom.of(4.0))
+        assertEquals(listOf(12.0), SearchFrom.of(12.0))
+        for (none in listOf(null, 0.0, -1.0, Double.NaN)) assertEquals(emptyList(), SearchFrom.of(none))
+    }
+
     private val main = Lens("0", 6.3, 9.8, 7.3)
     private val wide = Lens("2", 2.2, 5.6, 4.2)
     private val same = Lens("5", 6.3, 9.8, 7.3)

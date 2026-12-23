@@ -33,6 +33,8 @@ class ActionSpec:
     check_action: str | None = None
     #: What the action uses (camera, microphone, sensors, location): the owner sets access per category.
     category: str | None = None
+    #: For testing or service, not everyday use: listed by name only for AI agents, folded in the dashboard.
+    advanced: bool = False
 
     def manifest_entry(self) -> dict:
         entry = {
@@ -54,6 +56,8 @@ class ActionSpec:
             entry["concurrent"] = True
         if self.check_action:
             entry["check_action"] = self.check_action
+        if self.advanced:
+            entry["advanced"] = True
         if self.category:
             entry["category"] = self.category
         if self.ui:
@@ -77,6 +81,7 @@ def action(
     category: str | None = None,
     concurrent: bool = False,
     check_action: str | None = None,
+    advanced: bool = False,
 ):
     """Decorator marking a driver method as a manifest action.
 
@@ -93,6 +98,8 @@ def action(
     driver's own `category`. The owner sets access per category in the dashboard.
     check_action: the name of a reading action with the same arguments. The dashboard runs it first and
     shows its text in the question; when it fails, the action is not offered.
+    advanced: for testing or service, not everyday use: AI agents get only its name at first, and the
+    dashboard keeps it folded.
     concurrent: it may run beside another action, e.g. one that waits for minutes. Its method must
     not use an instrument connection in the middle of what another action does there.
     """
@@ -116,6 +123,7 @@ def action(
             category=category,
             concurrent=concurrent,
             check_action=check_action,
+            advanced=advanced,
         )
         return fn
 

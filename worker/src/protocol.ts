@@ -97,6 +97,8 @@ export interface ActionSpec {
   history?: boolean;
   /** The device runs it beside another action (a long wait, a status): sent at once, outside the queue. */
   concurrent?: boolean;
+  /** For testing or service, not everyday use: AI agents get only its name at first, the dashboard keeps it folded. */
+  advanced?: boolean;
   /** What the action uses (camera, microphone, sensors, location): the owner sets access per category. */
   category?: string;
   /** Arguments that make it use another category too (argument -> category): see withUses. */
@@ -242,6 +244,7 @@ export function validateManifest(raw: unknown): Manifest {
     if (act.confirm === true) spec.confirm = true;
     if (act.history === true) spec.history = true;
     if (act.concurrent === true && name !== "emergency_stop") spec.concurrent = true; // a stop always goes out at once
+    if (act.advanced === true && name !== "emergency_stop") spec.advanced = true;
     // emergency_stop belongs to no category: it is always allowed
     if (name !== "emergency_stop" && typeof act.category === "string" && CATEGORY_RE.test(act.category)) spec.category = act.category;
     if (name !== "emergency_stop" && act.uses && typeof act.uses === "object" && !Array.isArray(act.uses)) {

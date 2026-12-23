@@ -46,6 +46,17 @@ function briefAction(a: ActionSpec): Record<string, unknown> {
   };
 }
 
+/** What describe_device lists at first, and what it says about the actions it leaves out (advanced). */
+export function listed(actions: ActionSpec[]): { actions: ActionSpec[]; note: string } {
+  const more = actions.filter((a) => a.advanced).map((a) => a.name);
+  return {
+    actions: actions.filter((a) => !a.advanced),
+    note: more.length
+      ? `Not listed, as they are for testing and service and not for everyday use: ${more.join(", ")}. Only when the user asks for such a test, or when the normal actions do not do on this device: describe_device(device_id, actions: [...]) tells what they do.`
+      : "",
+  };
+}
+
 const deviceIdSchema = z.string().regex(DEVICE_ID_RE).describe("Device id, as returned by list_devices");
 
 export function createServer(env: Env): McpServer {
@@ -103,7 +114,8 @@ export function createServer(env: Env): McpServer {
           ...(unknown.length ? { unknown_actions: unknown, available: actions.map((a) => a.name) } : {}),
         });
       }
-      const brief = actions.length > FULL_ACTIONS;
+      const { actions: usual, note: more } = listed(actions);
+      const brief = usual.length > FULL_ACTIONS;
       return json({
         device_id,
         vendor: s.manifest.vendor,
@@ -116,9 +128,10 @@ export function createServer(env: Env): McpServer {
         supports_scpi: s.manifest.supports_scpi,
         ...(s.manifest.traits ? { traits: s.manifest.traits } : {}),
         ...(s.manifest.telemetry ? { telemetry_channels: s.manifest.telemetry } : {}),
-        actions: brief ? actions.map(briefAction) : actions,
+        actions: brief ? usual.map(briefAction) : usual,
         notes: [
-          brief ? `This device has ${actions.length} actions, so only names, descriptions and argument names are listed here (* = required). Before you call one, get its full schema with describe_device(device_id, actions: ["name", ...]).` : "",          "Run actions with call(device_id, action, args). Use the scpi tool for raw SCPI.",
+          brief ? `This device has ${usual.length} actions, so only names, descriptions and argument names are listed here (* = required). Before you call one, get its full schema with describe_device(device_id, actions: ["name", ...]).` : "",          "Run actions with call(device_id, action, args). Use the scpi tool for raw SCPI.",
+          more,
           s.manifest.supports_scpi && s.scpi_access === "explicit" ? "Raw SCPI: queries are free; a command that changes the instrument needs confirm: true, only when the user explicitly asked for exactly that change." : "",
           "access (missing = normal): 'explicit' needs confirm: true in call, only when the user explicitly asked for this exact change; 'dashboard' only a person in the dashboard; 'none' nobody through benchlink.",
           s.manifest.telemetry ? "This device sends telemetry: read it with get_telemetry." : "",

@@ -396,6 +396,7 @@ class SimPsuDriver(Driver):
         {"type": "object", "properties": {"answers": {"type": "boolean", "description": "The supply answers"}}, "required": ["answers"], "additionalProperties": False},
         mutating=True,
         ui={"group": "Simulation"},
+        advanced=True,
     )
     async def set_link(self, answers):
         self.link = bool(answers)
