@@ -365,6 +365,12 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("psu: calibrate (none) is refused", r.get("isError") and "access: none" in text_of(r))
         r = call("emergency_stop", args={})
         check("psu: emergency_stop is never protected", not r.get("isError"), text_of(r)[:200])
+        call("set_link", args={"answers": False})
+        r = mcp.tool("emergency_stop", device_id="psu-sim")
+        check("psu: a stop that the supply does not confirm is an error for AI agents", r.get("isError") and "not known" in text_of(r), text_of(r)[:200])
+        _, body = jpost(admin, "/dashboard/api/estop", csrf, {"device_id": "psu-sim"})
+        check("psu: ...and for the dashboard", "not known" in str(body) and "'ok': True" not in str(body.get("results", body)), str(body)[:300])
+        call("set_link", args={"answers": True})
 
         api_h = {"Content-Type": "application/json", "X-CSRF-Token": csrf, "Origin": HUB}
         dash = lambda action, args=None, **kw: json.loads(admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "psu-sim", "action": action, "args": args or {}, **kw}), api_h)[2])  # noqa: E731

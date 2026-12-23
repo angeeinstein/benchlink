@@ -329,7 +329,10 @@ The hub sends **one request at a time** per device (FIFO queue). The only except
 `emergency_stop`, which is sent immediately, even while another request is outstanding. A device
 must therefore be able to receive an `emergency_stop` request while it is still working on another
 request, and should execute it without waiting for that request to finish (for SCPI instruments:
-over a separate connection to the instrument).
+over a separate connection to the instrument). It answers `ok: true` only when the safe state is
+reached, within 10 s and better 2 s; when that is not known (the supply behind it does not answer), it
+answers `ok: false` with an `error` that says so. The dashboard, the app and AI agents show that as a
+stop that failed.
 
 ### 3.5 `response` (device → hub)
 

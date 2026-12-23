@@ -14,7 +14,7 @@ import { PanelMount } from "../components/PanelMount";
 import { TeleChart } from "../components/TeleChart";
 import { useTelemetryWindow } from "../telemetryWindow";
 import { ago, errText, fmtChannel, isOnOff } from "../util";
-import { ACCESS_HELP, ACCESS_LABEL, argsText, callerText, eventText, human, levelText } from "../labels";
+import { ACCESS_HELP, ACCESS_LABEL, argsText, callerText, eventText, human, levelText, notReachable } from "../labels";
 
 const accessOf = (a: ActionSpec): Access => a.access ?? "normal";
 
@@ -96,7 +96,7 @@ export function DevicePage({ id }: { id: string }) {
     const r = await api.estop(id);
     const res = ("results" in r && r.results ? r.results[id] : (r as CallResult)) ?? { ok: false, error: "no answer" };
     setStopState(res.ok ? { text: "Stopped ✓ " + new Date().toLocaleTimeString(), cls: "ok" }
-      : /offline/i.test(res.error ?? "") ? { text: "Offline: benchlink cannot reach it, check it on the bench.", cls: "bad" }
+      : notReachable(res.error) ? { text: "Offline: benchlink cannot reach it, check it on the bench.", cls: "bad" }
       : { text: "Stop FAILED: " + (res.error ?? "unknown error"), cls: "bad" });
     addLog("emergency_stop", {}, res);
   }

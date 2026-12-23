@@ -78,6 +78,8 @@ class Reply {
 
 using Handler = std::function<void(Args&, Reply&)>;
 using CancelHandler = std::function<void(Reply&)>;
+/** An emergency stop that says itself what happened (Device::onEmergencyStop). */
+using StopHandler = std::function<void(Reply&)>;
 
 struct ArgSpec {
   std::string name, type, description, unit, widget, channel;
@@ -162,6 +164,7 @@ struct Slot {
   bool deferred = false;
   bool sending = false;  // answered, chunks still going out: no longer the handler's
   uint32_t gen = 0;
+  uint32_t since = 0;  // when it came in; for an emergency stop: its answer is due from here
   std::string id, action;
   JsonDocument content;
   const uint8_t* blob = nullptr;
@@ -193,8 +196,14 @@ class Device : private WebSocket::Listener {
   ActionBuilder action(const char* name, const char* description);
   TelemetryBuilder telemetry(const char* name, const char* unit = nullptr, const char* label = nullptr);
   /** Required: bring the hardware into its safe state (outputs off). Runs at once, also while a
-   *  deferred request is open (that request is ended). */
+   *  deferred request is open (that request is ended). The library answers "safe state applied",
+   *  so use this form only where the outputs are off for sure when fn returns. */
   Device& onEmergencyStop(std::function<void()> fn);
+  /** The same for a device that has to check it, e.g. a supply on a serial line: answer with text() or
+   *  json() once the safe state is confirmed, or with error(); defer() to do that later from loop().
+   *  No answer at all, or none within answerMs (500-8000), becomes an error: nobody is told that a
+   *  stop worked when that is not known. Other open requests are ended as with the first form. */
+  Device& onEmergencyStop(StopHandler fn, uint32_t answerMs = 2000);
   /** Safe state after the hub has been unreachable for ms (also after boot until connected). */
   Device& onConnectionLost(uint32_t ms, std::function<void()> fn);
   Device& onLog(std::function<void(LogLevel, const char*)> fn);
@@ -234,6 +243,7 @@ class Device : private WebSocket::Listener {
   void handleRequest(JsonObjectConst msg);
   void handleCancel(JsonObjectConst msg);
   void runEmergencyStop(Reply& r);
+  void checkStops();
   bool validateArgs(const ActionSpec& a, JsonObjectConst args, std::string& err) const;
   int allocSlot(const std::string& id, const std::string& action);
   Slot* slotOf(const Reply& r);
@@ -251,13 +261,14 @@ class Device : private WebSocket::Listener {
   Platform& p_;
   WebSocket ws_;
   Url url_;
-  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = "benchlink-esp32/0.2.0";
+  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = "benchlink-esp32/0.3.0";
   bool keyInHello_ = false;
   std::vector<std::string> traits_;
   std::vector<ActionSpec> actions_;
   std::vector<ChannelSpec> channels_;
   std::function<void()> estop_, lost_;
-  uint32_t lostMs_ = 0;
+  StopHandler estopReply_;
+  uint32_t lostMs_ = 0, stopMs_ = 2000;
   std::function<void(LogLevel, const char*)> log_;
 
   State state_ = State::Stopped;

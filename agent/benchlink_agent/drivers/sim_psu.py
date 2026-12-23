@@ -75,6 +75,8 @@ class SimPsuDriver(Driver):
         self.v_set = 0.0
         self.i_set = min(1.0, self.i_max)
         self.tripped: str | None = None
+        self.link = True  # the simulated supply answers
+        self.off_pending = False  # an "off" that could not be delivered
 
     # -- simulation ---------------------------------------------------------------------------
     def _check_protection(self) -> None:
@@ -101,6 +103,9 @@ class SimPsuDriver(Driver):
 
     def _status(self) -> dict:
         m = self._measure()
+        if not self.link:
+            unknown = dict.fromkeys(("enabled", "v_set", "i_set", "v_meas", "i_meas", "p_meas", "mode"))
+            return {"outputs": [{"id": "out1", **unknown}], "message": "the supply does not answer: its values are unknown"}
         return {
             "outputs": [
                 {
@@ -121,6 +126,8 @@ class SimPsuDriver(Driver):
 
     async def read_telemetry(self) -> dict:
         m = self._measure()
+        if not self.link:  # not known: null, never 0 or the last value
+            return {c["name"]: None for c in self.telemetry_channels}
         return {
             "out1.v": m["v"], "out1.i": m["i"], "out1.p": round(m["v"] * m["i"], 4), "out1.on": self.enabled,
             "out1.v_set": self.v_set, "out1.i_set": self.i_set,
@@ -152,6 +159,8 @@ class SimPsuDriver(Driver):
         ui={"group": "Output", "order": 1},
     )
     async def set_output(self, voltage_v=None, current_a=None, enabled=None):
+        if not self.link:
+            raise ActionError("the supply does not answer: nothing was changed")
         if voltage_v is None and current_a is None and enabled is None:
             raise ActionError("give voltage_v, current_a and/or enabled")
         if voltage_v is not None and voltage_v > self.v_max:
@@ -254,7 +263,23 @@ class SimPsuDriver(Driver):
         self.load_ohm = float(ohms)
         return self._status()
 
+    @action(
+        "set_link",
+        "Simulation only: whether the supply answers its controller. While it does not, its values are unknown and an emergency stop cannot be confirmed.",
+        {"type": "object", "properties": {"answers": {"type": "boolean", "description": "The supply answers"}}, "required": ["answers"], "additionalProperties": False},
+        mutating=True,
+        ui={"group": "Simulation"},
+    )
+    async def set_link(self, answers):
+        self.link = bool(answers)
+        if self.link and self.off_pending:
+            self.enabled = self.off_pending = False
+        return self._status()
+
     @action("emergency_stop", "Switch the output off immediately.", mutating=True)
     async def emergency_stop(self):
+        if not self.link:  # say so: whoever pressed STOP must not think that the output is off
+            self.off_pending = True
+            raise ActionError("the supply does not answer: whether its output is off is not known, check it")
         self.enabled = False
         return {"output": "off"}

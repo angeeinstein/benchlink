@@ -4,6 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api, imageUrl, type DeviceSummary } from "../api";
 import { NewKey, type NewKeyInfo } from "../components/NewKey";
 import { Pair } from "../components/Pair";
+import { notReachable } from "../labels";
 import { ago, errText, every, fmtChannel, isOnOff } from "../util";
 
 export function DevicesPage() {
@@ -17,7 +18,7 @@ export function DevicesPage() {
     const r = await api.estop(id);
     const res = "results" in r && r.results ? r.results[id] : r;
     const text = res && res.ok ? "Stopped ✓ " + new Date().toLocaleTimeString()
-      : /offline/i.test(res?.error ?? "") ? "Offline: benchlink cannot reach it, check it on the bench."
+      : notReachable(res?.error) ? "Offline: benchlink cannot reach it, check it on the bench."
       : "Stop FAILED: " + (res?.error ?? "unknown error");
     setMsg((m) => ({ ...m, [id]: text }));
   }

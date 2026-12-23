@@ -15,6 +15,7 @@
 class SimPowerSupply {
  public:
   static constexpr double kHwMaxV = 60, kHwMaxI = 24, kShortOhm = 0.5;
+  static constexpr uint32_t kReadBackMs = 150;  // reading the output state back from the supply
 
   explicit SimPowerSupply(std::function<uint32_t()> clock) : clock_(std::move(clock)) {}
 
@@ -101,21 +102,39 @@ class SimPowerSupply {
           status(r.json());
         });
 
-    bl.telemetry("out1.v", "V", "Voltage").every(1000, [this] { return measure().v; });
-    bl.telemetry("out1.i", "A", "Current").every(1000, [this] { return measure().i; });
-    bl.telemetry("out1.p", "W", "Power").every(1000, [this] { Meas m = measure(); return m.v * m.i; });
-    bl.telemetry("out1.on", nullptr, "Output on").every(1000, [this] { return enabled_ ? 1.0 : 0.0; });
-    // optional: the setpoints, so a dashboard shows changes made by others without asking
-    bl.telemetry("out1.v_set", "V", "Voltage setpoint").every(1000, [this] { return vSet_; });
-    bl.telemetry("out1.i_set", "A", "Current limit").every(1000, [this] { return iSet_; });
+    bl.action("set_link", "Simulation only: whether the supply answers its controller. While it does not, its values are unknown and an emergency stop cannot be confirmed.")
+        .mutating()
+        .ui("Simulation")
+        .boolean("answers", "The supply answers").required()
+        .handler([this](benchlink::Args& a, benchlink::Reply& r) {
+          link_ = a.boolean("answers");
+          if (link_ && offPending_) switchOff();  // the "off" that could not be delivered
+          status(r.json());
+        });
 
-    bl.onEmergencyStop([this] { safeState(); });
+    bl.telemetry("out1.v", "V", "Voltage").every(1000, [this] { return known(measure().v); });
+    bl.telemetry("out1.i", "A", "Current").every(1000, [this] { return known(measure().i); });
+    bl.telemetry("out1.p", "W", "Power").every(1000, [this] { Meas m = measure(); return known(m.v * m.i); });
+    bl.telemetry("out1.on", nullptr, "Output on").every(1000, [this] { return known(enabled_ ? 1.0 : 0.0); });
+    // optional: the setpoints, so a dashboard shows changes made by others without asking
+    bl.telemetry("out1.v_set", "V", "Voltage setpoint").every(1000, [this] { return known(vSet_); });
+    bl.telemetry("out1.i_set", "A", "Current limit").every(1000, [this] { return known(iSet_); });
+
+    // A real supply is asked whether its output is off before the stop is answered. When it does not
+    // answer, the library reports that by itself: nobody is told that the stop worked.
+    bl.onEmergencyStop([this](benchlink::Reply& r) {
+      safeState();
+      stop_ = r.defer();
+      stopAt_ = clock_();
+    });
     bl.onConnectionLost(5000, [this] { safeState(); });  // the hub cannot switch it off for us
   }
 
   /** Call from loop(): runs the ramp and the protection. */
   void loop() {
     measure();  // trips the protection on a short circuit
+    // what was read back decides, not that the "off" was sent
+    if (stop_.active() && link_ && !enabled_ && clock_() - stopAt_ >= kReadBackMs) stop_.text("output off, confirmed"), stop_.send();
     if (!ramping_) return;
     if (!ramp_.active()) {  // cancelled by the hub or the connection dropped: stop where it is
       ramping_ = false;
@@ -141,9 +160,18 @@ class SimPowerSupply {
   };
 
   void safeState() {
-    enabled_ = false;
     ramping_ = false;  // the library ends the ramp's request (emergency stop, connection lost)
+    if (link_) switchOff();
+    else offPending_ = true;
   }
+
+  void switchOff() {
+    enabled_ = false;
+    offPending_ = false;
+  }
+
+  /** Not known while the supply does not answer: NaN goes out as null, never as 0. */
+  double known(double v) const { return link_ ? v : NAN; }
 
   /** Stop a running ramp and answer its request, so the hub's queue goes on. */
   void stopRamp(const char* why) {
@@ -169,6 +197,13 @@ class SimPowerSupply {
 
   void status(JsonObject d) {
     Meas m = measure();
+    if (!link_) {
+      JsonObject o = d["outputs"].to<JsonArray>().add<JsonObject>();
+      o["id"] = "out1";
+      for (const char* k : {"enabled", "v_set", "i_set", "v_meas", "i_meas", "p_meas", "mode"}) o[k] = nullptr;
+      d["message"] = "the supply does not answer: its values are unknown";
+      return;
+    }
     JsonObject o = d["outputs"].to<JsonArray>().add<JsonObject>();
     o["id"] = "out1";
     o["enabled"] = enabled_;
@@ -194,9 +229,11 @@ class SimPowerSupply {
   }
 
   void setOutput(benchlink::Args& a, benchlink::Reply& r) {
+    if (!link_) return r.error("the supply does not answer: nothing was changed");
     if (!a.has("voltage_v") && !a.has("current_a") && !a.has("enabled")) return r.error("give voltage_v, current_a and/or enabled");
     if (a.has("voltage_v") && a.number("voltage_v") > vMax_) return (void)refuse(r, "voltage", a.number("voltage_v"), "V", vMax_);
     if (a.has("current_a") && a.number("current_a") > iMax_) return (void)refuse(r, "current", a.number("current_a"), "A", iMax_);
+    if (a.boolean("enabled") && stop_.active()) return r.error("an emergency stop is not confirmed yet: nothing was changed");
     if (a.boolean("enabled") && tripped_) return r.error("protection tripped (SCP): a person must reset it in the dashboard (reset_protection) first");
     if (a.has("voltage_v")) {
       if (ramping_) stopRamp("replaced by a new voltage setpoint (set_output)");
@@ -208,6 +245,7 @@ class SimPowerSupply {
   }
 
   void startRamp(benchlink::Args& a, benchlink::Reply& r) {
+    if (!link_) return r.error("the supply does not answer: nothing was changed");
     double target = a.number("target_v");
     if (target > vMax_) return (void)refuse(r, "voltage", target, "V", vMax_);
     if (ramping_ && ramp_.active()) ramp_.error("replaced by a new ramp");
@@ -242,6 +280,9 @@ class SimPowerSupply {
   benchlink::Device* bl_ = nullptr;
   double vMax_ = 25, iMax_ = 5, vSet_ = 0, iSet_ = 1, load_ = 10;
   bool enabled_ = false, tripped_ = false;
+  bool link_ = true, offPending_ = false;  // simulated: the supply answers; an "off" waits for it
+  benchlink::Reply stop_;
+  uint32_t stopAt_ = 0;
   bool ramping_ = false;
   double rampFrom_ = 0, rampTarget_ = 0, rampMs_ = 1;
   uint32_t rampStart_ = 0;

@@ -43,7 +43,7 @@ dependencies:
   benchlink:
     git: https://github.com/angeeinstein/benchlink.git
     path: firmware/benchlink
-    version: firmware-v0.2.0   # a tag: a newer library never changes your build unnoticed
+    version: firmware-v0.3.0   # a tag: a newer library never changes your build unnoticed
 ```
 
 Then `PRIV_REQUIRES benchlink` in your component's `CMakeLists.txt`, as below. To move to a newer
@@ -176,7 +176,12 @@ What the library does for you:
   `r.defer()`, keeps the `Reply` and finishes it later from `loop()` with `send()` or `error()`;
   `onCancel` tells you when the hub gave up on it.
 - **Emergency stop** is built in: it runs your `onEmergencyStop` the moment it arrives, also
-  while a deferred request is open, and ends that request.
+  while a deferred request is open, and ends that request. Where the outputs are not off for sure
+  when that function returns (a supply on a serial line), use the form with an answer:
+  `bl.onEmergencyStop([](benchlink::Reply& r) { startOff(); pending = r.defer(); })`, then
+  `pending.text("output off, confirmed"); pending.send();` once it was read back, or
+  `pending.error("why")`. Without an answer within 2 s (a second argument changes that) the library
+  answers with an error, so nobody is told that a stop worked when that is not known.
 - **Safe state when the hub is unreachable** (`onConnectionLost`), reported as the event
   `safe_state_entered` after the reconnect.
 - **Telemetry**: channels sampled on your interval, sent in batches at the hub's interval, with
