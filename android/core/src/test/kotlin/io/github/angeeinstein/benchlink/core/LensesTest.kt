@@ -120,14 +120,6 @@ class LensesTest {
         assertEquals(3.4, p.take(7_000))
     }
 
-    @Test fun aLensKnownToBeOfNoUseNowIsNotSearchedFor() {
-        val p = Phone(3.0)
-        p.search.skip("back_3x", 0)
-        assertEquals(2.8, p.take(5_000))
-        assertEquals(emptyList(), p.waited)
-        assertEquals(3.1, p.take(10_000))
-    }
-
     @Test fun aLensThatIsNotUsedLeavesTheZoomAndIsTriedAgainLater() {
         val p = Phone(null)
         assertEquals(2.8, p.take())
@@ -160,8 +152,7 @@ class LensesTest {
     }
 
     /** Takes pictures as the app does: by the lens itself ([broken]: how that fails), else by zoom. */
-    private class App(var broken: Exception? = null) {
-        val lens = DirectLens()
+    private class App(var broken: Exception? = null, val lens: DirectLens = DirectLens()) {
         var tried = 0
         var note = ""
         fun take(nowMs: Long, name: String = "back_5x:picture", focusGiven: Boolean = false, why: (Exception) -> DirectLens.Why? = { if (it is java.io.IOException) DirectLens.Why.valueOf(it.message!!) else null }): String {
@@ -185,6 +176,19 @@ class LensesTest {
         val a = App(java.io.IOException("UNFOCUSED"))
         for (t in listOf(0L, DirectLens.SHORT_MS, 2 * DirectLens.SHORT_MS)) assertEquals("zoom" to 1, a.take(t) to a.tried)
         assertEquals("zoom" to 0, a.take(3 * DirectLens.SHORT_MS - 1) to a.tried)
+    }
+
+    @Test fun aPauseCanBeEndedAndShortened() {
+        val a = App(java.io.IOException("UNFOCUSED"))
+        a.take(0)
+        assertEquals("zoom" to 0, a.take(1) to a.tried)
+        a.lens.forget("back_5x:picture")
+        assertEquals("zoom" to 1, a.take(2) to a.tried)
+        a.lens.forgetAll()
+        assertEquals("zoom" to 1, a.take(3) to a.tried)
+        val b = App(java.io.IOException("UNFOCUSED"), DirectLens { 100 })
+        b.take(0)
+        assertEquals(listOf(0, 1), listOf(99L, 100L).map { b.take(it); b.tried })
     }
 
     @Test fun aFocusNotFoundDoesNotMatterAtASetDistance() {

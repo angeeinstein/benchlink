@@ -133,6 +133,12 @@ interface CameraSource {
      */
     fun videoFrames(file: java.io.File, timesS: DoubleArray, n: List<Int>, crop: Crop?, maxSide: Int): List<ByteArray> =
         throw UnsupportedOperationException("this camera cannot film")
+
+    /** Runs the camera as [plan] says (feature "lab"; for testing, see [CameraPlan]). */
+    suspend fun lab(camera: CameraInfo, rotation: Int, plan: CameraPlan): LabResult = throw UnsupportedOperationException("no camera tests here")
+
+    /** The limits telephoto lenses are used with (feature "lab"), set to [new] where given. */
+    fun tune(new: CameraTuning?): CameraTuning = throw UnsupportedOperationException("no camera tests here")
 }
 
 /**
@@ -281,6 +287,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             accessMin = "normal",
             ui = buildJsonObject { put("group", "Camera") },
         )) { a -> waitForChange(a) }
+        if ("lab" in source.features) labActions(names)
         val flicker = if ("rows" in source.features) cameras.filterValues { it.manual.exposure && it.zoom == null }.let { m -> m.filterValues { it.manual.rowTime }.keys + m.keys }.toList() else emptyList()
         if (flicker.isNotEmpty()) action(ActionSpec(
             "measure_flicker",
@@ -359,10 +366,10 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             val on = lampsOn()
             // a picture with the light on would hold the camera (up to 30 s) and switch the light on again
             // afterwards: it is stopped first, so the light goes off within the hub's emergency-stop time
-            val litPictures = running.filter { it.lit && it.job.isActive }
-            val stopped = litPictures.isNotEmpty()
-            for (r in litPictures) r.job.cancel(kotlinx.coroutines.CancellationException("emergency stop"))
-            if (on.isEmpty()) return@action if (stopped) "the picture with light was stopped; the light is off" else if (lit.isEmpty()) "nothing to switch off: the camera only takes pictures" else "the light is off"
+            val ended = running.filter { (it.lit || it.test) && it.job.isActive }
+            val stopped = ended.any { it.lit }
+            for (r in ended) r.job.cancel(kotlinx.coroutines.CancellationException("emergency stop"))
+            if (on.isEmpty()) return@action if (stopped) "the picture with light was stopped; the light is off" else if (ended.isNotEmpty()) "the camera test was stopped" else if (lit.isEmpty()) "nothing to switch off: the camera only takes pictures" else "the light is off"
             val failed = mutableListOf<String>()
             for (n in on) {
                 try {
@@ -391,8 +398,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     /** Who ended the camera's work last, for the answer of the action that waited for it. */
     @Volatile private var stoppedBy = "an emergency stop"
 
-    /** The picture being taken, and whether a light is on for it (emergency_stop stops such a one). */
-    private class Running(val job: kotlinx.coroutines.Job, val lit: Boolean)
+    /** The picture being taken, and whether a light is on for it (emergency_stop stops such a one, and any [test]). */
+    private class Running(val job: kotlinx.coroutines.Job, val lit: Boolean, val test: Boolean = false)
     /** Counts emergency stops: a series of pictures started before the latest one takes no more. */
     private val estops = java.util.concurrent.atomic.AtomicInteger()
     private val running: MutableSet<Running> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -455,12 +462,12 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     }
 
     /** [block] with the camera [name] to itself, as a job an emergency stop can end while its light is on; its errors as answers. */
-    private suspend fun <T> stoppable(name: String, light: Boolean, block: suspend () -> T): T {
+    private suspend fun <T> stoppable(name: String, light: Boolean, test: Boolean = false, block: suspend () -> T): T {
         val gen = estops.get()
         val out = try {
             kotlinx.coroutines.coroutineScope {
                 val job = async { use(block) }
-                val r = Running(job, light || name in lightsOn())
+                val r = Running(job, light || name in lightsOn(), test)
                 running += r
                 try {
                     job.await()
@@ -481,6 +488,73 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         }
         if (estops.get() != gen) throw ActionException("the camera was stopped by $stoppedBy")
         return out
+    }
+
+    // -- for testing (CameraLab.kt) -------------------------------------------------------------------
+
+    private fun labActions(names: List<String>) {
+        action(ActionSpec(
+            "camera_test",
+            "For testing how this phone's cameras behave, not for everyday pictures (capture): runs one camera session step by step with any of " +
+                "Android's camera settings and answers with small pictures and what changed over time. Settings have Android's names, e.g. " +
+                "android.control.afMode, android.control.afTrigger, android.lens.focusDistance (dioptres), android.control.zoomRatio; areas as [x, y, w, h, weight], " +
+                "in fractions 0..1 or pixels. The flash is only for light. Pass timeout_ms of the steps' time + 35000 (and 3000 per picture).",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("camera") { put("type", "string"); if (names.size > 1) put("enum", JsonArray(names.map { JsonPrimitive(it) })) }
+                    putJsonObject("open") { put("type", "string"); put("description", "open this Android camera id instead (e.g. a lens by itself, where the phone lets one)") }
+                    putJsonObject("lenses") { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", "one stream from each: 'own' (default: the lens of the camera chosen, asked for directly), 'none' (the phone chooses the lens) or a lens_id of get_hardware; at most ${CameraPlan.MAX_LENSES}") }
+                    putJsonObject("zoom") { put("type", "number"); put("description", "default: the camera's own") }
+                    putJsonObject("width") { put("type", "integer") }
+                    putJsonObject("height") { put("type", "integer") }
+                    putJsonObject("template") { put("type", "string"); put("enum", JsonArray(CameraPlan.TEMPLATES.map { JsonPrimitive(it) })) }
+                    putJsonObject("light") { put("type", "boolean"); put("description", "the flash LED on throughout") }
+                    putJsonObject("steps") {
+                        put("type", "array"); put("maxItems", CameraPlan.MAX_STEPS)
+                        putJsonObject("items") { put("type", "object") }
+                        put("description", "each {set: {name: value} from here on, set_lens: the same for the lenses themselves, clear: [names], once: {name: value} for a single request, " +
+                            "for_ms: how long it lasts (default 500; all steps together ${CameraPlan.MAX_MS / 1000} s), until: {key, in: [values], lens: true for the lens's own report} ends it earlier, picture: true, all: true (everything reported)}")
+                    }
+                    putJsonObject("log") { put("type", "array"); putJsonObject("items") { put("type", "string") }; put("description", "more reported settings to follow, by Android's name") }
+                    putJsonObject("facts") { put("type", "boolean"); put("description", "also all the phone says about the camera and these lenses") }
+                    putJsonObject("picture_side") { put("type", "integer"); put("description", "longest side of the pictures (default 480)") }
+                }
+                put("additionalProperties", false)
+            },
+            access = "explicit",
+            accessMin = "normal",
+            ui = buildJsonObject { put("group", "Camera test") },
+        )) { a ->
+            val (name, cam) = cameraOf(a)
+            val plan = CameraPlan.parse(a, (cam.details["lens_id"] as? JsonPrimitive)?.content)
+            if (plan.light && name !in lit) throw ActionException("camera '$name' has no light")
+            for ((k, v) in plan.settings) CameraSettings.check(k, v, name in lit)
+            val got = stoppable(name, plan.light, test = true) { withTimeoutOrNull(plan.limitMs) { source.lab(cam, source.chosenRotation ?: rotation, plan) } }
+                ?: throw ActionException("the camera did not finish within ${plan.limitMs / 1000} s")
+            got.pictures.map { Protocol.image(it, mime(it)) } + Protocol.jsonContent(JsonObject(mapOf<String, kotlinx.serialization.json.JsonElement>("camera" to JsonPrimitive(name)) + got.report))
+        }
+        action(ActionSpec(
+            "camera_tuning",
+            "For testing: the limits telephoto lenses are used with in this app's pictures and videos. Without anything it tells them; set changes some, " +
+                "reset: true gives the normal ones back. Kept until the app starts anew; pictures say tuned: true meanwhile.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("set") { put("type", "object"); put("description", "own_focus_ms, search_ms (0: no second search), blur_below (0: not checked), pause_ms, direct (${CameraTuning.DIRECT.joinToString(", ")}), near (true/false), keys ({Android's setting: value} on every request to the lens itself)") }
+                    putJsonObject("reset") { put("type", "boolean") }
+                }
+                put("additionalProperties", false)
+            },
+            mutating = true,
+            ui = buildJsonObject { put("group", "Camera test") },
+        )) { a ->
+            val from = if ((a["reset"] as? JsonPrimitive)?.booleanOrNull == true) CameraTuning() else source.tune(null)
+            val new = when (val s = a["set"]) { null, kotlinx.serialization.json.JsonNull -> from; is JsonObject -> from.with(s); else -> throw ActionException("set must be an object") }
+            for ((k, v) in new.keys) CameraSettings.check(k, v, lit.isNotEmpty())
+            val now = try { source.tune(new) } catch (e: IllegalArgumentException) { throw ActionException(e.message ?: "not possible") }
+            buildJsonObject { put("limits", now.json()); put("normal", CameraTuning().json()); put("tuned", now != CameraTuning()) }
+        }
     }
 
     // -- for picture series ------------------------------------------------------------------------

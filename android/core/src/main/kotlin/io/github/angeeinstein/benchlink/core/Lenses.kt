@@ -64,7 +64,7 @@ class Settling(private val leastMs: Long, private val extraMs: Long = EXTRA_MS) 
  * from), and where that does not work reaches it another way, by zoom ([LensSearch]), where the phone decides.
  * Not every phone gives apps its lenses, so one that did not work is not asked again for a while.
  */
-class DirectLens {
+class DirectLens(private val shortMs: () -> Long = { SHORT_MS }) {
     /** Why a lens did not work. */
     enum class Why {
         /** The phone refused it, or it delivered nothing. */
@@ -103,9 +103,13 @@ class DirectLens {
         val long = reason == Why.REFUSED || reason == Why.CAMERA && failedBefore.put(name, true) != null
         val text = failure.message ?: failure.toString()
         val since = nowMs()
-        pauses[name] = Pause(since, since + if (long) LONG_MS else SHORT_MS, reason, text)
+        pauses[name] = Pause(since, since + if (long) LONG_MS else shortMs(), reason, text)
         return otherwise(failure, text)
     }
+
+    /** The lens [name] is asked itself again the next time. */
+    fun forget(name: String) { pauses.remove(name) }
+    fun forgetAll() { pauses.clear(); failedBefore.clear() }
 
     companion object {
         const val LONG_MS = 600_000L
@@ -128,9 +132,6 @@ class LensSearch {
 
     /** The zoom to ask for now for the lens [name], [base] being the one its size gives. */
     fun zoom(name: String, base: Double): Double = trying[name] ?: reached[name] ?: base
-
-    /** The lens cannot be used now, as is known from elsewhere: no search for [PAUSE_MS]. */
-    fun skip(name: String, nowMs: Long) { missed[name] = nowMs }
 
     /**
      * Raises the zoom of [name] until its lens is in use, at most to [most]. [again]: ask the camera anew, with
