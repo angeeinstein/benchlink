@@ -26,6 +26,7 @@ import io.github.angeeinstein.benchlink.core.CamFrame
 import io.github.angeeinstein.benchlink.core.CameraInfo
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Crop
+import io.github.angeeinstein.benchlink.core.SheetLayout
 import io.github.angeeinstein.benchlink.core.Shot
 import io.github.angeeinstein.benchlink.core.Watched
 import io.github.angeeinstein.benchlink.core.Log
@@ -130,7 +131,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         take(camera, maxW, maxH, quality, warmupS, rotation, false)
 
     /** For watching a display: part of the picture, fixed focus and exposure, several pictures, noticing a change. */
-    override val features = setOf("crop", "focus", "exposure", "series", "watch", "frames")
+    override val features = setOf("crop", "focus", "exposure", "series", "watch", "frames", "sheet", "watch_series")
 
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean): ByteArray =
         take(camera, maxW, maxH, quality, warmupS, rotation, light, Shot())
@@ -250,6 +251,39 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             Log.w("benchlink.$deviceId", "the picture could not be turned upright or cropped (too large for the memory): sent as the camera gave it")
             jpeg
         }
+    }
+
+    override fun sheet(layout: SheetLayout, pictures: List<Pair<String, () -> ByteArray>>): ByteArray {
+        val sheet = Bitmap.createBitmap(layout.width, layout.height, Bitmap.Config.RGB_565)
+        val canvas = android.graphics.Canvas(sheet)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        val smooth = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        val text = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.BLACK; textSize = 18f }
+        val w = layout.cellW - SheetLayout.GAP
+        for ((i, p) in pictures.withIndex()) {
+            val x = i % layout.columns * layout.cellW
+            val y = i / layout.columns * layout.cellH
+            val b = p.second()
+            // decoded no larger than needed: a sheet is made of up to 60 pictures
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(b, 0, b.size, o)
+            o.inJustDecodeBounds = false
+            o.inSampleSize = 1
+            while (o.outWidth / (o.inSampleSize * 2) >= w) o.inSampleSize *= 2
+            BitmapFactory.decodeByteArray(b, 0, b.size, o)?.let { bmp ->
+                // whole, whatever its shape (the phone's rotation changed meanwhile)
+                val scale = minOf(w.toFloat() / bmp.width, layout.pictureH.toFloat() / bmp.height)
+                canvas.drawBitmap(bmp, null, android.graphics.RectF(x.toFloat(), y.toFloat(), x + bmp.width * scale, y + bmp.height * scale), smooth)
+                bmp.recycle()
+            }
+            text.textSize = 18f
+            while (text.measureText(p.first) > w && text.textSize > 8f) text.textSize -= 1f
+            canvas.drawText(p.first, x + 2f, y + layout.pictureH + 18f, text)
+        }
+        val out = java.io.ByteArrayOutputStream()
+        sheet.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        sheet.recycle()
+        return out.toByteArray()
     }
 
     private fun sensorOrientation(camera: CameraInfo) = try {
@@ -400,21 +434,49 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
      * first second lets exposure settle; then exposure and white balance are held, so a change of
      * light in the area counts as a change.
      */
+    override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched {
+        val changed = CompletableDeferred<Boolean>()
+        // set on the camera thread, read here afterwards
+        val moment = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
+        var turn = 0
+        Log.i("benchlink.$deviceId", "watching camera ${camera.name} for ${timeoutMs / 1000} s")
+        // large enough that the frame of the change is worth returning as the picture
+        val hit = watching(camera, rotation, shot, Size(1280, 720), false, { !changed.isCompleted && frame(it) }, { jpeg, t -> moment.set(jpeg); turn = t; changed.complete(true) }) {
+            withTimeoutOrNull(timeoutMs) { changed.await() } ?: false
+        }
+        return Watched(hit, moment.get()?.let { process(it, 90, shot.crop, maxOf(maxW, maxH), turn.toFloat()) })
+    }
+
+    override suspend fun watchSeries(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, light: Boolean, shouldStop: () -> Boolean, frame: (FloatArray) -> Boolean, picture: (ByteArray) -> Unit) {
+        // frames so large that the part asked for has about the size asked for, as far as every camera
+        // delivers them all the time
+        val turn = sensorOrientation(camera) + rotation
+        val part = (shot.crop ?: Crop(0.0, 0.0, 1.0, 1.0)).toSensor(turn)
+        val want = Size((maxW / maxOf(part.w, 0.05)).toInt().coerceIn(640, 1920), (maxH / maxOf(part.h, 0.05)).toInt().coerceIn(480, 1080))
+        watching(camera, rotation, shot, want, light, frame, { jpeg, t -> if (jpeg != null) picture(process(jpeg, 85, shot.crop, maxOf(maxW, maxH), t.toFloat())) }) { error ->
+            while (!shouldStop()) {
+                error()?.let { throw IOException(it) }
+                delay(100)
+            }
+        }
+    }
+
+    /**
+     * Opens the camera and gives [frame] about five brightness grids a second while [wait] runs (it can
+     * ask for the camera's error); where [frame] answers true, that frame goes to [hit] as the sensor
+     * sees it, with the turn that makes it upright (on the camera thread; null: no picture of it).
+     */
     @SuppressLint("MissingPermission") // checked first
-    override suspend fun watch(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, timeoutMs: Long, frame: (FloatArray) -> Boolean): Watched = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
+    private suspend fun <T> watching(camera: CameraInfo, rotation: Int, shot: Shot, want: Size, light: Boolean, frame: (FloatArray) -> Boolean, hit: (ByteArray?, Int) -> Unit, wait: suspend (error: () -> String?) -> T): T = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
         val ch = mgr.getCameraCharacteristics(camera.id)
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no sizes")
-        // large enough that the frame of the change is worth returning as the picture
-        val size = pickSize(map.getOutputSizes(ImageFormat.YUV_420_888).toList(), 1280, 720) ?: throw IOException("camera ${camera.id} has no preview size")
+        val size = pickSize(map.getOutputSizes(ImageFormat.YUV_420_888).toList(), want.width, want.height) ?: throw IOException("camera ${camera.id} has no preview size")
         val turn = ((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360
         val area = (shot.crop ?: Crop(0.0, 0.0, 1.0, 1.0)).toSensor(turn)
-        // set on the camera thread, read here afterwards
-        val moment = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
         val thread = HandlerThread("benchlink-watch").apply { start() }
         val handler = Handler(thread.looper)
         val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
-        val changed = CompletableDeferred<Boolean>()
         val settleUntil = System.nanoTime() + 1_000_000_000L
         var lastFed = 0L
         // set on the caller's thread, read on the camera thread
@@ -424,30 +486,10 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
                 try {
                     val now = System.nanoTime()
-                    if (now < settleUntil || !locked.get() || now - lastFed < 200_000_000L || changed.isCompleted) return@setOnImageAvailableListener
+                    if (now < settleUntil || !locked.get() || now - lastFed < 200_000_000L) return@setOnImageAvailableListener
                     lastFed = now
-                    val y = img.planes[0]
-                    val buf = y.buffer
-                    val grid = FloatArray(GRID_W * GRID_H)
-                    val x0 = area.x * img.width; val y0 = area.y * img.height
-                    val cw = area.w * img.width / GRID_W; val chh = area.h * img.height / GRID_H
-                    for (gy in 0 until GRID_H) for (gx in 0 until GRID_W) {
-                        // the middle of the cell and its neighbours, against a single noisy pixel
-                        var sum = 0
-                        var n = 0
-                        for ((dx, dy) in SAMPLES) {
-                            val px = (x0 + (gx + 0.5 + dx) * cw).toInt().coerceIn(0, img.width - 1)
-                            val py = (y0 + (gy + 0.5 + dy) * chh).toInt().coerceIn(0, img.height - 1)
-                            val i = py * y.rowStride + px * y.pixelStride
-                            if (i < buf.limit()) { sum += buf.get(i).toInt() and 0xff; n++ }
-                        }
-                        grid[gy * GRID_W + gx] = if (n == 0) 0f else sum / (255f * n)
-                    }
-                    if (frame(grid)) {
-                        // this very frame becomes the picture (a blink is caught, not the moment after)
-                        moment.set(try { frameJpeg(img) } catch (e: Exception) { null })
-                        changed.complete(true)
-                    }
+                    // that very frame becomes the picture (a blink is caught, not the moment after)
+                    if (frame(gridOf(img, area).first)) hit(try { frameJpeg(img) } catch (e: Exception) { null }, turn)
                 } finally {
                     img.close()
                 }
@@ -455,7 +497,6 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 // a frame that arrives while the reader closes: not needed
             }
         }, handler)
-        Log.i("benchlink.$deviceId", "watching camera ${camera.name} for ${timeoutMs / 1000} s (${size.width}x${size.height} frames)")
         val state = DeviceState()
         try {
             val device = open(camera.id, handler, state)
@@ -468,15 +509,14 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                         applyShot(this, ch, shot)
                         // a light switched on with set_light stays on while watching (the camera switches the torch off when opened)
-                        if (torch[camera.id] == true) torchOn(this)
+                        if (light || torch[camera.id] == true) torchOn(this)
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
                     }.build()
                     session.setRepeatingRequest(request(false), null, handler)
                     delay(1000)
                     session.setRepeatingRequest(request(true), null, handler)
                     locked.set(true)
-                    val hit = withTimeoutOrNull(timeoutMs) { changed.await() } ?: false
-                    Watched(hit, moment.get()?.let { process(it, 90, shot.crop, maxOf(maxW, maxH), turn.toFloat()) })
+                    wait { state.error }
                 } finally {
                     try { session.stopRepeating() } catch (e: Exception) {}
                     session.close()

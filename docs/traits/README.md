@@ -206,3 +206,12 @@ clock, in files on the phone, with marks. Actions, files and limits: [docs/SESSI
 The dashboard shows a card for them (*Sessions*) and downloads the files with `session_read`: a `data`
 item plus `{"offset", "bytes", "size"}`, repeated from `offset + bytes` until `size` is reached.
 `emergency_stop` does not end a session: it only records.
+
+## `series/1`
+
+Pictures of a display over hours on a phone with the benchlink app, one every so often or at every
+change, read as contact sheets. Actions, files and limits: [docs/SERIES.md](../SERIES.md). The
+dashboard shows a card for them (*Picture series*). `series_sheet` answers with an image and
+`{"columns", "width", "height", "cell_width", "cell_height", "shown": [{"n", "t_s"}, ...]}`, row by row:
+that places each picture on the sheet. `series_read` works as `session_read`. `emergency_stop` ends
+only a series that uses the camera's light.

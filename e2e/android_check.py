@@ -242,7 +242,7 @@ try:
     check("the phone device comes online too (one app, several devices)", wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
     phone = next((c["data"] for c in call("get_info", device=CAM).get("content", []) if c.get("type") == "json"), {})
     # the measurements come with the camera and sensors (docs/MEASURE.md)
-    check("phone: get_info has a section per feature", phone.get("features") == ["camera", "sensors", "measure", "sessions"] and "measure" in phone, json.dumps(phone)[:300])
+    check("phone: get_info has a section per feature", phone.get("features") == ["camera", "sensors", "measure", "sessions", "series"] and "measure" in phone, json.dumps(phone)[:300])
     hw = next((c["data"] for c in call("get_hardware", device=CAM).get("content", []) if c.get("type") == "json"), {})
     back = hw.get("camera", {}).get("back", {})
     check("phone: get_hardware tells what the camera and the sensors can do", "level" in back and "high_speed_video" in back and hw.get("sensors", {}).get("accel", {}).get("max_rate_hz", 0) > 0,
@@ -351,6 +351,38 @@ try:
     meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
     check("camera: wait_for_change answers with changed (true or false) and a picture", res.get("ok") is True and isinstance(meta.get("changed"), bool)
           and any(c.get("type") == "image" for c in res.get("content", [])), json.dumps(res)[:300] + ("" if res.get("ok") else cam_log()))
+    # a picture series (docs/SERIES.md): the app's camera again and again, its contact sheet, a single picture;
+    # then one that watches for changes, with a picture for somebody else in between
+    def take_series() -> tuple[bool, str]:
+        res = call("series_start", {"name": "emulator", "every_s": 2, "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
+        if not jpeg_ok(res, 320, 320):
+            return False, "start: " + json.dumps(res)[:300]
+        time.sleep(9)
+        sheet = call("series_sheet", {"columns": 2}, device=CAM, confirmed=True, timeout_ms=60_000)
+        m = data_of(sheet)
+        one = call("series_picture", {"n": 2}, device=CAM, confirmed=True)
+        done = data_of(call("series_stop", device=CAM, timeout_ms=60_000))
+        ok = jpeg_ok(sheet, 1600, 3200) and m.get("columns") == 2 and len(m.get("shown", [])) >= 2 and jpeg_ok(one, 320, 320) and done.get("ended_by") == "stopped" and not done.get("problems")
+        return ok, json.dumps([m, done])[:900] + size_of(sheet) + size_of(one)
+
+    def watch_series() -> tuple[bool, str]:
+        res = call("series_start", {"on_change": True, "width": 320, "height": 240, "crop": {"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}}, device=CAM, confirmed=True, timeout_ms=60_000)
+        if not jpeg_ok(res, 320, 320):
+            return False, "start: " + json.dumps(res)[:300]
+        time.sleep(5)
+        shot = call("capture", {"width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
+        time.sleep(3)
+        done = data_of(call("series_stop", device=CAM, timeout_ms=60_000))
+        last = call("series_picture", device=CAM, confirmed=True)
+        return jpeg_ok(shot, 320, 320) and jpeg_ok(last, 320, 320) and done.get("ended_by") == "stopped" and not done.get("problems"), json.dumps(shot)[:200] + json.dumps(done)[:700] + size_of(last)
+
+    for label, fn in (("series: pictures by themselves, read as a contact sheet and one by one", take_series),
+                      ("series: watching for changes, with the camera free for others in between", watch_series)):
+        good, said = fn()
+        if not good and emulator_camera_crashed(label):
+            call("series_stop", device=CAM, timeout_ms=60_000)
+            good, said = fn()
+        check(label, good, said + ("" if good else cam_log()))
 
     # the app's own Test picture button, tapped as on a phone (it crashed the app on every tap: the
     # app had no main-thread dispatcher for its coroutines)

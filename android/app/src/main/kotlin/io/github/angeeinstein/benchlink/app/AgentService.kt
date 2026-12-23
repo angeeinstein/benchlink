@@ -68,7 +68,7 @@ class AgentService : Service() {
                     "Position".takeIf { missing and TYPE_LOCATION != 0 },
                     "Microphone".takeIf { missing and TYPE_MICROPHONE != 0 },
                 ).joinToString(" and ")
-                val text = (if (AgentState.sessions()?.running() != null) "Recording a session\n" else "") + AgentState.summary() + if (paused.isNotEmpty()) "\n$paused paused after the restart: tap to open benchlink once" else ""
+                val text = (if (AgentState.sessions()?.running() != null) "Recording a session\n" else "") + (if (AgentState.series()?.running() != null) "Taking pictures\n" else "") + AgentState.summary() + if (paused.isNotEmpty()) "\n$paused paused after the restart: tap to open benchlink once" else ""
                 if (text != lastText) {
                     lastText = text
                     showStatus(text)

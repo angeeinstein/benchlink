@@ -136,7 +136,7 @@ class PhoneDriver(
         val FEATURES = listOf("camera", "sensors", "microphone", "generator", "bluetooth")
         /** A phone without a features list (a configuration from before the app's switches): these, never an output. */
         val DEFAULT_FEATURES = listOf("camera", "sensors", "microphone")
-        val LABELS = mapOf("camera" to "camera", "sensors" to "sensors", "microphone" to "microphone", "generator" to "signal output", "bluetooth" to "Bluetooth", "measure" to "measurements", "sessions" to "session recordings")
+        val LABELS = mapOf("camera" to "camera", "sensors" to "sensors", "microphone" to "microphone", "generator" to "signal output", "bluetooth" to "Bluetooth", "measure" to "measurements", "sessions" to "session recordings", "series" to "picture series")
 
         /**
          * The features a configured device has, with each one's options: a phone's listed (or, without

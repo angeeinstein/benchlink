@@ -54,6 +54,76 @@ data class Crop(val x: Double, val y: Double, val w: Double, val h: Double) {
 data class Shot(val crop: Crop? = null, val focusM: Double? = null, val exposureEv: Double? = null)
 
 /**
+ * How the pictures of a series lie on a contact sheet: [columns] of cells of [cellW] × [cellH] pixels,
+ * each with its picture ([pictureH] high) and a line of text below, on [width] × [height].
+ */
+data class SheetLayout(val columns: Int, val rows: Int, val cellW: Int, val pictureH: Int) {
+    val cellH get() = pictureH + TEXT_H
+    val width get() = columns * cellW
+    val height get() = rows * cellH
+
+    companion object {
+        const val TEXT_H = 24
+        /** Free pixels at the right of every picture. */
+        const val GAP = 4
+
+        /** For [n] pictures of [w] × [h]: as large as they get within [side] × [side], never larger than they are. */
+        fun of(n: Int, w: Int, h: Int, side: Int, columns: Int? = null): SheetLayout {
+            val aspect = w.toDouble() / h
+            fun cell(c: Int): Double {
+                val rows = (n + c - 1) / c
+                // with the columns given it may get higher than wide, up to twice
+                val high = (if (columns == null) side else side * 2).toDouble() / rows - TEXT_H
+                return minOf(side.toDouble() / c, high * aspect + GAP, w.toDouble() + GAP)
+            }
+            val c = columns?.coerceIn(1, n) ?: (1..n).maxByOrNull { cell(it) }!!
+            val cw = maxOf(40, cell(c).toInt())
+            return SheetLayout(c, (n + c - 1) / c, cw, maxOf(8, ((cw - GAP) / aspect).toInt()))
+        }
+    }
+}
+
+/**
+ * Notices the changes of a watched area for a picture series, over hours: fed grids of brightness as
+ * [ChangeDetector], it compares each with how the area looked at the last picture. Watching goes in
+ * rounds ([restart]): the camera is opened again and sets its exposure anew, so the first grids of a
+ * round are compared in proportion to their mean brightness, and what changed between two rounds counts.
+ */
+class SeriesDetector(private val level: Double = 0.12, private val percent: Double = 2.0, private val settle: Int = 5) {
+    private var base: DoubleArray? = null
+    private var sum: DoubleArray? = null
+    private var seen = 0
+
+    fun restart() { seen = 0; sum = null }
+
+    /**
+     * The changed share in percent where this grid's frame is to become the next picture. While a
+     * picture is not [allowed] (the last one was just taken) the change waits: the area as it then is
+     * gets its picture.
+     */
+    fun feed(grid: FloatArray, allowed: Boolean): Double? {
+        if (seen < settle) {
+            val s = sum ?: DoubleArray(grid.size).also { sum = it }
+            for (i in grid.indices) s[i] += grid[i]
+            if (++seen < settle) return null
+            val now = DoubleArray(s.size) { s[it] / settle }
+            val old = base
+            val gain = if (old == null || old.average() < 0.01) 1.0 else now.average() / old.average()
+            val was = old?.let { o -> DoubleArray(o.size) { minOf(1.0, o[it] * gain) } }
+            // changed meanwhile: the next grid finds it
+            base = if (was != null && share(was) { now[it] } >= percent) was else now
+            return null
+        }
+        val moved = share(base!!) { grid[it].toDouble() }
+        if (moved < percent || !allowed) return null
+        base = DoubleArray(grid.size) { grid[it].toDouble() }
+        return moved
+    }
+
+    private inline fun share(b: DoubleArray, now: (Int) -> Double): Double = 100.0 * b.indices.count { abs(now(it) - b[it]) > level } / max(1, b.size)
+}
+
+/**
  * Notices when a watched area changes: fed small grids of brightness (0..1, the same size each
  * time), it takes the first [settle] grids as how the area looks, then reports the share of cells
  * whose brightness moved by more than [level] once that share reaches [percent] % (a digit of a

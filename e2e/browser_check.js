@@ -814,6 +814,47 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     page.once("dialog", (d) => d.accept());
     await old.locator("button", { hasText: "Delete" }).click();
     check("browser: Delete asks and removes the session", await wait(async () => (await old.count()) === 0 && (await card.locator("[data-session]").count()) === 1), await card.textContent());
+
+    // the same phone's picture series (series/1): sheets, single pictures, the ZIP, a new one with an area
+    const sc = page.locator("[data-series-card]");
+    const done = sc.locator('[data-series="20261201-120000"]');
+    check("browser: the Picture series card lists them, and its actions are not repeated", await wait(async () => /battery discharge.*45 pictures.*7:21/.test(await done.textContent({ timeout: 1000 })))
+      && (await page.locator('#actions [data-action^="series_"]').count()) === 0, await sc.textContent());
+    await done.locator("summary").click();
+    const cells = done.locator("[data-sheet] button");
+    check("browser: an opened series shows an overview from its first to its last picture", await wait(async () => (await cells.count()) === 20)
+      && /^Picture 1,/.test(await cells.first().getAttribute("aria-label")) && /^Picture 45, 7:20/.test(await cells.last().getAttribute("aria-label")), await done.innerHTML().catch(() => ""));
+    await done.locator('button[aria-label="Later pictures"]').click();
+    await wait(async () => (await cells.count()) === 20 && /^Picture 2,/.test(await cells.nth(1).getAttribute("aria-label")));
+    await done.locator('button[aria-label="Later pictures"]').click();
+    check("browser: its pages show every picture", await wait(async () => /^Picture 21, 3:20/.test(await cells.first().getAttribute("aria-label"))) && /21–40 of 45/.test(await done.locator("[data-pages]").textContent()));
+    await cells.nth(2).click();
+    check("browser: a picture on the sheet opens at full size", await wait(async () => (await done.locator('[data-picture="23"] img').count()) === 1) && /after 3:40/.test(await done.locator("[data-picture]").textContent()));
+    if (process.env.BENCHLINK_SCREENSHOTS) await sc.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/series.png` });
+    const [zipped] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }).catch(() => null), done.locator("button", { hasText: "Download all" }).click()]);
+    const list = zipped ? require("child_process").spawnSync("python3", ["-c", "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(*z.namelist(), z.read(z.namelist()[45])[1:4])", await zipped.path()], { encoding: "utf8" }) : {};
+    check("browser: the ZIP has every picture under its time", !list.status && /^pictures\.csv 00001_0h00m00s\.png .*00045_0h07m20s\.png b'PNG'/.test(list.stdout ?? "") && zipped.suggestedFilename() === "20261201-120000.zip", `${list.stdout} ${list.stderr}`);
+    await sc.locator('select[aria-label="When to take a picture"]').selectOption("change");
+    await sc.locator("button", { hasText: "Choose the area" }).click();
+    const aim = sc.locator("[data-aim]");
+    await aim.waitFor({ timeout: 10000 }).catch(() => {});
+    await aim.scrollIntoViewIfNeeded().catch(() => {});
+    const box = await aim.boundingBox();
+    if (box) {
+      await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.5);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.6);
+      await page.mouse.move(box.x + box.width * 0.75, box.y + box.height * 0.75);
+      await page.mouse.up();
+    }
+    check("browser: a rectangle drawn on the picture is the area", /50 × 25 %/.test(await sc.locator("[data-crop]").textContent()), await sc.locator("[data-crop]").textContent());
+    await sc.locator('input[aria-label="Name of the series"]').fill("display");
+    await sc.locator('button[type="submit"]').click();
+    const taking = sc.locator("[data-running]");
+    check("browser: Start takes pictures, and the new series is open", await wait(async () => /Taking pictures.*display.*when it changes.*1 picture/.test(await taking.textContent({ timeout: 1000 })))
+      && await wait(async () => (await sc.locator('[data-series="20261201-130000"] [data-sheet] button').count()) === 1), await sc.textContent());
+    await taking.locator("button", { hasText: "Stop" }).click();
+    check("browser: Stop ends the series", await wait(async () => (await taking.count()) === 0 && (await sc.locator("[data-series]").count()) === 2), await sc.textContent());
   }
   // a relay box (sim_relay): switches, a slider, a knob and a chart on a bench, built from what the device declares
   const relay = process.env.BENCHLINK_RELAY_DEVICE;

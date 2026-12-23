@@ -73,6 +73,20 @@ interface CameraSource {
         throw UnsupportedOperationException("this camera cannot watch")
 
     /**
+     * Watches [shot]'s area until [shouldStop] (feature "watch_series"): every frame's brightness grid
+     * goes to [frame], and where that answers true, that very frame to [picture] (upright, cropped).
+     */
+    suspend fun watchSeries(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, light: Boolean, shouldStop: () -> Boolean, frame: (FloatArray) -> Boolean, picture: (ByteArray) -> Unit): Unit =
+        throw UnsupportedOperationException("this camera cannot watch")
+
+    /**
+     * Pictures of a series on one contact sheet (feature "sheet"), row by row, each read when it is drawn:
+     * [layout] says how large, the texts go below them where the source can write.
+     */
+    fun sheet(layout: SheetLayout, pictures: List<Pair<String, () -> ByteArray>>): ByteArray =
+        throw UnsupportedOperationException("no contact sheets here")
+
+    /**
      * Every frame of [shot]'s area, as fast as the camera delivers them (feature "frames"), with the
      * exposure held still after a second and the light on where [light]; until [shouldStop] says so
      * or the coroutine is cancelled.
@@ -130,6 +144,15 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     /** benchlink name -> camera: the configuration's `cameras` table, else every camera of the source. */
     val cameras: LinkedHashMap<String, CameraInfo>
     private val lock = Mutex()
+    /** How many wait for the camera: a series that watches it lets them in between. */
+    private val waiting = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Runs [block] with the camera to itself. */
+    private suspend fun <T> use(block: suspend () -> T): T {
+        waiting.incrementAndGet()
+        try { lock.lock() } finally { waiting.decrementAndGet() }
+        try { return block() } finally { lock.unlock() }
+    }
     private var shots = 0
     /** The cameras with a light, and the lights switched on with set_light (until switched off). */
     private val lit: List<String>
@@ -263,7 +286,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             val failed = mutableListOf<String>()
             for (n in on) {
                 try {
-                    withTimeoutOrNull(STOP_WAIT_MS) { lock.withLock { source.setLight(cameras.getValue(n), false) } }
+                    withTimeoutOrNull(STOP_WAIT_MS) { use { source.setLight(cameras.getValue(n), false) } }
                         ?: throw ActionException("the camera stayed busy for ${STOP_WAIT_MS / 1000} s")
                     lights[n] = false
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -289,7 +312,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     /** The agent stops or restarts: no light stays on without a driver that can switch it off. */
     override suspend fun close() {
         for (n in lightsOn()) {
-            try { lock.withLock { source.setLight(cameras.getValue(n), false) }; lights[n] = false } catch (e: Exception) { Log.w(tag, "could not switch the light of $n off: ${e.message}") }
+            try { use { source.setLight(cameras.getValue(n), false) }; lights[n] = false } catch (e: Exception) { Log.w(tag, "could not switch the light of $n off: ${e.message}") }
         }
     }
 
@@ -298,7 +321,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val def = defaultCamera()
         val name = a.strOrNull("camera") ?: if (def in lit) def else lit.first()
         if (name !in lit) throw ActionException("camera '$name' has no light (cameras with one: ${lit.joinToString(", ")})")
-        lock.withLock {
+        use {
             try {
                 source.setLight(cameras.getValue(name), on)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -334,7 +357,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val gen = estops.get()
         try {
             kotlinx.coroutines.coroutineScope {
-                val job = async { lock.withLock { source.frames(cam, source.chosenRotation ?: rotation, shot, light, shouldStop, frame) } }
+                val job = async { use { source.frames(cam, source.chosenRotation ?: rotation, shot, light, shouldStop, frame) } }
                 val r = Running(job, light || name in lightsOn())
                 running += r
                 try {
@@ -356,11 +379,53 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         if (estops.get() != gen) throw ActionException("the camera was stopped by an emergency stop")
     }
 
+    // -- for picture series ------------------------------------------------------------------------
+
+    /** Whether series of pictures work here ([SeriesDriver]), and whether they can follow the changes of an area. */
+    val canSeries: Boolean get() = "sheet" in source.features
+    val canWatchSeries: Boolean get() = "watch_series" in source.features
+    val hasLights: Boolean get() = lit.isNotEmpty()
+
+    /** Which picture a series takes, checked: as capture's arguments. */
+    class SeriesShot(val name: String, val camera: CameraInfo, val w: Int, val h: Int, val quality: Int, val light: Boolean, val shot: Shot)
+
+    fun seriesShot(a: JsonObject): SeriesShot {
+        val (name, cam) = cameraOf(a)
+        val (w, h) = sizeOf(a)
+        val light = (a["light"] as? JsonPrimitive)?.booleanOrNull == true
+        if (light && name !in lit) throw ActionException("camera '$name' has no light that may be used")
+        return SeriesShot(name, cam, w, h, a.num("quality")?.toInt() ?: quality, light, shotOf(a))
+    }
+
+    /** The arguments that say which picture (camera, size, light, crop, focus, exposure), as capture has them. */
+    fun seriesProperties(b: kotlinx.serialization.json.JsonObjectBuilder) {
+        val all = (actionSpecs().getValue("capture").inputSchema["properties"] as JsonObject)
+        for ((k, v) in all) if (k !in setOf("delay_s", "count", "interval_s")) b.put(k, v)
+    }
+
+    suspend fun seriesPicture(s: SeriesShot): ByteArray = takeOne(s.name, s.camera, s.w, s.h, s.quality, s.light, s.shot, 0L)
+
+    /** Watches for a series until [shouldStop], until somebody else needs the camera, or an emergency stop. */
+    suspend fun watchSeries(s: SeriesShot, shouldStop: () -> Boolean, frame: (FloatArray) -> Boolean, picture: (ByteArray) -> Unit) {
+        val gen = estops.get()
+        try {
+            lock.withLock {
+                source.watchSeries(s.camera, source.chosenRotation ?: rotation, s.shot, s.w, s.h, s.light, { shouldStop() || waiting.get() > 0 || estops.get() != gen }, frame, picture)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw ActionException("camera '${s.name}': ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    fun sheet(layout: SheetLayout, pictures: List<Pair<String, () -> ByteArray>>): ByteArray = source.sheet(layout, pictures)
+
     /** The default camera's light on or off (a stroboscope blinks it); counted as set_light, so an emergency stop switches it off. */
     suspend fun switchLight(on: Boolean) {
         val name = defaultCamera()
         if (name !in lit) throw ActionException("camera '$name' has no light that may be used (the app's light switch)")
-        lock.withLock { source.setLight(cameras.getValue(name), on) }
+        use { source.setLight(cameras.getValue(name), on) }
         lights[name] = on
     }
 
@@ -451,7 +516,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val seen = try {
             kotlinx.coroutines.coroutineScope {
                 val job = async {
-                    lock.withLock {
+                    use {
                         source.watch(cam, source.chosenRotation ?: rotation, shot, w, h, (timeoutS * 1000).toLong()) { grid -> detector.feed(grid)?.let { share = it; true } ?: false }
                     }
                 }
@@ -511,7 +576,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             kotlinx.coroutines.coroutineScope {
                 val job = async {
                     if (delayMs > 0) delay(delayMs)
-                    lock.withLock {
+                    use {
                         val rot = source.chosenRotation ?: rotation
                         withTimeoutOrNull((CAPTURE_TIMEOUT_S * 1000).toLong()) {
                             when {
@@ -591,7 +656,7 @@ class SimCameraSource(
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray =
         testPicture(minOf(maxW, 640), minOf(maxH, 480), n++ + (System.currentTimeMillis() / 500).toInt())
 
-    override val features = setOf("frames")
+    override val features = setOf("frames", "sheet", "watch_series")
     override fun hasLight(camera: CameraInfo) = light
     @Volatile private var torch = false
     override suspend fun setLight(camera: CameraInfo, on: Boolean) { torch = on }
@@ -612,6 +677,29 @@ class SimCameraSource(
             frame(CamFrame(t, FloatArray(32 * 24) { b }, 0f, 0f))
             k++
         }
+    }
+
+    /** 10 looks a second at [scene]. */
+    override suspend fun watchSeries(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, light: Boolean, shouldStop: () -> Boolean, frame: (FloatArray) -> Boolean, picture: (ByteArray) -> Unit) {
+        val t0 = System.nanoTime()
+        while (!shouldStop()) {
+            val b = scene((System.nanoTime() - t0) / 1e9).toFloat()
+            if (frame(FloatArray(32 * 24) { b })) picture(take(camera, maxW, maxH, 80, 0.0, rotation))
+            kotlinx.coroutines.delay(100)
+        }
+    }
+
+    /** The test pictures side by side, without texts. */
+    override fun sheet(layout: SheetLayout, pictures: List<Pair<String, () -> ByteArray>>): ByteArray {
+        val out = ByteArray(layout.width * layout.height * 3)
+        for ((i, p) in pictures.withIndex()) {
+            val (w, h, px) = Png.decodeRgb(p.second())
+            for (y in 0 until layout.pictureH) for (x in 0 until layout.cellW - SheetLayout.GAP) {
+                val from = (y * h / layout.pictureH * w + x * w / (layout.cellW - SheetLayout.GAP)) * 3
+                px.copyInto(out, ((i / layout.columns * layout.cellH + y) * layout.width + i % layout.columns * layout.cellW + x) * 3, from, from + 3)
+            }
+        }
+        return Png.rgb(layout.width, layout.height, out)
     }
 
     companion object {

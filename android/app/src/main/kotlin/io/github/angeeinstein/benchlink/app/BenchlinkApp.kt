@@ -63,6 +63,10 @@ object AgentState {
     fun sessions(): io.github.angeeinstein.benchlink.core.SessionDriver? =
         links.firstNotNullOfOrNull { (it.driver as? io.github.angeeinstein.benchlink.core.PhoneDriver)?.parts?.get("sessions") as? io.github.angeeinstein.benchlink.core.SessionDriver }
 
+    /** Its picture series, while it shares a camera. */
+    fun series(): io.github.angeeinstein.benchlink.core.SeriesDriver? =
+        links.firstNotNullOfOrNull { (it.driver as? io.github.angeeinstein.benchlink.core.PhoneDriver)?.parts?.get("series") as? io.github.angeeinstein.benchlink.core.SeriesDriver }
+
     fun summary(): String {
         val l = links
         return when {
@@ -369,6 +373,7 @@ class BenchlinkApp : Application() {
         Drivers.sensorSource = { dev -> PhoneSensors(this, dev) }
         // microphone devices use the phone's microphone
         Drivers.sessionStore = { io.github.angeeinstein.benchlink.core.SessionStore(java.io.File(filesDir, "sessions")) }
+        Drivers.seriesStore = { io.github.angeeinstein.benchlink.core.SessionStore(java.io.File(filesDir, "series"), what = "series") }
         Drivers.audioSource = { _ -> PhoneMicrophone(this) }
         Drivers.audioSink = { _ -> PhoneAudioOut(this) }
         Drivers.bluetooth = { _ -> PhoneBluetooth(this) }

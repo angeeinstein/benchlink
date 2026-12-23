@@ -109,6 +109,9 @@ export function createServer(env: Env): McpServer {
           s.manifest.traits?.includes("session/1")
             ? "This phone records sessions (session/1): session_start (sensors, and audio and location where the user wants them, up to 60 min), session_mark for a moment, session_stop. The files stay on the phone; a person downloads them in the dashboard. Read them in steps: session_info, then session_sensors / session_audio / session_location of the whole session as an overview, then only the time range you need. All times are seconds since the session's start."
             : "",
+          s.manifest.traits?.includes("series/1")
+            ? "This phone takes picture series (series/1): to watch a display for minutes to hours, series_start with crop on the display (every_s, or on_change where offered) instead of many captures; the phone goes on by itself. Look at the first picture it answers with, then read with series_sheet: the whole series first, then the range you need, then single pictures with series_picture. It works while the series runs."
+            : "",
           row?.read_only ? "This device is read-only: mutating actions and non-query SCPI commands are refused." : "",
         ].filter(Boolean),
       });

@@ -210,6 +210,11 @@ asked, for up to an hour into files on the phone, also with the screen off. Star
 (*This phone*, with a large *Mark this moment* button while it runs), in the dashboard or through an AI
 agent; download the files in the dashboard (*Sessions*).
 
+**Picture series** (docs/SERIES.md): the phone watches a display for hours with its camera, one picture
+every so often or at every change, and keeps them; look at them as contact sheets in the dashboard
+(*Picture series*) or let an AI agent read them. While one runs, the phone's page shows it with a
+button to stop it.
+
 **Measurements** (the phone measures on its own, Android 5 or later; docs/MEASURE.md): offered
 whenever the phone shares its sensors, microphone or camera, in their own category `measure`.
 - `measure` (waits, up to 280 s) or `measure_start` with `measure_status` (what it found so far),

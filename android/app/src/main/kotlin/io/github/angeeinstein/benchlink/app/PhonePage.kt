@@ -38,13 +38,14 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
     private var btList: LinearLayout? = null
     /** The line with the running session's time (set by build(): declared before it). */
     private var sessionLine: TextView? = null
+    private var seriesLine: TextView? = null
     override val view: View = build()
 
     private fun build(): View {
         val col = ui.column(16)
         val file = a.fileDevices()
         val phones = file.filter { it.driver == "phone" }
-        if (detail == null) phones.firstOrNull()?.let { sessionCard(col, it) }
+        if (detail == null) phones.firstOrNull()?.let { seriesCard(col); sessionCard(col, it) }
         for (p in phones) if (detail == null) tiles(col, p) else detailOf(col, p, detail)
         if (phones.isEmpty() && detail == null && file.none { it.driver in LEGACY && !Settings.isInstrument(it) }) {
             // only instruments here so far: this phone itself shares nothing until it is paired
@@ -115,6 +116,26 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
     }
 
     // -- session recordings (docs/SESSIONS.md) -----------------------------------------------------------
+    private fun seriesText(s: io.github.angeeinstein.benchlink.core.SeriesDriver.Now): String {
+        // in tens after the first ones: a screen changed all the time never looks idle to Android
+        val n = if (s.pictures < 10) "${s.pictures}" else "${s.pictures / 10 * 10}+"
+        val every = io.github.angeeinstein.benchlink.core.Protocol.num(s.everyS)
+        return listOf(s.name, if (s.onChange) "when the area changes" else "every $every s", "$n picture${if (s.pictures == 1) "" else "s"}").filter { it.isNotEmpty() }.joinToString(" \u00b7 ")
+    }
+
+    /** Only while a picture series runs (started in the dashboard or by an AI agent): what it does, and Stop. */
+    private fun seriesCard(col: LinearLayout) {
+        val s = AgentState.series()?.running() ?: return
+        val c = ui.card()
+        ui.add(c, ui.title("Taking pictures"), 0)
+        seriesLine = ui.text(seriesText(s), 15f).also { ui.add(c, it, 4) }
+        ui.add(c, ui.button("Stop taking pictures") {
+            a.scope.launch { withContext(Dispatchers.IO) { AgentState.series()?.stopNow() }; toast(a, "Stopped: the pictures are in the dashboard under Picture series") }
+        }, 8)
+        ui.add(col, c, 0)
+        ui.add(col, View(a), 12)
+    }
+
     /**
      * While one is recorded: its time, a big Mark button and Stop. Else what to record, and Start. It is
      * there for what the switches share, also while the agent connects again after one was tapped: the
@@ -398,6 +419,11 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
 
     override fun refresh() {
         btList?.let { if (it.isAttachedToWindow) fillConnections(it) }
+        seriesLine?.let { line ->
+            val s = AgentState.series()?.running() ?: return@let
+            val text = seriesText(s)
+            if (line.text.toString() != text) line.text = text
+        }
         sessionLine?.let { line ->
             val s = AgentState.sessions()?.running() ?: return@let
             // whole minutes only: a screen changed every second never looks idle to Android
