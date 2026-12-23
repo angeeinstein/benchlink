@@ -330,6 +330,30 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ev["data"]["message"], "protection reset, by alice")
         self.assertEqual(ev["clears"], ["protection_tripped"])
 
+    async def test_a_changed_range_reaches_the_hub_without_a_new_connection(self):
+        h = self.hub
+        target = lambda m: next(a for a in m["actions"] if a["name"] == "ramp_voltage")["input_schema"]["properties"]["target_v"]["maximum"]  # noqa: E731
+        # an older hub reads a manifest only when a device connects: it gets a new connection
+        await h.call("set_limits", {"v_max": 20})
+        for _ in range(100):
+            if h.welcomes == 2:
+                break
+            await asyncio.sleep(0.1)
+        self.assertEqual((h.welcomes, target(h.hello["manifest"])), (2, 20))
+        # a hub that takes it gets it on the open connection
+        h.features = [*h.features, "manifest"]
+        h.connected.clear()
+        await h.ws.close()
+        await asyncio.wait_for(h.connected.wait(), 10)
+        await h.call("set_limits", {"v_max": 12})
+        await h.call("set_limits", {"v_max": 10})
+        m = await h.wait_for(lambda m: m.get("type") == "manifest" and target(m["manifest"]) == 10)
+        self.assertEqual(m["manifest"]["actions"][-1]["name"], "emergency_stop")
+        self.assertEqual(h.welcomes, 3)  # still the same connection
+        r = await h.call("ramp_voltage", {"target_v": 11, "seconds": 1})  # the library checks the new range
+        self.assertIn("target_v", r["error"])
+        self.assertEqual((await h.call("set_limits", {"v_max": 12}))["ok"], True)
+
     async def test_ramp_answers_later(self):
         h = self.hub
         t0 = time.monotonic()

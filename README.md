@@ -68,7 +68,7 @@ STOP ALL is always in the top bar; on phones the pages are in a bottom navigatio
 | Tool | Purpose |
 |---|---|
 | `list_devices()` | id, kind, model, online, last_seen, read_only, newest telemetry values and alert |
-| `describe_device(device_id)` | manifest: description, traits, telemetry channels and actions with JSON-schema parameters and access levels |
+| `describe_device(device_id, actions?)` | manifest: description, traits, telemetry channels and actions with JSON-schema parameters and access levels; above 20 actions first only names, descriptions and argument names, then with `actions` the full schemas of the ones needed |
 | `call(device_id, action, args, confirm?)` | run a manifest action; returns text, JSON (as text) or images. `confirm: true` only for actions with access `explicit`, when the user asked for exactly that |
 | `scpi(device_id, command, timeout_ms?, confirm?)` | raw SCPI; read-only devices allow queries only |
 | `emergency_stop(device_id \| "all")` | safe state now, bypassing the request queue |

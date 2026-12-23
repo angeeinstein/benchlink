@@ -47,6 +47,8 @@ class SharedCasesTest(unittest.TestCase):
                 for key in ("kind", "vendor", "supports_scpi"):
                     if key in e:
                         self.assertEqual(m[key], e[key])
+                if "local_url" in e:
+                    self.assertEqual(m.get("local_url"), e["local_url"])
                 if "traits" in e:
                     self.assertEqual(m.get("traits"), e["traits"])
                 if "telemetry" in e:

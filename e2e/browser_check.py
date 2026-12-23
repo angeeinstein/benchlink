@@ -44,7 +44,7 @@ cfg += f'\n[[device]]\nid = "jobs-browser"\ndriver = "sim_charger"\nkey = "{jkey
 # a second simulated supply, with the optional parts of the panel: locked, Release STOP, OVP and OCP
 e2e.delete_device(b, csrf, "latch-browser")
 latkey = e2e.add_device(b, csrf, "latch-browser")
-cfg += f'\n[[device]]\nid = "latch-browser"\ndriver = "sim_psu"\nkey = "{latkey}"\n[device.options]\nstop_latch = true\nnoise = 0\n'
+cfg += f'\n[[device]]\nid = "latch-browser"\ndriver = "sim_psu"\nkey = "{latkey}"\n[device.options]\nstop_latch = true\nnoise = 0\nlocal_url = "http://192.0.2.10:8080/ui"\n'
 with open(agent.cfg, "w") as f:
     f.write(cfg)
 agent.start()

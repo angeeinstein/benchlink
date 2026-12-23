@@ -119,6 +119,12 @@ export function DevicePage({ id }: { id: string }) {
             {/* the polled summary is current: a phone that starts sharing its flash gets its STOP without a reload */}
             {(live ? live.outputs : m?.outputs !== false) && <button class="stop big" onClick={stop} disabled={stopState?.cls === "mut"}>STOP</button>}
             {stopState && <span class={"small stopstate " + stopState.cls} role="status">{stopState.text}</span>}
+            {m?.local_url && /^https?:\/\//.test(m.local_url) && (
+              <span class="ownpage">
+                <a class="btn" href={m.local_url} target="_blank" rel="noopener noreferrer" data-local-url>Open its own page</a>
+                <span class="mut small">only in the same network</span>
+              </span>
+            )}
             {m?.remote_screen && online && <a class="btn" href={"/app/devices/" + encodeURIComponent(id) + "/screen"} data-remote-screen>Remote screen</a>}
           </div>
         </div>

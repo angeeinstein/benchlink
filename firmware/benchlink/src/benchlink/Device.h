@@ -19,7 +19,7 @@
 namespace benchlink {
 
 /** Who may run an action (PROTOCOL.md 3.1); enforced by the hub. */
-constexpr const char* kLibraryVersion = "benchlink-esp32/0.9.0";
+constexpr const char* kLibraryVersion = "benchlink-esp32/0.10.0";
 
 enum class Access { Normal, Explicit, Dashboard, None };
 /** Event level (PROTOCOL.md 3.9). */
@@ -257,6 +257,9 @@ class Device : private WebSocket::Listener {
   Device& vendor(const std::string& v);
   Device& model(const std::string& m);
   Device& version(const std::string& agentVersion);
+  /** The device's own page in its network, e.g. "http://192.0.2.10": the dashboard shows it as a link
+   *  ("Open its own page"). Only http and https. May change later: call manifestChanged() then. */
+  Device& localUrl(const std::string& url);
   /** A shared convention the device follows, e.g. "power_output/1" (docs/traits). */
   Device& trait(const std::string& t);
   /** false: the device switches nothing (a sensor), so the dashboard shows no STOP button for it.
@@ -294,6 +297,15 @@ class Device : private WebSocket::Listener {
    *  device's alert: event("protection_reset", "reset", Level::Info, {"protection_tripped"}). */
   void event(const char* name, Level level, const std::function<void(JsonObject)>& fill = nullptr, const std::vector<std::string>& clears = {});
   void event(const char* name, const char* message, Level level = Level::Info, const std::vector<std::string>& clears = {});
+
+  /** A new range for a number argument, e.g. after another supply was connected or a limit changed:
+   *  range("set_output", "voltage_v", 0, 25). It holds at once, and the hub learns of it (manifestChanged()).
+   *  False if there is no such argument. */
+  bool range(const char* action, const char* argument, double min, double max);
+  /** What the device told the hub about itself has changed (range(), localUrl(), describe(), model()): it is
+   *  sent again, at most once a second, without a new connection. A hub that cannot do that
+   *  gets a new connection instead, once no request is open. */
+  void manifestChanged() { manifestDirty_ = true; }
 
   State state() const { return state_; }
   bool online() const { return state_ == State::Online; }
@@ -336,13 +348,14 @@ class Device : private WebSocket::Listener {
   void sampleTelemetry(uint32_t now);
   void flushTelemetry(uint32_t now, bool force);
   void flushEvents();
+  void sendManifest(uint32_t now);
   void logf(LogLevel l, const char* fmt, ...);
 
   Platform& p_;
   mutable JsonMemory mem_;  // before every document that uses it
   WebSocket ws_;
   Url url_;
-  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = kLibraryVersion;
+  std::string urlText_, id_, key_, kind_ = "generic", description_, vendor_, model_, version_ = kLibraryVersion, localUrl_;
   bool keyInHello_ = false, outputs_ = true;
   std::vector<std::string> traits_;
   std::vector<ActionSpec> actions_;
@@ -373,6 +386,9 @@ class Device : private WebSocket::Listener {
   size_t sampleCount_ = 0;
   std::vector<std::string> events_;  // serialized, waiting to be sent
   bool filesOk_ = false;             // the hub knows results that are files
+  bool manifestOk_ = false;          // the hub takes a new manifest on the open connection
+  bool manifestDirty_ = false;
+  uint32_t manifestDue_ = 0;         // not again before this time
   bool inTransfer_ = false;          // sending the chunks of a large answer
   std::vector<JsonDocument> waiting_;  // requests that came in meanwhile, handled after it
 };

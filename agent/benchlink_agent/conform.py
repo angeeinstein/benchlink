@@ -276,6 +276,7 @@ class Session:
         self.error_signal = asyncio.Event()
         self.telemetry: list[tuple[float, dict]] = []
         self.events: list[dict] = []
+        self.manifests = 0  # changed ones sent on this connection
         self.stray: list[str] = []
         self.unknown_types: list[str] = []
         self.problems: list[rules.Finding] = []
@@ -330,6 +331,12 @@ class Session:
                 p.on_chunk(now, msg)
         elif t == "telemetry":
             self.telemetry.append((now, msg))
+        elif t == "manifest":  # a changed one on the open connection (PROTOCOL.md 3.13)
+            self.manifests += 1
+            try:
+                self.problems.extend(rules.validate_manifest(msg.get("manifest"))[1])
+            except rules.RuleError as exc:
+                self.problems.append(("fail", f"manifest message: {exc.message} (the hub keeps the old one)"))
         elif t == "event":
             self.events.append(msg)
         elif t == "error":
@@ -665,7 +672,7 @@ class Conformance:
             "chunk_bytes": self.chunk_bytes,
         }
         if features:
-            welcome["features"] = ["telemetry", "event_levels"]
+            welcome["features"] = ["telemetry", "event_levels", "files", "manifest"]
             welcome["telemetry_interval_s"] = self.telemetry_interval_s
         await arr.ws.send(json.dumps(welcome))
         return Session(arr.ws, welcome)
@@ -1007,6 +1014,8 @@ class Conformance:
             r.add("note", "telemetry: older hub", "sent telemetry although welcome had no 'features'; older hubs answer it with unknown_type (PROTOCOL.md 3.2)")
         else:
             r.add("pass", "telemetry: older hub", "no telemetry when the hub does not offer it")
+        if s.manifests:
+            r.add("note", "manifest: older hub", "sent a manifest message although welcome did not offer it; an older hub reads a manifest only in hello (PROTOCOL.md 3.13)")
         if any(e.get("name") == "safe_state_entered" for e in s.events):
             r.add("pass", "safe state on connection loss", "reported safe_state_entered after reconnecting")
         else:

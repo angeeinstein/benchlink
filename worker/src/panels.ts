@@ -75,7 +75,7 @@ export const PANELS_CSS = `
 .sp.pending .sp-num{color:var(--accent)}
 .sp-set{display:none;padding:2px 10px}.sp.pending .sp-set{display:inline-block}
 .sp-ctl{display:flex;align-items:center;gap:6px}
-.sp-ctl .sp-range{flex:1;min-width:0;height:28px;accent-color:var(--accent);cursor:pointer}
+.sp-ctl .sp-range{flex:1;min-width:0;height:28px;padding:0;accent-color:var(--accent);cursor:pointer}
 .sp.unknown .sp-range,.sp.unknown .knob{opacity:.35}
 .sp-step{width:34px;height:34px;padding:0;font-size:18px;line-height:1;flex:none}
 .sp-scale{display:flex;justify-content:space-between;font-size:11px;color:var(--mut);margin-top:2px}

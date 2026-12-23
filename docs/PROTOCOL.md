@@ -222,6 +222,7 @@ before.
 | `actions[].concurrent` | bool | the device runs it beside another action, e.g. one that waits minutes for a charge to end: the hub sends it at once, outside the queue (section 3.4). Optional; ignored on `emergency_stop`. Hubs before the end of December 2026 queue it like any other |
 | `actions[].ui` | object | dashboard hints: `group` (section name), `widget` (`readout`: show the result inside the action), `unit`, `label`, `order` |
 | `input_schema.properties.<arg>.ui` | object | per-argument hints: `widget` (`slider` for numbers with `minimum` and `maximum`, `toggle` for booleans, `number`: typed only), `unit`, `step`, `channel` (the telemetry channel with the argument's current value; `{relay}` in it stands for the action's argument `relay`, e.g. `"relay{relay}.on"`; `null` in it: not known, so the control shows no value). A bench builds a switch, slider or knob from a boolean or a number with `minimum` and `maximum` (whole numbers, a `step` or the widget `slider`), one per choice where the action needs a second argument with an `enum`; not for actions marked `confirm`. `options_from`: choices that depend on what is stored in the device, `{"action": "list_batteries", "items": "batteries", "value": "id", "label": "name"}`: the form calls that action (it only reads and needs no arguments), takes the entries from the list `items` in its JSON answer, shows `label` and sends `value` (defaults `id` and the value itself; an entry may also be a plain text or number; at most 200). When the list cannot be read or is empty, the form shows a text field |
+| `local_url` | string | the device's own page in its network, e.g. `"http://192.0.2.10/"`: the dashboard shows it as the link **Open its own page**, which works only in the same network. Only `http` and `https`, at most 200 characters, no user name or password; anything else is dropped. The hub never opens it, and AI agents do not get it. Optional |
 | `remote_screen` | object | the device can show its screen in the dashboard and take taps (section 3.11): `{"codec": "h264", "width": 1024, "height": 600}`. Only when the device's owner switched it on. |
 | `outputs` | boolean | `false` when the device switches nothing (sensors, a microphone, a webcam): the dashboard and the app then show no STOP button for it (docs/DEVICE_MODEL.md section 5). Leave it out otherwise; any other value counts as a device with outputs. `emergency_stop` is still required and still sent by STOP ALL. |
 
@@ -274,7 +275,7 @@ before.
   "offline_after_s": 60,
   "max_frame_bytes": 262144,
   "chunk_bytes": 49152,
-  "features": ["telemetry", "event_levels", "remote_screen", "telemetry_live", "files"],
+  "features": ["telemetry", "event_levels", "remote_screen", "telemetry_live", "files", "manifest"],
   "telemetry_interval_s": 5
 }
 ```
@@ -283,7 +284,8 @@ The device should use `ping_interval_s` and `chunk_bytes` from `welcome` instead
 values when present.
 
 `features` lists optional message types and fields the hub understands. A device uses the remote
-screen (section 3.11) only if `features` contains `"remote_screen"`. A device sends
+screen (section 3.11) only if `features` contains `"remote_screen"`, and sends a changed manifest
+(section 3.13) only if it contains `"manifest"`. A device sends
 `telemetry` messages (section 3.10) only if `features` contains `"telemetry"`; older hubs send no
 `features` and would answer them with `unknown_type`. `telemetry_interval_s` is the shortest
 interval between telemetry messages the hub wants (default 5 s), except while a page watches the
@@ -580,6 +582,21 @@ screen) and receive
 A page in a hidden browser tab closes its socket. At most 20 pages watch one device; the oldest is
 closed with code 4000 for a newer one. A page without a socket polls every 2 s and tries again. The hub
 uses no timers for this, and messages to pages are not billed, so it suits Cloudflare's free plan.
+
+### 3.13 `manifest` (device → hub, only if `welcome.features` has `"manifest"`)
+
+```json
+{ "type": "manifest", "manifest": { ... } }
+```
+
+The device's whole manifest again, as in `hello` (section 3.1), when something in it has changed: the range of
+a setpoint after a new limit, an action that appears or goes away, `local_url`. The device stays online,
+and open pages show the change at once. The owner's access choices are kept, also for an action that goes
+away and comes back; a category they set covers new actions too.
+
+- A manifest the hub cannot take is answered with `error` (`bad_message`, `too_large`); the old one stays.
+- At most about one per second. An unchanged manifest is ignored.
+- Without `"manifest"` in `features` the hub reads it only in `hello`: such a device reconnects, as before.
 
 ## 4. The reserved action `scpi`
 

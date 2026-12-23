@@ -5,6 +5,14 @@ pin it with that tag (see `../README.md`, "Use it from another repository"). Ver
 semantic versioning; while it is 0.x a new minor version (0.2.0) may change the API, a patch
 (0.1.1) never does.
 
+## 0.10.0
+
+- `bl.range(action, argument, min, max)`: a new range for a number argument at run time, e.g. after a limit
+  changed. It holds at once, and the hub gets the changed manifest on the open connection: the device is
+  not shown offline for it. `bl.manifestChanged()` does the same after `localUrl()`, `describe()` or
+  `model()`. An older hub gets a new connection instead.
+- `bl.localUrl("http://192.0.2.10")`: the device's own page as a link in the dashboard.
+
 ## 0.9.0
 
 - `r.file(name, mime, data, len)`: a result that is a file, e.g. a recording as CSV. The dashboard offers it

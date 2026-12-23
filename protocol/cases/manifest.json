@@ -1127,6 +1127,132 @@
           "start_charge": "check_charge"
         }
       }
+    },
+    {
+      "name": "the device's own page",
+      "manifest": {
+        "vendor": "x",
+        "model": "y",
+        "kind": "z",
+        "description": "d",
+        "local_url": "http://192.0.2.10",
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "x",
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "local_url": "http://192.0.2.10/"
+      }
+    },
+    {
+      "name": "its own page with https, port and path",
+      "manifest": {
+        "vendor": "x",
+        "model": "y",
+        "kind": "z",
+        "description": "d",
+        "local_url": "https://supply.local:8443/ui?x=1",
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "x",
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "local_url": "https://supply.local:8443/ui?x=1"
+      }
+    },
+    {
+      "name": "an address that is not http is dropped",
+      "manifest": {
+        "vendor": "x",
+        "model": "y",
+        "kind": "z",
+        "description": "d",
+        "local_url": "javascript:alert(1)",
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "x",
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "local_url": null
+      }
+    },
+    {
+      "name": "an address with a password is dropped",
+      "manifest": {
+        "vendor": "x",
+        "model": "y",
+        "kind": "z",
+        "description": "d",
+        "local_url": "http://admin:secret@192.0.2.10/",
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "x",
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "local_url": null
+      }
+    },
+    {
+      "name": "an address without a host is dropped",
+      "manifest": {
+        "vendor": "x",
+        "model": "y",
+        "kind": "z",
+        "description": "d",
+        "local_url": "http:///x",
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "x",
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "local_url": null
+      }
+    },
+    {
+      "name": "a file address is dropped",
+      "manifest": {
+        "vendor": "x",
+        "model": "y",
+        "kind": "z",
+        "description": "d",
+        "local_url": "file:///etc/passwd",
+        "actions": [
+          {
+            "name": "emergency_stop",
+            "description": "x",
+            "mutating": true
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "local_url": null
+      }
     }
   ]
 }

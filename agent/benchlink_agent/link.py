@@ -74,14 +74,14 @@ class DeviceLink:
     # -- public -----------------------------------------------------------------------------
     async def run(self) -> None:
         attempt = 0
-        manifest = self.driver.manifest()
+        self.driver.manifest()  # a driver without its required actions fails here, not in the loop
         while not self._stop.is_set():
             started = time.monotonic()
             close_code = None
             reason = ""
             self.status = "connecting"
             try:
-                close_code, welcomed = await self._session(manifest)
+                close_code, welcomed = await self._session()
             except InvalidStatus as exc:
                 status = exc.response.status_code
                 self.log.warning("hub refused the WebSocket upgrade: HTTP %s", status)
@@ -146,7 +146,7 @@ class DeviceLink:
         sep = "&" if "?" in self.cfg.hub_url else "?"
         return f"{self.cfg.hub_url}{sep}device_id={self.dev.id}"
 
-    async def _session(self, manifest: dict) -> tuple[int | None, bool]:
+    async def _session(self) -> tuple[int | None, bool]:
         self.log.info("connecting to %s", self.cfg.hub_url)
         async with connect(self._url(), **self._connect_kwargs()) as ws:
             self._ws = ws
@@ -154,6 +154,8 @@ class DeviceLink:
                 key = self.dev.key if self.cfg.key_in_hello else None
                 # live values (PROTOCOL.md 3.12) for devices with telemetry
                 features = ["telemetry_live"] if self.driver.telemetry_channels else None
+                self.driver.manifest_signal().clear()  # hello has the current one
+                manifest = self.driver.manifest()
                 await ws.send(protocol.dumps(protocol.hello(self.dev.id, AGENT_VERSION, manifest, key, features)))
                 welcome = await self._await_welcome(ws)
                 if welcome is None:
@@ -263,6 +265,18 @@ class DeviceLink:
                         self.driver.requeue_events(events[i:])  # sent after the reconnect
                         raise
 
+        async def manifest_sender():
+            signal = self.driver.manifest_signal()
+            while True:
+                await signal.wait()
+                signal.clear()
+                if "manifest" not in self.features:  # an older hub reads it only when a device connects
+                    self.log.info("the manifest changed; reconnecting")
+                    await ws.close(code=protocol.CLOSE_NORMAL, reason="the manifest changed")
+                    return
+                await ws.send(protocol.dumps(protocol.manifest(self.driver.manifest())))
+                await asyncio.sleep(1)  # at most one a second
+
         async def telemetry_sender():
             # Sample every telemetry_period_s, send the samples in one message per interval the hub
             # asked for (one stored row per message on the hub; PROTOCOL.md section 3.10).
@@ -309,7 +323,7 @@ class DeviceLink:
 
         worker_task = asyncio.ensure_future(worker())
         pinger_task = asyncio.ensure_future(pinger())
-        extra = [asyncio.ensure_future(event_sender())]
+        extra = [asyncio.ensure_future(event_sender()), asyncio.ensure_future(manifest_sender())]
         if self.driver.telemetry_channels and "telemetry" in self.features:
             extra.append(asyncio.ensure_future(telemetry_sender()))
         try:

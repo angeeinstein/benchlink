@@ -85,6 +85,7 @@ h2{font-size:13px;margin:22px 0 10px;text-transform:uppercase;letter-spacing:.05
 
 /* device page */
 .small{font-size:12px}
+.ownpage{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
 .badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--mut);white-space:nowrap}
 .badge.warn{border-color:var(--warn);color:var(--warn)}
 .badges{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}

@@ -588,6 +588,14 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await page.goto(`${HUB}/app/devices/${latch}`);
     const panel = page.locator('.devpage [data-panel="power_output"]');
     await panel.waitFor();
+    const own = page.locator("a[data-local-url]");
+    check("browser: the device's own page is a link, with a note on where it works", (await own.getAttribute("href")) === "http://192.0.2.10:8080/ui" && (await own.getAttribute("rel")).includes("noopener") && (await page.locator(".ownpage").textContent()).includes("only in the same network"));
+    if (process.env.BENCHLINK_SCREENSHOTS) await page.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/own-page.png` });
+    const volts = page.locator('form[data-action="set_output"] input[type="number"]').first();
+    const wasMax = await volts.getAttribute("max");
+    await call("set_limits", { v_max: 18 });
+    check("browser: a changed range shows without a reload, and the device stays online", wasMax === "25" && await until(async () => (await volts.getAttribute("max")) === "18") && (await page.locator(".devtitle .dot.on").count()) === 1, `${wasMax} ${await volts.getAttribute("max")}`);
+    await call("set_limits", { v_max: 25 });
     check("browser: OVP and OCP show next to the setpoints", await until(async () => (await panel.textContent()).includes("OVP 62.00 V · OCP 25.00 A")), await panel.textContent());
     check("browser: ...and nothing about a lock while there is none", (await panel.locator("[data-locked]").count()) === 0 && (await panel.locator("button", { hasText: "Release STOP" }).count()) === 0);
     // 10 ohm, 5 V, 0.499 A: nearly the current limit, so a guess from the numbers says CC; the device says CV
