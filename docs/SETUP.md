@@ -175,7 +175,7 @@ Tap a device card (**Open**) for its device page:
   are plotted. Raw SCPI is in the **SCPI console**.
 - **Measurement history**: the last 100 results of reading actions (screenshots, waveforms,
   measurements), from the dashboard and from AI agents; raw SCPI is not kept. Tap to view again.
-- **Manage device**: make the device **read-only** (mutating actions and non-query SCPI commands
+- **Manage device**: give it another **name** (its id stays, because the device signs in with it), make the device **read-only** (mutating actions and non-query SCPI commands
   are then refused), choose what **AI agents** may use, create another key (**New key**; older keys are marked
   red until you **Revoke** them, which disconnects a device using them), delete it.
 - **STOP** for this device; **STOP ALL** in the top bar stops all devices.

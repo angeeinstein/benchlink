@@ -10,7 +10,8 @@
 #   PAIRING-LINK   https://<benchlink>/device/connect/pair#... from the dashboard (Devices >
 #                + Add device > Phone, tablet, scope or PC > Copy link), in quotes: this computer pairs
 #                the scope with it and hands the result to the app (docs/DEVICE_MODEL.md)
-#   -n   the scope's name in benchlink with a pairing link (default: its model, e.g. MHO934)
+#   -n   the scope's name in benchlink with a pairing link (default: its model as the scope
+#        itself answers *IDN?, e.g. MHO934)
 #   --remote-screen   with a pairing link: its screen in the dashboard (docs/SETUP.md section 10)
 #   --arb-upload      with a pairing link: upload_arb may write new waveform files (docs/ANDROID_AGENT.md)
 #   benchlink-<id>.toml   instead of a link: a whole configuration file (for development)
@@ -31,7 +32,7 @@ while [ $# -gt 0 ]; do
     -n) NAME="$2"; shift 2 ;;
     --remote-screen) REMOTE_SCREEN=1; shift ;;
     --arb-upload) ARB_UPLOAD=1; shift ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     status|start|stop|restart|uninstall) CMD="$1"; shift ;;
     *://*/device/connect/pair#*) LINK="$1"; shift ;;
     *) CONFIG="$1"; shift ;;
@@ -114,9 +115,30 @@ if [ "${API:-0}" -ge 31 ] 2>/dev/null; then
   $ADB shell dumpsys deviceidle whitelist +"$PKG" >/dev/null || echo "  could not: switch it off in Android's settings (Apps, benchlink, Battery)" >&2
 fi
 
+# The model as the scope answers *IDN? (maker,model,serial,firmware). Android's own ro.product.model can
+# be that of the board inside (rk3399_rigol on an MHO934). Asked on the scope if it has nc, else from
+# here through adb forward; nothing if neither works, or if something else answers at that port.
+idn_model() {
+  # nc would wait as long as the scope keeps the connection open, so it is ended after 2 s
+  # shellcheck disable=SC2016 # for the shell that runs it, on the scope or here
+  ask='{ echo "*IDN?"; sleep 2; } | $N 127.0.0.1 $P 2>/dev/null & p=$!; sleep 2; kill $p 2>/dev/null'
+  field2() { tr -d '\r' | sed -n 's/^[^,]\{1,\},\([^,]\{1,\}\),[^,]*,[^,]*$/\1/p' | head -n 1; }
+  # shellcheck disable=SC2016 # $N and $P are for the shell on the scope
+  model=$($ADB shell 'N=nc; P=5555; command -v nc >/dev/null || N="toybox nc"; '"$ask" 2>/dev/null </dev/null | field2)
+  if [ -z "$model" ] && command -v nc >/dev/null 2>&1; then
+    port=$($ADB forward tcp:0 tcp:5555 2>/dev/null | tr -cd '0-9')
+    if [ -n "$port" ]; then
+      model=$(N=nc P="$port" sh -c "$ask" 2>/dev/null </dev/null | field2)
+      $ADB forward --remove "tcp:$port" >/dev/null 2>&1 || true
+    fi
+  fi
+  printf '%s' "$model"
+}
+
 # A pairing link: this computer pairs the scope (benchlink creates it and its key) and writes its
 # configuration: the app on the scope itself (rigol_mho at 127.0.0.1), with the switches given here.
 if [ -n "$LINK" ]; then
+  [ -n "$NAME" ] || NAME=$(idn_model)
   [ -n "$NAME" ] || NAME=$($ADB shell getprop ro.product.model | tr -d '\r')
   NAME=$(printf '%s' "${NAME:-scope}" | tr -cd 'A-Za-z0-9 ._-' | cut -c1-60)
   echo "Pairing with ${PAIR_URL%/device/connect/pair} as \"$NAME\""

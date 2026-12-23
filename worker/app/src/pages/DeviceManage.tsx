@@ -15,10 +15,20 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
   const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
   const [newKey, setNewKey] = useState<NewKeyInfo | null>(null);
   const [busy, setBusy] = useState(false);
+  const [name, setName] = useState(d.device.label);
   const done = (r: { ok: boolean; error?: string }, text: string) => {
     setMsg(r.ok ? { text } : { text: r.error ?? "failed", err: true });
     onChange();
   };
+  async function rename(e: Event) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const r = await api.setLabel(id, name);
+      if (r.ok) setName(r.label ?? "");
+      done(r, r.label ? `${id} is now shown as “${r.label}”.` : `${id} is shown with its id.`);
+    } finally { setBusy(false); }
+  }
   async function toggleRo() {
     setBusy(true);
     try { done(await api.setReadOnly(id, !readOnly), `${id} is now ${readOnly ? "read/write" : "read-only"}.`); } finally { setBusy(false); }
@@ -53,6 +63,13 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
       <h2>Manage device</h2>
       {msg && <div class={"notice" + (msg.err ? " err" : "")} role="status">{msg.text}</div>}
       {newKey && <NewKey info={newKey} onClose={() => setNewKey(null)} />}
+
+      <h3>Name</h3>
+      <form class="mrow" data-rename onSubmit={rename}>
+        <input type="text" value={name} maxLength={100} placeholder={id} aria-label="Name" onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+        <button type="submit" disabled={busy || name.trim() === d.device.label}>Rename</button>
+        <span class="mut small">Shown in this dashboard and to AI agents. Its id stays <code>{id}</code>, because the device signs in with it; for another id, pair it again.</span>
+      </form>
 
       <h3>Access</h3>
       <div class="mrow">

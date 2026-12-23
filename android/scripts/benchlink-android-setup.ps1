@@ -15,7 +15,8 @@ Installs and configures the benchlink app on an Android instrument over ADB
   PAIRING-LINK https://<benchlink>/device/connect/pair#... from the dashboard (Devices > + Add device >
                Phone, tablet, scope or PC > Copy link), in quotes: this computer pairs the scope with it and
                hands the result to the app (docs/DEVICE_MODEL.md)
-  -Name        the scope's name in benchlink with a pairing link (default: its model, e.g. MHO934)
+  -Name        the scope's name in benchlink with a pairing link (default: its model as the scope itself
+               answers *IDN?, e.g. MHO934)
   -RemoteScreen  with a pairing link: its screen in the dashboard (docs/SETUP.md section 10)
   -ArbUpload     with a pairing link: upload_arb may write new waveform files (docs/ANDROID_AGENT.md)
   benchlink-<id>.toml   instead of a link: a whole configuration file (for development)
@@ -127,12 +128,35 @@ if ([int]$sdk -ge 31) {
     catch { Write-Warning "could not: switch it off in Android's settings (Apps, benchlink, Battery)" }
 }
 
+# The model as the scope answers *IDN? (maker,model,serial,firmware). Android's own ro.product.model can
+# be that of the board inside (rk3399_rigol on an MHO934). Asked from here through adb forward; ""
+# if that does not work, or if something else answers at that port.
+function Get-IdnModel {
+    $port = 0; $tcp = $null
+    try {
+        $port = [int]((Invoke-Adb forward tcp:0 tcp:5555) -join "").Trim()
+        $tcp = New-Object Net.Sockets.TcpClient
+        $tcp.Connect("127.0.0.1", $port)
+        $stream = $tcp.GetStream()
+        $stream.ReadTimeout = 3000
+        $q = [Text.Encoding]::ASCII.GetBytes("*IDN?`n")
+        $stream.Write($q, 0, $q.Length)
+        $line = (New-Object IO.StreamReader($stream, [Text.Encoding]::ASCII)).ReadLine()
+        if ($line -match '^[^,]+,([^,]+),[^,]*,[^,]*$') { return $Matches[1].Trim() }
+    } catch { } finally {
+        if ($tcp) { $tcp.Close() }
+        if ($port) { try { Invoke-Adb forward --remove "tcp:$port" | Out-Null } catch { } }
+    }
+    return ""
+}
+
 # A pairing link: this computer pairs the scope (benchlink creates it and its key) and writes its
 # configuration: the app on the scope itself (rigol_mho at 127.0.0.1), with the switches given here.
 $PairedConfig = $null
 if ($Config -match '^https?://[^#]+/device/connect/pair#([A-Za-z0-9_-]{22})$') {
     $token = $Matches[1]
     $pairUrl = $Config.Split("#")[0]
+    if (-not $Name) { $Name = Get-IdnModel }
     if (-not $Name) { $Name = (Invoke-Adb shell getprop ro.product.model).Trim() }
     if (-not $Name) { $Name = "scope" }
     "Pairing with $($pairUrl -replace '/device/connect/pair$', '') as `"$Name`""
