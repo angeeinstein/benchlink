@@ -71,12 +71,25 @@ class PhoneDriverTest {
 
     /** Stop in the phone's notification: what listens ends, with who stopped it; what lights or plays does not. */
     @Test fun somebodyAtThePhoneStopsWhatRecords() = runBlocking<Unit> {
-        val d = Drivers.create(phone())
+        // a microphone that records until it is stopped, as a real one: the simulated one is done with 20 s in a few ms
+        val began = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val listening = object : AudioSource by SimAudioSource() {
+            override suspend fun record(seconds: Double, rate: Int, shouldStop: () -> Boolean): ShortArray {
+                began.complete(Unit)
+                val until = System.nanoTime() + (seconds * 1e9).toLong()
+                while (!shouldStop() && System.nanoTime() < until) delay(10)
+                return ShortArray(rate / 10)
+            }
+        }
+        val whole = Drivers.create(phone()) as PhoneDriver
+        val parts = LinkedHashMap(whole.parts).apply { put("microphone", MicrophoneDriver("phone", phone(), listening)) }
+        val d = PhoneDriver("phone", phone(), parts, "Some Phone")
         d.start()
         assertEquals(null, d.stopRecording())
         val sound = async(kotlinx.coroutines.Dispatchers.Default) { runCatching { d.handle("record_audio", args("""{"seconds": 20}""")) } }
-        val said = kotlinx.coroutines.withTimeout(8000) { var s: String? = null; while (s == null) { delay(20); s = d.stopRecording() }; s }
-        assertTrue("sound" in said, said)
+        kotlinx.coroutines.withTimeout(8000) { began.await() }
+        val said = d.stopRecording()
+        assertTrue("sound" in said.orEmpty(), said)
         val t = System.nanoTime()
         sound.await().exceptionOrNull()?.let { assertTrue("somebody at the phone" in it.message!!, it.message) }
         assertTrue(System.nanoTime() - t < 5e9, "the recording ends at once")
