@@ -1068,6 +1068,65 @@
           "wait"
         ]
       }
+    },
+    {
+      "name": "check_action: another action of the manifest that only reads",
+      "manifest": {
+        "vendor": "v",
+        "model": "m",
+        "kind": "k",
+        "description": "d",
+        "actions": [
+          {
+            "name": "start_charge",
+            "description": "x",
+            "mutating": true,
+            "confirm": true,
+            "check_action": "check_charge"
+          },
+          {
+            "name": "check_charge",
+            "description": "x",
+            "mutating": false
+          },
+          {
+            "name": "self",
+            "description": "x",
+            "mutating": false,
+            "check_action": "self"
+          },
+          {
+            "name": "missing",
+            "description": "x",
+            "mutating": true,
+            "check_action": "nothing"
+          },
+          {
+            "name": "changes",
+            "description": "x",
+            "mutating": true,
+            "check_action": "start_charge"
+          },
+          {
+            "name": "text",
+            "description": "x",
+            "mutating": true,
+            "check_action": 5
+          },
+          {
+            "name": "emergency_stop",
+            "description": "x",
+            "mutating": true,
+            "check_action": "check_charge"
+          }
+        ]
+      },
+      "valid": true,
+      "expect": {
+        "check_action": {
+          "start_charge": "check_charge"
+        }
+      }
     }
   ]
 }

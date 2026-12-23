@@ -22,7 +22,8 @@ agent.toml:
     i_limit = 5
     load_ohm = 10         # simulated load
     stop_latch = true     # a supply that lets AI agents release: after a STOP the output stays off until
-                          # release_stop; that and reset_protection have access "explicit"
+                          # release_stop; that and reset_protection have access "explicit". It also sends
+                          # the optional parts of the panel: why it is locked, OVP and OCP, out1.cc
     telemetry_period_s = 1
 """
 
@@ -37,6 +38,23 @@ from .base import ActionError, Driver, action
 HW_MAX_V = 60.0
 HW_MAX_I = 24.0
 SHORT_OHM = 0.5
+OVP_V, OCP_A = 62.0, 25.0
+
+#: Stored setpoints (id, name, volts, amperes); the last one is above the default limits on purpose.
+PRESETS = [("p1", "USB, 5 V", 5.0, 1.0), ("p2", "Car battery, 13.8 V", 13.8, 3.0), ("p3", "Motor, 48 V", 48.0, 4.0)]
+PRESET_ARG = {
+    "type": "object",
+    "properties": {
+        "preset": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Id of the preset, from list_presets",
+            "ui": {"options_from": {"action": "list_presets", "items": "presets", "value": "id", "label": "name"}},
+        }
+    },
+    "required": ["preset"],
+    "additionalProperties": False,
+}
 
 
 def _num(lo: float, hi: float, desc: str, unit: str, step: float, slider: bool = True) -> dict:
@@ -84,6 +102,8 @@ class SimPsuDriver(Driver):
         self.stopped = False
         self.link = True  # the simulated supply answers
         self.off_pending = False  # an "off" that could not be delivered
+        if self.stop_latch:
+            self.telemetry_channels = [*self.telemetry_channels, {"name": "out1.cc", "label": "Constant current"}]
 
     def action_enabled(self, name: str) -> bool:
         return self.stop_latch if name == "release_stop" else True
@@ -124,8 +144,9 @@ class SimPsuDriver(Driver):
         m = self._measure()
         if not self.link:
             unknown = dict.fromkeys(("enabled", "v_set", "i_set", "v_meas", "i_meas", "p_meas", "mode"))
-            return {"outputs": [{"id": "out1", **unknown}], "message": "the supply does not answer: its values are unknown"}
+            return {"outputs": [{"id": "out1", **unknown}], "message": "the supply does not answer: its values are unknown", **self._lock()}
         return {
+            **self._lock(),
             "outputs": [
                 {
                     "id": "out1",
@@ -143,13 +164,26 @@ class SimPsuDriver(Driver):
             "load_ohm": self.load_ohm,
         }
 
+    def _lock(self) -> dict:
+        """The optional parts of the status: why the output cannot simply be changed, OVP and OCP."""
+        if not self.stop_latch:
+            return {}
+        why = None
+        if self.stopped:
+            why = "STOP is active: the output stays off until it is released."
+        elif not self.link:
+            why = "The supply does not answer."
+        elif self.tripped:
+            why = "Reset the protection, then switch the output on."
+        return {"locked": why, "stop_active": self.stopped, "ovp_v": OVP_V if self.link else None, "ocp_a": OCP_A if self.link else None}
+
     async def read_telemetry(self) -> dict:
         m = self._measure()
         if not self.link:  # not known: null, never 0 or the last value
             return {c["name"]: None for c in self.telemetry_channels}
         return {
             "out1.v": m["v"], "out1.i": m["i"], "out1.p": round(m["v"] * m["i"], 4), "out1.on": self.enabled,
-            "out1.v_set": self.v_set, "out1.i_set": self.i_set,
+            "out1.v_set": self.v_set, "out1.i_set": self.i_set, **({"out1.cc": m["mode"] == "CC"} if self.stop_latch else {}),
         }
 
     # -- power_output/1 -------------------------------------------------------------------------
@@ -200,6 +234,39 @@ class SimPsuDriver(Driver):
             self.i_set = float(current_a)
         if enabled is not None:
             self.enabled = bool(enabled)
+        return self._status()
+
+    # -- presets: a list from the device, and an action with a check before it ----------------------
+    def _preset(self, preset: str) -> tuple[str, float, float]:
+        for pid, name, v, i in PRESETS:
+            if pid == preset:
+                if v > self.v_max or i > self.i_max:
+                    raise ActionError(f"{name}: {v:g} V, {i:g} A is above the hard limits of {self.v_max:g} V, {self.i_max:g} A")
+                return name, v, i
+        raise ActionError(f"there is no preset {preset!r} (see list_presets)")
+
+    @action("list_presets", "The stored presets: id, name, voltage and current limit.", ui={"group": "Presets", "order": 0})
+    async def list_presets(self):
+        return {"presets": [{"id": p, "name": n, "voltage_v": v, "current_a": i} for p, n, v, i in PRESETS]}
+
+    @action("check_preset", "What recall_preset would set, or why it is refused. Changes nothing.", PRESET_ARG, ui={"group": "Presets", "order": 1})
+    async def check_preset(self, preset):
+        name, v, i = self._preset(preset)
+        return f"{name}: sets {v:.2f} V and at most {i:.2f} A. The output is {'ON and changes at once' if self.enabled else 'off and stays off'}."
+
+    @action(
+        "recall_preset",
+        "Take over the setpoints of a preset. The output stays as it is, on or off.",
+        PRESET_ARG,
+        mutating=True,
+        confirm=True,
+        check_action="check_preset",
+        ui={"group": "Presets", "order": 2},
+    )
+    async def recall_preset(self, preset):
+        if not self.link:
+            raise ActionError("the supply does not answer: nothing was changed")
+        _, self.v_set, self.i_set = self._preset(preset)
         return self._status()
 
     # -- limits/1 -------------------------------------------------------------------------------
