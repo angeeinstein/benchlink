@@ -195,6 +195,30 @@ def screenshots() -> None:
             f.write(png)
 
 
+def network() -> None:
+    """Waits until the emulator reaches this computer. The Android 14 emulator (its network is a virtual
+    Wi-Fi) once came up without one: every connection failed at once, for the whole run. Its Wi-Fi is then
+    switched off and on once; the state it was in is printed. Only that: the checks below decide."""
+    if int(adb("shell", "getprop", "ro.build.version.sdk").strip() or 0) < 29:
+        return
+    port = urllib.parse.urlsplit(e2e.HUB).port or 80
+    last = ""
+
+    def reached() -> bool:
+        nonlocal last
+        last = adb("shell", f"timeout 5 nc -w 2 {HOST_FROM_EMULATOR} {port} </dev/null 2>&1; echo rc=$?").strip()
+        return "rc=1" not in last and "rc=" in last
+
+    if wait_for(reached, 40):
+        return
+    print(f"note: the emulator does not reach {HOST_FROM_EMULATOR}:{port} ({last}); its Wi-Fi is switched off and on")
+    print(adb("shell", "ip addr show wlan0; ip route show table all | grep -v local; cmd wifi status")[-2500:])
+    adb("shell", "svc", "wifi", "disable")
+    time.sleep(3)
+    adb("shell", "svc", "wifi", "enable")
+    print("note: the network is there now" if wait_for(reached, 60) else f"note: still no network ({last})", flush=True)
+
+
 try:
     cfg = os.path.join(tempfile.mkdtemp(prefix="benchlink-android-"), "agent.toml")
     hub_ws = e2e.HUB.replace("http://", "ws://").replace("localhost", HOST_FROM_EMULATOR).replace("127.0.0.1", HOST_FROM_EMULATOR)
@@ -216,6 +240,7 @@ try:
     adb("wait-for-device", timeout=120)
     time.sleep(2)
     print(adb("shell", "mkdir -p /data/UserData && chmod 777 /data/UserData && (setenforce 0 || true) && ls -ld /data/UserData").strip())
+    network()
     reverse()
     with open(cfg, "w") as f:
         f.write(config())
