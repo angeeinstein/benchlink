@@ -45,10 +45,10 @@ class CameraDriverTest {
     }
 
     /** A phone whose back camera has a light (flash LED). */
-    private class LitPhone : CameraSource {
+    private class LitPhone(val tele: Boolean = false) : CameraSource {
         override val backend = "android"
         val calls = mutableListOf<String>()
-        override fun cameras() = listOf(CameraInfo("0", "back"), CameraInfo("1", "front"))
+        override fun cameras() = listOfNotNull(CameraInfo("0", "back"), CameraInfo("1", "front"), if (tele) CameraInfo("0", "back_5x", zoom = 5.1) else null)
         override fun hasLight(camera: CameraInfo) = camera.id == "0"
         val on = mutableMapOf<String, Boolean>() // the phone's torch state: outlives a driver, as PhoneCamera's
         override suspend fun setLight(camera: CameraInfo, on: Boolean) { calls += "light ${camera.id} $on"; this.on[camera.id] = on }
@@ -69,6 +69,25 @@ class CameraDriverTest {
         val d = CameraDriver("cam", cfg(buildJsonObject { put("light", false) }), LitPhone())
         val names = d.manifest()["actions"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
         assertTrue("set_light" !in names && "capture" in names, names.toString())
+    }
+
+    /** A telephoto lens is a camera of its own by name, but the phone's one light belongs to both. */
+    @Test fun aTelephotoLensSharesTheLightOfItsCamera() = runBlocking<Unit> {
+        val phone = LitPhone(tele = true)
+        val d = CameraDriver("cam", cfg(), phone)
+        val spec = d.manifest()["actions"]!!.jsonArray.first { it.jsonObject["name"]!!.jsonPrimitive.content == "capture" }.jsonObject
+        val cam = spec["input_schema"]!!.jsonObject["properties"]!!.jsonObject["camera"]!!.jsonObject
+        assertEquals(listOf("back", "front", "back_5x"), cam["enum"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertTrue("back_5x: telephoto" in cam["description"]!!.jsonPrimitive.content)
+        d.handle("set_light", buildJsonObject { put("on", true); put("camera", "back") })
+        d.handle("set_light", buildJsonObject { put("on", false); put("camera", "back_5x") })
+        phone.calls.clear()
+        d.handle("emergency_stop", JsonObject(emptyMap()))
+        assertEquals(emptyList(), phone.calls.toList(), "the light is off already")
+        d.handle("set_light", buildJsonObject { put("on", true); put("camera", "back_5x") })
+        phone.calls.clear()
+        d.handle("emergency_stop", JsonObject(emptyMap()))
+        assertEquals(listOf("light 0 false"), phone.calls.toList(), "one light, switched off once")
     }
 
     @Test fun aCameraWithALightOffersItAndSwitchesItOffOnEmergencyStop() = runBlocking<Unit> {

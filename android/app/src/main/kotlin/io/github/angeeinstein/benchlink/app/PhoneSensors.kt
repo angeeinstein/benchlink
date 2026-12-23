@@ -44,7 +44,7 @@ import kotlin.coroutines.resume
  */
 class PhoneSensors(private val ctx: Context, dev: DeviceConfig) : SensorSource {
     override val backend = "android"
-    override val model = "${Build.MANUFACTURER} ${Build.MODEL} sensors"
+    override val model = "${Build.MANUFACTURER} ${Build.MODEL}"
     private val sm = ctx.service<SensorManager>(Context.SENSOR_SERVICE)
     private val wantLocation = (dev.raw["options"] as? JsonObject)?.get("location")?.let { (it as? JsonPrimitive)?.content == "true" } == true
     private var thread: HandlerThread? = null

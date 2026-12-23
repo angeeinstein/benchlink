@@ -30,8 +30,8 @@ data class VideoMode(val w: Int, val h: Int, val fps: Int, val highSpeed: Boolea
 /** A video that was taken: when each of its frames was (seconds since the first), and its size as shown (upright). */
 class VideoTaken(val timesS: DoubleArray, val w: Int, val h: Int)
 
-/** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it, [manual] what can be set by hand, [video] how it films. */
-data class CameraInfo(val id: String, val name: String, val details: JsonObject = JsonObject(emptyMap()), val manual: CameraManual = CameraManual(), val video: List<VideoMode> = emptyList())
+/** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it, [manual] what can be set by hand, [video] how it films. [zoom]: a telephoto lens, reached by zooming the camera with the same [id]. */
+data class CameraInfo(val id: String, val name: String, val details: JsonObject = JsonObject(emptyMap()), val manual: CameraManual = CameraManual(), val video: List<VideoMode> = emptyList(), val zoom: Double? = null)
 
 /**
  * Where the pictures come from: the phone's cameras in the app (Android's camera API), or a
@@ -190,7 +190,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         try { return block() } finally { lock.unlock() }
     }
     private var shots = 0
-    /** The cameras with a light, and the lights switched on with set_light (until switched off). */
+    /** The cameras with a light, and the lights switched on with set_light (until switched off), by [lamp]. */
     private val lit: List<String>
     private val lights = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     /** The cameras whose exposure, and whose white balance, can be set by hand. */
@@ -214,6 +214,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         }
         if (cameras.isEmpty()) throw ConfigException("device '$deviceId': no camera found on this device")
         val names = cameras.keys.toList()
+        val teles = cameras.filterValues { it.zoom != null }.keys
         byHand = cameras.mapValues { it.value.manual }.filterValues { it.exposure }
         balances = cameras.mapValues { it.value.manual.whiteBalance }.filterValues { it.isNotEmpty() }
         // light = false: the light is not offered (the app's switch), though the camera has one
@@ -235,7 +236,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                         put("type", "string")
                         if (names.size > 1) {
                             put("enum", JsonArray(names.map { JsonPrimitive(it) }))
-                            put("description", "which camera (default: the first)")
+                            put("description", "which camera (default: the first)" + if (teles.isEmpty()) "" else "; ${teles.joinToString(", ")}: telephoto, for something further away (lens in the answer: whose lens the phone used)")
                         } else {
                             put("description", "which camera, on devices with several")
                         }
@@ -342,7 +343,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         action(ActionSpec("emergency_stop", if (lit.isEmpty()) "Nothing to switch off on a camera; answers ok." else "Switches the camera's light off.", mutating = true)) {
             // a series of pictures stops before its next one (which could switch the light on again)
             estops.incrementAndGet()
-            val on = lightsOn()
+            val on = lampsOn()
             // a picture with the light on would hold the camera (up to 30 s) and switch the light on again
             // afterwards: it is stopped first, so the light goes off within the hub's emergency-stop time
             val litPictures = running.filter { it.lit && it.job.isActive }
@@ -354,7 +355,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 try {
                     withTimeoutOrNull(STOP_WAIT_MS) { use { source.setLight(cameras.getValue(n), false) } }
                         ?: throw ActionException("the camera stayed busy for ${STOP_WAIT_MS / 1000} s")
-                    lights[n] = false
+                    lights[lamp(n)] = false
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -373,12 +374,18 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     private val running: MutableSet<Running> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** Cameras whose light is on: switched on here, or (the source knows) by an earlier driver of this app. */
-    private fun lightsOn(): List<String> = lit.filter { lights[it] == true || source.isLightOn(cameras.getValue(it)) }
+    private fun lightsOn(): List<String> = lit.filter { lights[lamp(it)] == true || source.isLightOn(cameras.getValue(it)) }
+
+    /** The light of the camera [name]: a camera and its telephoto lenses share one. */
+    private fun lamp(name: String): String = cameras.getValue(name).id.ifEmpty { name }
+
+    /** As [lightsOn], each light once. */
+    private fun lampsOn(): List<String> = lightsOn().distinctBy { lamp(it) }
 
     /** The agent stops or restarts: no light stays on without a driver that can switch it off. */
     override suspend fun close() {
-        for (n in lightsOn()) {
-            try { use { source.setLight(cameras.getValue(n), false) }; lights[n] = false } catch (e: Exception) { Log.w(tag, "could not switch the light of $n off: ${e.message}") }
+        for (n in lampsOn()) {
+            try { use { source.setLight(cameras.getValue(n), false) }; lights[lamp(n)] = false } catch (e: Exception) { Log.w(tag, "could not switch the light of $n off: ${e.message}") }
         }
     }
 
@@ -396,7 +403,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 throw ActionException("camera '$name': cannot switch the light ${if (on) "on" else "off"}: ${e.message ?: e.javaClass.simpleName}")
             }
         }
-        lights[name] = on
+        lights[lamp(name)] = on
         return buildJsonObject { put("light", on); put("camera", name) }
     }
 
@@ -551,7 +558,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val name = defaultCamera()
         if (name !in lit) throw ActionException("camera '$name' has no light that may be used (the app's light switch)")
         use { source.setLight(cameras.getValue(name), on) }
-        lights[name] = on
+        lights[lamp(name)] = on
     }
 
     /** The app's choice, else the configuration's `device`, else the first camera. */

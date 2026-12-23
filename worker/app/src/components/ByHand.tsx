@@ -25,12 +25,13 @@ export function handTimeout(h: Hand, props: JsonSchema["properties"] = {}): numb
   return typeof ms === "number" ? Math.min(300_000, Math.round(35_000 + 3 * ms)) : undefined;
 }
 
-/** How the camera says it took a picture: "exposed 10 ms, ISO 400". */
+/** How the camera says it took a picture: "exposed 10 ms, ISO 400"; and where a telephoto lens was asked for but not used. */
 export function exposed(meta: unknown): string {
-  const m = (meta ?? {}) as { exposure_ms?: number; iso?: number; brightness_ev?: number };
-  if (m.exposure_ms == null) return "";
+  const m = (meta ?? {}) as { exposure_ms?: number; iso?: number; brightness_ev?: number; camera?: string; lens?: string };
+  const lens = m.lens && m.lens !== m.camera ? `taken with ${m.lens} and enlarged (too near or too dark for ${m.camera})` : "";
+  if (m.exposure_ms == null) return lens;
   const off = m.brightness_ev ? `, ${Math.abs(m.brightness_ev)} EV ${m.brightness_ev < 0 ? "darker" : "brighter"} than automatic` : "";
-  return `exposed ${Number(m.exposure_ms.toPrecision(3))} ms` + (m.iso != null ? `, ISO ${m.iso}` : "") + off;
+  return `exposed ${Number(m.exposure_ms.toPrecision(3))} ms` + (m.iso != null ? `, ISO ${m.iso}` : "") + off + (lens && ` · ${lens}`);
 }
 
 export function ByHand({ props = {}, value, onChange }: { props?: JsonSchema["properties"]; value: Hand; onChange: (h: Hand) => void }) {

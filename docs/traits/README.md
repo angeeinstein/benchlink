@@ -172,6 +172,10 @@ What can be set by hand differs from camera to camera: `get_info` lists each one
 `iso` range and its `white_balance` names, and a camera refuses what it cannot do. Where the camera
 reports it, the result says how the picture was exposed: `exposure_ms`, `iso`, `focus_m`, and
 `brightness_ev` when it had to get brighter (+) or darker (-) than automatic.
+A phone's telephoto lenses are cameras of their own, named after the camera they belong to and how much
+they enlarge: `back_3x`, `back_5x` (in `get_info` with `telephoto`, the zoom ratio). The phone itself
+decides whether the lens can be used: for something too near or too dark it enlarges another lens's
+picture. `lens` in the result says whose lens took it (`back_5x`, or e.g. `back`).
 
 `measure_flicker` tells how fast a light flickers, far faster than the camera's frames: the sensor
 reads its rows one after the other, so a flickering light makes stripes, and the time per row (which
