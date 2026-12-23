@@ -49,9 +49,40 @@ data class Crop(val x: Double, val y: Double, val w: Double, val h: Double) {
 
 /**
  * How one picture is taken beyond its size: [crop] of the picture as shown, a fixed [focusM]
- * (metres; null: autofocus) and [exposureEv] (exposure compensation in EV; null: automatic).
+ * (metres; null: autofocus) and [exposureEv] (exposure compensation in EV; null: automatic). By hand,
+ * where the camera can ([CameraManual]): [exposureMs] and [iso] (only one: the other follows from the
+ * automatic brightness, [ByHand.of]) and a fixed [whiteBalance], one of the camera's.
  */
-data class Shot(val crop: Crop? = null, val focusM: Double? = null, val exposureEv: Double? = null)
+data class Shot(
+    val crop: Crop? = null, val focusM: Double? = null, val exposureEv: Double? = null,
+    val exposureMs: Double? = null, val iso: Int? = null, val whiteBalance: String? = null,
+) {
+    val byHand get() = exposureMs != null || iso != null
+}
+
+/** What a camera lets one set by hand, as its hardware says: its exposure times (ms), its ISO values, its fixed white balances. */
+data class CameraManual(val exposureMs: ClosedFloatingPointRange<Double>? = null, val iso: IntRange? = null, val whiteBalance: List<String> = emptyList()) {
+    val exposure get() = exposureMs != null && iso != null
+}
+
+/** An exposure set by hand; [offEv]: how much brighter (+) or darker (-) than automatic it had to become, where that is known. */
+data class ByHand(val ms: Double, val iso: Int, val offEv: Double?) {
+    companion object {
+        /**
+         * [shot]'s exposure on a camera that [can]: with only the time or only the ISO given, the other one
+         * keeps the brightness the automatic exposure chose ([autoMs] at [autoIso]), as far as the camera goes.
+         */
+        fun of(shot: Shot, can: CameraManual, autoMs: Double?, autoIso: Double?): ByHand? {
+            val times = can.exposureMs ?: return null
+            val isos = can.iso ?: return null
+            if (!shot.byHand) return null
+            val auto = if (autoMs != null && autoIso != null && autoMs > 0 && autoIso > 0) autoMs * autoIso else null
+            val ms = (shot.exposureMs ?: auto?.let { it / shot.iso!! } ?: 10.0).coerceIn(times)
+            val iso = shot.iso ?: Math.round((auto ?: (ms * 4 * isos.first)) / ms).coerceIn(isos.first.toLong(), isos.last.toLong()).toInt()
+            return ByHand(ms, iso.coerceIn(isos), auto?.let { Math.log(ms * iso / it) / Math.log(2.0) })
+        }
+    }
+}
 
 /**
  * How the pictures of a series lie on a contact sheet: [columns] of cells of [cellW] × [cellH] pixels,

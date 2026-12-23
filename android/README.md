@@ -141,6 +141,9 @@ The camera is opened only for a picture and closed right after.
 - **Watching a display** (an old phone on a stand in front of an instrument without an interface):
   - `capture` takes `crop` (only the display, taken at a higher resolution so the digits stay sharp),
     `focus_m` (a fixed focus, e.g. 0.15) and `exposure_ev` (e.g. -1 for a bright display).
+  - By hand, on phones whose camera allows it: `exposure_ms`, `iso` and `white_balance` (in the
+    dashboard: *By hand* in the camera card). 20 or 40 ms avoid stripes from lamps and displays that
+    flicker with 50 Hz mains; a short time freezes a movement. The app asks each camera what it can do.
   - With `count` and `interval_s` it returns up to 10 pictures in one answer.
   - `wait_for_change` watches the cropped area and answers only when it changes (a reading, an LED),
     with a picture of that moment: the phone compares small frames itself, Claude reads the picture.

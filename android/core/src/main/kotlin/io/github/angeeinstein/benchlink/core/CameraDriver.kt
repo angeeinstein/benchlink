@@ -16,8 +16,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-/** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it. */
-data class CameraInfo(val id: String, val name: String, val details: JsonObject = JsonObject(emptyMap()))
+/** One camera of a [CameraSource]: [id] is what the source opens, [name] what benchlink calls it, [manual] what can be set by hand. */
+data class CameraInfo(val id: String, val name: String, val details: JsonObject = JsonObject(emptyMap()), val manual: CameraManual = CameraManual())
 
 /**
  * Where the pictures come from: the phone's cameras in the app (Android's camera API), or a
@@ -63,6 +63,9 @@ interface CameraSource {
     /** A picture with [shot]'s crop, focus and exposure (those in [features]); the size limits the picture as delivered. */
     suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot): ByteArray =
         take(camera, maxW, maxH, quality, warmupS, rotation, light)
+
+    /** How the last picture was exposed, as the camera reports it (exposure_ms, iso, ...); asked right after [take], or null. */
+    val exposed: JsonObject? get() = null
 
     /**
      * Watches [shot]'s area (crop; the whole picture without one) for at most [timeoutMs]: hands
@@ -157,6 +160,9 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     /** The cameras with a light, and the lights switched on with set_light (until switched off). */
     private val lit: List<String>
     private val lights = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    /** The cameras whose exposure, and whose white balance, can be set by hand. */
+    private val byHand: Map<String, CameraManual>
+    private val balances: Map<String, List<String>>
 
     override suspend fun hardware(): JsonObject? = source.hardware()
 
@@ -175,6 +181,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         }
         if (cameras.isEmpty()) throw ConfigException("device '$deviceId': no camera found on this device")
         val names = cameras.keys.toList()
+        byHand = cameras.mapValues { it.value.manual }.filterValues { it.exposure }
+        balances = cameras.mapValues { it.value.manual.whiteBalance }.filterValues { it.isNotEmpty() }
         // light = false: the light is not offered (the app's switch), though the camera has one
         lit = if ((options["light"] as? JsonPrimitive)?.booleanOrNull == false) emptyList() else cameras.filter { (_, c) -> source.hasLight(c) }.keys.toList()
         action(ActionSpec(
@@ -241,6 +249,11 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                     buildJsonObject {
                         put("id", n); put("name", if (sim) c.id.ifEmpty { n } else c.name)
                         for ((k, v) in c.details) put(k, v)
+                        byHand[n]?.let { m ->
+                            putJsonArray("exposure_ms") { add(Protocol.num(m.exposureMs!!.start)); add(Protocol.num(m.exposureMs.endInclusive)) }
+                            putJsonArray("iso") { add(m.iso!!.first); add(m.iso.last) }
+                        }
+                        balances[n]?.let { l -> putJsonArray("white_balance") { l.forEach { add(it) } } }
                     }
                 }))
                 put("default_size", JsonArray(listOf(JsonPrimitive(width), JsonPrimitive(height))))
@@ -343,7 +356,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     val lightOffered: Boolean get() = defaultCamera() in lit
 
     /** The shot (crop, focus, exposure) from a measurement's camera options. */
-    fun shotFor(o: JsonObject) = shotOf(o)
+    fun shotFor(o: JsonObject) = shotOf(o, defaultCamera())
 
     /**
      * The default camera's frames for a measurement until [shouldStop] (see [CameraSource.frames]),
@@ -394,16 +407,16 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val (w, h) = sizeOf(a)
         val light = (a["light"] as? JsonPrimitive)?.booleanOrNull == true
         if (light && name !in lit) throw ActionException("camera '$name' has no light that may be used")
-        return SeriesShot(name, cam, w, h, a.num("quality")?.toInt() ?: quality, light, shotOf(a))
+        return SeriesShot(name, cam, w, h, a.num("quality")?.toInt() ?: quality, light, shotOf(a, name))
     }
 
-    /** The arguments that say which picture (camera, size, light, crop, focus, exposure), as capture has them. */
+    /** The arguments that say which picture (camera, size, light, crop, focus, exposure, white balance), as capture has them. */
     fun seriesProperties(b: kotlinx.serialization.json.JsonObjectBuilder) {
         val all = (actionSpecs().getValue("capture").inputSchema["properties"] as JsonObject)
         for ((k, v) in all) if (k !in setOf("delay_s", "count", "interval_s")) b.put(k, v)
     }
 
-    suspend fun seriesPicture(s: SeriesShot): ByteArray = takeOne(s.name, s.camera, s.w, s.h, s.quality, s.light, s.shot, 0L)
+    suspend fun seriesPicture(s: SeriesShot): ByteArray = takeOne(s.name, s.camera, s.w, s.h, s.quality, s.light, s.shot, 0L).data
 
     /** Watches for a series until [shouldStop], until somebody else needs the camera, or an emergency stop. */
     suspend fun watchSeries(s: SeriesShot, shouldStop: () -> Boolean, frame: (FloatArray) -> Boolean, picture: (ByteArray) -> Unit) {
@@ -442,7 +455,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         return cameras.keys.first()
     }
 
-    /** crop, focus_m and exposure_ev, for the sources that have them (a phone's camera). */
+    /** crop, focus and exposure, for the sources (and cameras) that have them (a phone's camera). */
     private fun shotProperties(b: kotlinx.serialization.json.JsonObjectBuilder) {
         if ("crop" in source.features) b.putJsonObject("crop") {
             put("type", "object")
@@ -453,13 +466,43 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         }
         if ("focus" in source.features) b.putJsonObject("focus_m") { put("type", "number"); put("minimum", 0.02); put("maximum", 100); put("description", "fixed focus at this distance in metres (default: autofocus); where the camera has manual focus") }
         if ("exposure" in source.features) b.putJsonObject("exposure_ev") { put("type", "number"); put("minimum", -4); put("maximum", 4); put("description", "brighter (+) or darker (-) than automatic, in EV steps (e.g. -1 for a bright display)") }
+        if (byHand.isNotEmpty()) {
+            val some = if (byHand.size < cameras.size) "; only ${byHand.keys.joinToString(", ")}" else ""
+            b.putJsonObject("exposure_ms") {
+                put("type", "number"); put("minimum", Protocol.num(byHand.values.minOf { it.exposureMs!!.start })); put("maximum", Protocol.num(byHand.values.maxOf { it.exposureMs!!.endInclusive }))
+                put("description", "exposure time in ms by hand; without iso the ISO follows, so the brightness stays as automatic (e.g. 20 or 40 ms against a display's or lamp's flicker at 50 Hz, short to freeze a movement$some); above 1000 pass timeout_ms of at least 35000 + 3 × it")
+            }
+            b.putJsonObject("iso") {
+                put("type", "integer"); put("minimum", byHand.values.minOf { it.iso!!.first }); put("maximum", byHand.values.maxOf { it.iso!!.last })
+                put("description", "sensitivity by hand: low for little noise; without exposure_ms the exposure time follows (keep the phone still$some)")
+            }
+        }
+        if (balances.isNotEmpty()) b.putJsonObject("white_balance") {
+            put("type", "string"); put("enum", JsonArray(balances.values.flatten().distinct().map { JsonPrimitive(it) }))
+            put("description", "a fixed white balance (default: automatic), so that colours can be compared between pictures")
+        }
     }
 
-    private fun shotOf(a: JsonObject) = Shot(
-        crop = if ("crop" in source.features) Crop.parse(a["crop"] as? JsonObject) else null,
-        focusM = if ("focus" in source.features) a.num("focus_m") else null,
-        exposureEv = if ("exposure" in source.features) a.num("exposure_ev") else null,
-    )
+    /** The picture asked for, checked against what the camera [name] can do. */
+    private fun shotOf(a: JsonObject, name: String): Shot {
+        val ms = a.num("exposure_ms")
+        val iso = a.num("iso")?.toInt()
+        val balance = a.strOrNull("white_balance")
+        if (ms != null || iso != null) {
+            val m = byHand[name] ?: throw ActionException("camera '$name' has no exposure by hand" + if (byHand.isEmpty()) "" else " (cameras with it: ${byHand.keys.joinToString(", ")})")
+            if (ms != null && ms !in m.exposureMs!!) throw ActionException("camera '$name' exposes ${Protocol.num(m.exposureMs.start)} to ${Protocol.num(m.exposureMs.endInclusive)} ms, not ${Protocol.num(ms)}")
+            if (iso != null && iso !in m.iso!!) throw ActionException("camera '$name' has ISO ${m.iso.first} to ${m.iso.last}, not $iso")
+        }
+        if (balance != null && balance !in balances[name].orEmpty()) {
+            throw ActionException("camera '$name' has no white balance '$balance'" + (balances[name]?.let { " (it has ${it.joinToString(", ")})" } ?: ""))
+        }
+        return Shot(
+            crop = if ("crop" in source.features) Crop.parse(a["crop"] as? JsonObject) else null,
+            focusM = if ("focus" in source.features) a.num("focus_m") else null,
+            exposureEv = if ("exposure" in source.features) a.num("exposure_ev") else null,
+            exposureMs = ms, iso = iso, whiteBalance = balance,
+        )
+    }
 
     /** Width and height asked for: only one side given, the other follows the default size's aspect ratio (960 wide: 960 x 540 for 1280 x 720). */
     private fun sizeOf(a: JsonObject): Pair<Int, Int> {
@@ -482,7 +525,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val light = (a["light"] as? JsonPrimitive)?.booleanOrNull == true
         if (light && name !in lit) throw ActionException("camera '$name' has no light" + if (lit.isEmpty()) "" else " (cameras with one: ${lit.joinToString(", ")})")
         val delayMs = a.num("delay_s")?.takeIf { it > 0 }?.let { (it * 1000).toLong() } ?: 0L
-        val shot = shotOf(a)
+        val shot = shotOf(a, name)
         val count = if ("series" in source.features) (a.num("count")?.toInt() ?: 1).coerceIn(1, MAX_SERIES) else 1
         val intervalMs = ((a.num("interval_s") ?: 2.0).coerceIn(0.0, 60.0) * 1000).toLong()
         if (count == 1) return picture(name, takeOne(name, cam, w, h, q, light, shot, delayMs))
@@ -494,10 +537,11 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         for (i in 0 until count) {
             if (i > 0) delay(intervalMs)
             if (estops.get() != gen) throw ActionException("the series was stopped by an emergency stop after $i picture(s)")
-            val data = takeOne(name, cam, w, h, q, light, shot, if (i == 0) delayMs else 0L)
+            val taken = takeOne(name, cam, w, h, q, light, shot, if (i == 0) delayMs else 0L)
+            val data = taken.data
             val size = imageSize(data)
             out += Protocol.image(data, mime(data))
-            meta += buildJsonObject { put("n", i + 1); put("t_s", (System.currentTimeMillis() - t0) / 1000.0); put("width", size?.first); put("height", size?.second); put("bytes", data.size) }
+            meta += buildJsonObject { put("n", i + 1); put("t_s", (System.currentTimeMillis() - t0) / 1000.0); put("width", size?.first); put("height", size?.second); put("bytes", data.size); taken.exposed?.forEach { (k, v) -> put(k, v) } }
         }
         out += Protocol.jsonContent(buildJsonObject { put("camera", name); put("taken_at", Protocol.isoNow()); put("pictures", JsonArray(meta)) })
         return out
@@ -506,7 +550,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     private suspend fun waitForChange(a: JsonObject): List<JsonObject> {
         val (name, cam) = cameraOf(a)
         val (w, h) = sizeOf(a)
-        val shot = shotOf(a)
+        val shot = shotOf(a, name)
         val timeoutS = (a.num("timeout_s") ?: 60.0).coerceIn(1.0, MAX_WATCH_S)
         val detector = ChangeDetector(level = (a.num("level") ?: 0.12).coerceIn(0.02, 0.8), percent = (a.num("sensitivity_percent") ?: 2.0).coerceIn(0.2, 50.0))
         var share = 0.0
@@ -542,7 +586,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val after = (System.currentTimeMillis() - t0) / 1000.0
         val changed = seen.changed
         // the very frame of the change (a blinking LED is caught), else a picture of the end as capture takes it
-        val data = seen.moment?.takeIf { changed } ?: takeOne(name, cam, w, h, quality, false, shot, 0L)
+        val data = seen.moment?.takeIf { changed } ?: takeOne(name, cam, w, h, quality, false, shot, 0L).data
         val size = imageSize(data)
         return listOf(
             Protocol.image(data, mime(data)),
@@ -559,31 +603,39 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     private fun mime(data: ByteArray) = Protocol.sniffImageMime(data)?.takeIf { it != "image/bmp" }
         ?: throw ActionException("the ${source.backend} camera did not return a JPEG or PNG picture (${data.size} bytes)")
 
-    private fun picture(name: String, data: ByteArray): List<JsonObject> {
+    /** A picture, with how the camera says it was exposed. */
+    private class Taken(val data: ByteArray, val exposed: JsonObject?)
+
+    private fun picture(name: String, taken: Taken): List<JsonObject> {
+        val data = taken.data
         val size = imageSize(data)
         return listOf(
             Protocol.image(data, mime(data)),
             Protocol.jsonContent(buildJsonObject {
                 put("width", size?.first); put("height", size?.second)
                 put("taken_at", Protocol.isoNow()); put("camera", name); put("bytes", data.size)
+                taken.exposed?.forEach { (k, v) -> put(k, v) }
             }),
         )
     }
 
     /** One picture, its delay included, as one job emergency_stop can end (see Running). */
-    private suspend fun takeOne(name: String, cam: CameraInfo, w: Int, h: Int, q: Int, light: Boolean, shot: Shot, delayMs: Long): ByteArray {
-        val data = try {
+    private suspend fun takeOne(name: String, cam: CameraInfo, w: Int, h: Int, q: Int, light: Boolean, shot: Shot, delayMs: Long): Taken {
+        // a long exposure comes on top
+        val limitS = CAPTURE_TIMEOUT_S + 3 * (cam.manual.exposureMs?.endInclusive?.takeIf { shot.byHand }?.let { shot.exposureMs ?: it } ?: 0.0) / 1000
+        val taken = try {
             kotlinx.coroutines.coroutineScope {
                 val job = async {
                     if (delayMs > 0) delay(delayMs)
                     use {
                         val rot = source.chosenRotation ?: rotation
-                        withTimeoutOrNull((CAPTURE_TIMEOUT_S * 1000).toLong()) {
-                            when {
+                        withTimeoutOrNull((limitS * 1000).toLong()) {
+                            val data = when {
                                 shot != Shot() -> source.take(cam, w, h, q, warmupS, rot, light, shot)
                                 light -> source.take(cam, w, h, q, warmupS, rot, true)
                                 else -> source.take(cam, w, h, q, warmupS, rot)
                             }
+                            Taken(data, source.exposed)
                         }
                     }
                 }
@@ -597,7 +649,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 } finally {
                     running -= r
                 }
-            } ?: throw ActionException("the camera gave no picture within ${CAPTURE_TIMEOUT_S.toInt()} s")
+            } ?: throw ActionException("the camera gave no picture within ${limitS.toInt()} s")
         } catch (e: ActionException) {
             throw e
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -605,9 +657,9 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         } catch (e: Exception) { // IOException, SecurityException, the camera API's errors
             throw ActionException("camera '$name': ${e.message ?: e.javaClass.simpleName}")
         }
-        mime(data)
+        mime(taken.data)
         shots++
-        return data
+        return taken
     }
 
     companion object {

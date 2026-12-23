@@ -7,6 +7,7 @@ import { Series, SERIES_ACTIONS } from "./Series";
 import { Sessions, SESSION_ACTIONS } from "./Sessions";
 import BLP, { type PanelDev } from "virtual:panels";
 import { api, HttpError, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
+import { ByHand, exposed, handArgs, handTimeout, type Hand } from "../components/ByHand";
 import { ContentItems, Result, Zoomable } from "../components/Content";
 import { AlertBanner } from "../components/AlertBanner";
 import { PanelMount } from "../components/PanelMount";
@@ -195,6 +196,7 @@ function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKep
   const canLight = !!spec.input_schema?.properties?.light;
   const [withLight, setWithLight] = useState(false);
   const [lightState, setLightState] = useState("");
+  const [hand, setHand] = useState<Hand>({});
   const cams = (spec.input_schema?.properties?.camera?.enum as string[] | undefined) ?? [];
   const [src, setSrc] = useState<string | null>(lastImage != null ? imageUrl(id, lastImage) : null);
   const [state, setState] = useState("");
@@ -204,23 +206,24 @@ function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKep
   const access = accessOf(spec);
   const off = access === "none";
   // the auto refresh loop reads the current camera and mode (they can change while it runs)
-  const now = useRef({ access, cam, withLight });
-  now.current = { access, cam, withLight };
+  const now = useRef({ access, cam, withLight, hand });
+  now.current = { access, cam, withLight, hand };
   async function shoot(keep: boolean) {
     if (busy.current) return null;
     busy.current = true;
     if (keep) setState("loading…");
     try {
-      const { cam: c, withLight: l } = now.current;
-      const args: Record<string, unknown> = c ? { camera: c } : {};
+      const { cam: c, withLight: l, hand: h } = now.current;
+      const args: Record<string, unknown> = { ...(c ? { camera: c } : {}), ...handArgs(h, spec.input_schema?.properties) };
       if (l && canLight) args.light = true;
-      const res = await api.call(id, spec.name, args, { history: keep });
+      const res = await api.call(id, spec.name, args, { history: keep, timeoutMs: handTimeout(h, spec.input_schema?.properties) });
       const img = (res.content ?? []).find((c) => c.type === "image");
-      if (img) { setSrc(`data:${img.mime_type};base64,${img.data}`); setState(new Date().toLocaleTimeString() + " · " + (res.duration_ms ?? 0) + " ms"); if (keep) onKept(); }
+      if (img) { setSrc(`data:${img.mime_type};base64,${img.data}`); setState(new Date().toLocaleTimeString() + " · " + (res.duration_ms ?? 0) + " ms" + how(res)); if (keep) onKept(); }
       else setState("Error: " + (res.error ?? "no image"));
       return res;
     } finally { busy.current = false; }
   }
+  const how = (r: CallResult) => { const e = exposed(r.content?.find((c) => c.type === "json")?.data); return e && " · " + e; };
   // sequential auto refresh while the tab is visible; errors back off to 3 s
   useEffect(() => {
     if (auto === "0") return;
@@ -290,6 +293,7 @@ function Picture({ id, spec, light, online, readOnly, lastImage, onAccess, onKep
           </>}
         </div>
       )}
+      {isCam && <ByHand props={spec.input_schema?.properties} value={hand} onChange={setHand} />}
     </section>
   );
 }

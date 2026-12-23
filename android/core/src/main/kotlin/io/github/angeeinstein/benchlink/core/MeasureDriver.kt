@@ -85,7 +85,7 @@ class MeasureDriver(
         val paramsP = buildJsonObject { put("type", "object"); put("description", "with preset: its params to change, e.g. {\"threshold_db\": -25}") }
         val cameraP = buildJsonObject {
             put("type", "object")
-            put("description", "camera options, also for a preset: crop {x, y, w, h} (fractions of the picture as capture shows it), focus_m, exposure_ev")
+            put("description", "camera options, also for a preset: crop {x, y, w, h} (fractions of the picture as capture shows it), focus_m, exposure_ev; exposure_ms, iso and white_balance where the phone's default camera has them by hand (as in capture)")
         }
         val pointsP = buildJsonObject {
             put("type", "integer"); put("minimum", 10); put("maximum", MeasureEngine.MAX_POINTS)

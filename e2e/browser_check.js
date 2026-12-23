@@ -815,6 +815,21 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await old.locator("button", { hasText: "Delete" }).click();
     check("browser: Delete asks and removes the session", await wait(async () => (await old.count()) === 0 && (await card.locator("[data-session]").count()) === 1), await card.textContent());
 
+    // its camera by hand (camera/1): what is filled in goes along, and the picture says how it was exposed
+    const cam = page.locator("#picture"), hand = cam.locator("[data-by-hand]");
+    await cam.locator("button", { hasText: "Take picture" }).click();
+    check("browser: a picture says how the camera exposed it", await wait(async () => /exposed 10 ms, ISO 400/.test(await cam.textContent())), await cam.textContent());
+    await hand.locator("summary").click();
+    await hand.locator('input[name="exposure_ms"]').fill("20");
+    await hand.locator('input[name="focus_m"]').fill("15");
+    await hand.locator('select[name="white_balance"]').selectOption("daylight");
+    const [sent] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/dashboard/api/call") && /"capture"/.test(r.postData() ?? "")), cam.locator("button", { hasText: "Take picture" }).click()]);
+    const asked = JSON.parse(sent.postData()).args, patience = JSON.parse(sent.postData()).timeout_ms;
+    check("browser: the camera by hand: the wait allows for the exposure", patience === 35_060, String(patience));
+    check("browser: the camera by hand: only what was set is sent, the focus in metres", asked.exposure_ms === 20 && asked.focus_m === 0.15 && asked.white_balance === "daylight" && !("iso" in asked)
+      && await wait(async () => /exposed 20 ms/.test(await cam.textContent())), JSON.stringify(asked) + await cam.textContent());
+    if (process.env.BENCHLINK_SCREENSHOTS) await cam.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/byhand.png` });
+
     // the same phone's picture series (series/1): sheets, single pictures, the ZIP, a new one with an area
     const sc = page.locator("[data-series-card]");
     const done = sc.locator('[data-series="20261201-120000"]');
@@ -849,7 +864,10 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     }
     check("browser: a rectangle drawn on the picture is the area", /50 × 25 %/.test(await sc.locator("[data-crop]").textContent()), await sc.locator("[data-crop]").textContent());
     await sc.locator('input[aria-label="Name of the series"]').fill("display");
-    await sc.locator('button[type="submit"]').click();
+    await sc.locator("[data-by-hand] summary").click();
+    await sc.locator('[data-by-hand] input[name="iso"]').fill("100");
+    const [begun] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/dashboard/api/call") && /"series_start"/.test(r.postData() ?? "")), sc.locator('button[type="submit"]').click()]);
+    check("browser: a series is taken by hand too", JSON.parse(begun.postData()).args.iso === 100, begun.postData());
     const taking = sc.locator("[data-running]");
     check("browser: Start takes pictures, and the new series is open", await wait(async () => /Taking pictures.*display.*when it changes.*1 picture/.test(await taking.textContent({ timeout: 1000 })))
       && await wait(async () => (await sc.locator('[data-series="20261201-130000"] [data-sheet] button').count()) === 1), await sc.textContent());

@@ -82,7 +82,7 @@ class CameraWatchTest {
 
         // a cropped picture with a fixed focus and darker exposure
         d.handle("capture", args("""{"crop": {"x": 0.25, "y": 0.4, "w": 0.5, "h": 0.2}, "focus_m": 0.15, "exposure_ev": -1}"""))
-        assertEquals("shot 1280x720 Shot(crop=Crop(x=0.25, y=0.4, w=0.5, h=0.2), focusM=0.15, exposureEv=-1.0)", phone.calls.last())
+        assertEquals("shot 1280x720 Shot(crop=Crop(x=0.25, y=0.4, w=0.5, h=0.2), focusM=0.15, exposureEv=-1.0, exposureMs=null, iso=null, whiteBalance=null)", phone.calls.last())
         assertFailsWith<ActionException> { d.handle("capture", args("""{"crop": {"x": 0.9, "y": 0, "w": 0.5, "h": 0.5}}""")) }
 
         // a series: three pictures, then when each was taken
@@ -103,6 +103,64 @@ class CameraWatchTest {
         // nothing changes: changed false and the picture of the end
         val calm = CameraDriver("cam", cfg(), WatchingPhone(changeAfter = 1000)).handle("wait_for_change", args("""{"timeout_s": 5}"""))
         assertEquals(false, calm.last()["data"]!!.jsonObject["changed"]!!.jsonPrimitive.boolean)
+    }
+
+    /** The back cameras by hand, each as far as it goes, the front one only with a fixed white balance. */
+    private class HandPhone : CameraSource {
+        override val backend = "android"
+        override val features = setOf("crop", "focus", "exposure", "series")
+        var shot: Shot? = null
+        override fun cameras() = listOf(
+            CameraInfo("0", "back", manual = CameraManual(0.01..100.0, 50..3200, listOf("daylight", "cloudy"))),
+            CameraInfo("1", "front", manual = CameraManual(whiteBalance = listOf("daylight"))),
+            CameraInfo("2", "back2", manual = CameraManual(0.1..30.0, 100..800)),
+        )
+        override val exposed get() = buildJsonObject { put("exposure_ms", 20.0); put("iso", 400) }
+        override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int) = CameraDriverTest.jpeg(320, 160)
+        override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot): ByteArray {
+            this.shot = shot
+            return CameraDriverTest.jpeg(320, 160)
+        }
+    }
+
+    @Test fun theCameraByHandAsFarAsEachCameraGoes() = runBlocking<Unit> {
+        val phone = HandPhone()
+        val d = CameraDriver("cam", cfg(), phone)
+        val props = d.manifest()["actions"]!!.jsonArray.map { it.jsonObject }.single { it["name"]!!.jsonPrimitive.content == "capture" }["input_schema"]!!.jsonObject["properties"]!!.jsonObject
+        assertEquals(3200, props["iso"]!!.jsonObject["maximum"]!!.jsonPrimitive.int)
+        assertTrue("only back, back2" in props["exposure_ms"]!!.jsonObject["description"]!!.jsonPrimitive.content)
+        assertEquals(listOf("daylight", "cloudy"), props["white_balance"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content })
+        val meta = d.handle("capture", args("""{"exposure_ms": 20, "iso": 400, "white_balance": "cloudy"}""")).last()["data"]!!.jsonObject
+        assertEquals(Shot(exposureMs = 20.0, iso = 400, whiteBalance = "cloudy"), phone.shot)
+        assertEquals(400, meta["iso"]!!.jsonPrimitive.int)
+        // what a camera cannot do is said, not left out
+        suspend fun refused(json: String) = assertFailsWith<ActionException> { d.handle("capture", args(json)) }.message!!
+        assertTrue("cameras with it: back, back2" in refused("""{"camera": "front", "iso": 100}"""))
+        assertTrue("0.1 to 30.0 ms" in refused("""{"camera": "back2", "exposure_ms": 50}"""))
+        assertTrue("ISO 100 to 800" in refused("""{"camera": "back2", "iso": 50}"""))
+        assertTrue("it has daylight" in refused("""{"camera": "front", "white_balance": "cloudy"}"""))
+        // get_info says it per camera; a camera without any of it offers none
+        val back = d.handle("get_info", args("{}")).last()["data"]!!.jsonObject["cameras"]!!.jsonArray[0].jsonObject
+        assertEquals(listOf(50, 3200), back["iso"]!!.jsonArray.map { it.jsonPrimitive.int })
+        val plain = CameraDriver("cam", cfg(), WatchingPhone()).manifest().toString()
+        assertTrue("exposure_ms" !in plain && "white_balance" !in plain)
+    }
+
+    @Test fun onlyTheTimeOrTheIsoKeepsTheBrightness() {
+        val can = CameraManual(0.01..100.0, 50..3200)
+        // automatic: 10 ms at ISO 400
+        assertEquals(ByHand(20.0, 200, 0.0), ByHand.of(Shot(exposureMs = 20.0), can, 10.0, 400.0))
+        assertEquals(ByHand(40.0, 100, 0.0), ByHand.of(Shot(iso = 100), can, 10.0, 400.0))
+        // as far as the camera goes: 1 ms would need ISO 4000, ISO 25 is not there
+        val short = ByHand.of(Shot(exposureMs = 1.0), can, 10.0, 400.0)!!
+        assertEquals(3200, short.iso)
+        assertEquals(-0.32, short.offEv!!, 0.01)
+        assertEquals(100.0, ByHand.of(Shot(iso = 50), can, 50.0, 400.0)!!.ms)
+        // both given: as asked; nothing asked, or a camera that cannot: none
+        assertEquals(100, ByHand.of(Shot(exposureMs = 5.0, iso = 100), can, null, null)!!.iso)
+        assertNotNull(ByHand.of(Shot(exposureMs = 5.0), can, null, null))
+        assertNull(ByHand.of(Shot(exposureEv = 1.0), can, 10.0, 400.0))
+        assertNull(ByHand.of(Shot(iso = 100), CameraManual(), 10.0, 400.0))
     }
 
     @Test fun anEmergencyStopEndsASeriesBeforeItsNextPicture() = runBlocking<Unit> {

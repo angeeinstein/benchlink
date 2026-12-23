@@ -351,6 +351,33 @@ try:
     meta = next((c["data"] for c in res.get("content", []) if c.get("type") == "json"), {})
     check("camera: wait_for_change answers with changed (true or false) and a picture", res.get("ok") is True and isinstance(meta.get("changed"), bool)
           and any(c.get("type") == "image" for c in res.get("content", [])), json.dumps(res)[:300] + ("" if res.get("ok") else cam_log()))
+    # by hand, as far as each emulator's camera says it goes: the camera itself reports how it exposed
+    back = next((c for c in info.get("cameras", []) if c.get("id") == "back"), {})
+    _, _, body = b.request("GET", e2e.HUB + f"/dashboard/api/device/{CAM}")
+    offered = next(a for a in json.loads(body)["manifest"]["actions"] if a["name"] == "capture")["input_schema"]["properties"]
+    if "exposure_ms" in back:
+        (ms0, ms1), (iso0, iso1) = back["exposure_ms"], back["iso"]
+        want = {"exposure_ms": min(max(8.0, ms0), ms1), "iso": min(max(200, iso0), iso1)}
+        def by_hand(args: dict) -> dict:
+            res = call("capture", {"width": 320, "height": 240, **args}, device=CAM, confirmed=True, timeout_ms=60_000)
+            if res.get("ok") is not True and emulator_camera_crashed("capture by hand"):
+                res = call("capture", {"width": 320, "height": 240, **args}, device=CAM, confirmed=True, timeout_ms=60_000)
+            return res
+        res = by_hand(want)
+        m = data_of(res)
+        check("camera: by hand it exposes as asked (exposure_ms, iso)", jpeg_ok(res, 320, 320) and abs(m.get("exposure_ms", 0) - want["exposure_ms"]) < 0.1 * want["exposure_ms"] and m.get("iso") == want["iso"],
+              json.dumps([want, m]) + str(res.get("error")))
+        res = by_hand({"exposure_ms": want["exposure_ms"]})
+        m = data_of(res)
+        check("camera: with only the exposure time given the ISO follows", jpeg_ok(res, 320, 320) and iso0 <= m.get("iso", -1) <= iso1 and abs(m.get("exposure_ms", 0) - want["exposure_ms"]) < 0.1 * want["exposure_ms"],
+              json.dumps(m) + str(res.get("error")))
+    else:
+        res = call("capture", {"exposure_ms": 10}, device=CAM, confirmed=True, timeout_ms=60_000)
+        check("camera: a camera without exposure by hand offers and takes none", "exposure_ms" not in offered and res.get("ok") is False, json.dumps(back)[:300] + json.dumps(res)[-200:])
+    if back.get("white_balance"):
+        res = call("capture", {"white_balance": back["white_balance"][0], "width": 320, "height": 240}, device=CAM, confirmed=True, timeout_ms=60_000)
+        check("camera: a fixed white balance", jpeg_ok(res, 320, 320), json.dumps(res)[-300:])
+
     # a picture series (docs/SERIES.md): the app's camera again and again, its contact sheet, a single picture;
     # then one that watches for changes, with a picture for somebody else in between
     def has_jpeg(res: dict) -> bool:
@@ -607,8 +634,13 @@ try:
 
     empty = cfg + ".empty"
     open(empty, "w").close()
-    bad = script("-a", APK, empty)  # an empty file is no configuration (the update restarts the app)
-    check("a broken configuration is refused; after the update the app runs on with the old one", bad.returncode != 0 and wait_for(online, 20), bad.stdout[-300:])
+    bad = script("-a", APK, empty)  # an empty file is no configuration: refused before anything is installed
+    check("an empty configuration file is refused before the update; the app runs on", bad.returncode == 2 and "Installing" not in bad.stdout and online(), (bad.stdout + bad.stderr)[-300:])
+    broken = cfg + ".broken"
+    with open(broken, "w") as g:
+        g.write("[hub\nurl = ")
+    bad = script("-a", APK, broken)  # the app refuses it and starts itself again after the update
+    check("a broken configuration is refused; after the update the app runs on with the old one", bad.returncode != 0 and "Installing" in bad.stdout and wait_for(online, 20), (bad.stdout + bad.stderr)[-300:])
 
     nodriver = cfg + ".nodriver"
     with open(cfg) as f, open(nodriver, "w") as g:

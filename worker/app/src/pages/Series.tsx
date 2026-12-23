@@ -2,6 +2,7 @@
 // open single pictures, download all of them. The pictures stay on the phone until then.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type ActionSpec, type CallResult } from "../api";
+import { ByHand, handArgs, handTimeout, type Hand } from "../components/ByHand";
 import { Zoomable } from "../components/Content";
 import { download, fmtBytes, fmtDuration } from "../download";
 import { ago, every } from "../util";
@@ -30,6 +31,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
   const [change, setChange] = useState(false);
   const [light, setLight] = useState(false);
   const [crop, setCrop] = useState<Crop | null>(null);
+  const [hand, setHand] = useState<Hand>({});
   const [aim, setAim] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const seen = useRef(0);
@@ -45,7 +47,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
     const l = json<Listing>(r);
     if (r.ok && l) { setList(l); seen.current = Date.now(); } else if (!quiet) setMsg({ ok: false, text: r.error ?? "no answer" });
   }
-  useEffect(() => { setList(null); setOpen(null); setMsg(null); setCrop(null); setAim(null); }, [id]);
+  useEffect(() => { setList(null); setOpen(null); setMsg(null); setCrop(null); setAim(null); setHand({}); }, [id]);
   useEffect(() => { if (online) load(); }, [id, online]);
   const running = list?.series.find((s) => s.series === list.running), runs = !!running;
   // it goes on, ends or begins elsewhere: looked at now and then while one runs, else when the page shows again
@@ -59,7 +61,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
 
   async function act(action: string, args: Record<string, unknown>, done: string): Promise<CallResult> {
     setBusy(action); setMsg(null);
-    const r = await api.call(id, action, args, { history: false, timeoutMs: action === "series_start" ? 60_000 : undefined });
+    const r = await api.call(id, action, args, { history: false, timeoutMs: action === "series_start" ? Math.max(60_000, handTimeout(hand, props) ?? 0) : undefined });
     setBusy("");
     setMsg(r.ok ? (done ? { ok: true, text: done } : null) : { ok: false, text: r.error ?? "error" });
     if (r.ok || !r.auth) await load();
@@ -68,7 +70,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
 
   async function choose() {
     setBusy("aim"); setMsg(null);
-    const r = await api.call(id, "capture", light ? { light: true } : {}, { history: false });
+    const r = await api.call(id, "capture", { ...(light ? { light: true } : {}), ...handArgs(hand, props) }, { history: false, timeoutMs: handTimeout(hand, props) });
     setBusy("");
     const src = r.ok ? image(r) : undefined;
     if (current.current !== id) return;
@@ -88,7 +90,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
       ) : (
         <form class="sesnew" onSubmit={async (e) => {
           e.preventDefault();
-          const args: Record<string, unknown> = { every_s: Number(secs) };
+          const args: Record<string, unknown> = { every_s: Number(secs), ...handArgs(hand, props) };
           if (change) args.on_change = true;
           if (light) args.light = true;
           if (crop) args.crop = crop;
@@ -114,6 +116,7 @@ export function Series({ id, actions, online, readOnly }: { id: string; actions:
           )}
           {aim && <Area src={aim} crop={crop} onCrop={setCrop} onClose={() => setAim(null)} />}
           {change && !crop && !!props.crop && <p class="mut small">Choose the area of the display: otherwise anything that moves in the picture counts as a change.</p>}
+          <ByHand props={props} value={hand} onChange={setHand} />
           <div class="row">
             <input type="text" aria-label="Name of the series" placeholder="name (optional)" maxLength={200} value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} style="flex:1 1 140px;min-width:0" />
             <button type="submit" class="primary" disabled={!!busy || !!off} title={off}>{busy === "series_start" ? "Starting…" : "Start"}</button>

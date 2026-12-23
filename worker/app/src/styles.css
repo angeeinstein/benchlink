@@ -124,6 +124,7 @@ form.act .desc{font-size:13px;margin:0;display:-webkit-box;-webkit-line-clamp:3;
 form.act button[type=submit]{align-self:flex-start;min-width:96px}
 .fields{display:flex;flex-wrap:wrap;gap:10px}
 .fields label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mut);flex:1 1 140px;min-width:0}
+.byhand{margin:8px 0}.byhand summary{cursor:pointer}.byhand .fields{margin:8px 0}
 .fields label:has(input[type=range]){flex-basis:100%}
 .numfield{display:flex;gap:8px;align-items:center}
 .numfield input[type=range]{flex:1;min-width:0;height:32px;accent-color:var(--accent)}
