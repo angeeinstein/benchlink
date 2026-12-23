@@ -1289,7 +1289,7 @@ const BLP = (() => {
   function field(name, spec, required, dev) {
     const ui = spec.ui || {}, unit = ui.unit || "";
     const short = unit && name.toLowerCase().endsWith("_" + unit.toLowerCase()) ? name.slice(0, -unit.length - 1) : name;
-    const label = el("label", { title: spec.description || "" }, human(short) + (unit ? " (" + unit + ")" : "") + (required ? " *" : ""));
+    const label = el("label", { title: spec.description || "" }, human(ui.options_from ? short.replace(/_id$/, "") : short) + (unit ? " (" + unit + ")" : "") + (required ? " *" : ""));
     let input;
     if (Array.isArray(spec.enum)) {
       input = el("select", {});
@@ -1313,17 +1313,28 @@ const BLP = (() => {
     label.append(input);
     const f = { label, input };
     // choices that come from the device: a list in place of the field once they are known
-    if (ui.options_from) options(dev, spec).then((list) => {
-      if (!list || !list.length) return;
-      const was = f.input.value, sel = el("select", {}, el("option", { value: "" }, "—"));
-      for (const o of list) sel.append(el("option", { value: o.value, title: o.value, selected: o.value === was }, o.label));
-      if (was && !list.some((o) => o.value === was)) sel.append(el("option", { value: was, selected: true }, was));
-      const num = spec.type === "number" || spec.type === "integer";
-      sel.read = () => (sel.value === "" ? undefined : num ? Number(sel.value) : sel.value);
-      sel.dataset.name = name;
-      f.input.replaceWith(sel);
-      f.input = sel;
-    });
+    if (ui.options_from) {
+      // read again when the field gets the focus: what was added meanwhile is in the list
+      let sig = "";
+      const load = () => options(dev, spec).then((list) => {
+        const now = JSON.stringify(list);
+        if (!list || now === sig || (!list.length && f.input.tagName !== "SELECT")) return;
+        sig = now;
+        const old = f.input, was = old.value, sel = el("select", {}, el("option", { value: "" }, "—"));
+        for (const o of list) sel.append(el("option", { value: o.value, title: o.value, selected: o.value === was }, o.label));
+        if (was && !list.some((o) => o.value === was)) sel.append(el("option", { value: was, selected: true }, was));
+        if (old.tagName === "SELECT") { old.replaceChildren(...sel.childNodes); old.value = was; return; } // keeps the focus; the browser would choose another entry
+        const num = spec.type === "number" || spec.type === "integer";
+        sel.read = () => (sel.value === "" ? undefined : num ? Number(sel.value) : sel.value);
+        sel.dataset.name = name;
+        const focus = document.activeElement === old;
+        old.replaceWith(sel);
+        f.input = sel;
+        if (focus) sel.focus();
+      });
+      f.label.addEventListener("focusin", load);
+      load();
+    }
     return f;
   }
   function resultNode(res) {

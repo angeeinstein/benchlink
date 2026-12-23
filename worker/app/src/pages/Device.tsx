@@ -378,10 +378,11 @@ function ActionForm({ id, a, actions, online, readOnly, onRun }: { id: string; a
     // objects and arrays are edited as JSON text; other defaults are kept as they are
     return [f.name, d === undefined ? undefined : typeof d === "object" && d !== null ? JSON.stringify(d) : (d as string)];
   })));
-  // choices that come from the device (ui.options_from); without them the field stays a text field
+  // choices that come from the device (ui.options_from), read again when the field gets the focus: a new
+  // recording or battery is in the list without a reload; without them the field stays a text field
   const [lists, setLists] = useState<Record<string, { value: string; label: string }[]>>({});
   const loadList = (f: Field) => BLP.options({ id, csrf: api.csrf(), online, actions }, f.spec).then((list) => {
-    if (list?.length) setLists((x) => (JSON.stringify(x[f.name]) === JSON.stringify(list) ? x : { ...x, [f.name]: list }));
+    if (list) setLists((x) => ((!list.length && !x[f.name]) || JSON.stringify(x[f.name]) === JSON.stringify(list) ? x : { ...x, [f.name]: list }));
   });
   useEffect(() => { if (online) for (const f of fields) if (f.spec.ui?.options_from) loadList(f); }, [online]);
   const [busy, setBusy] = useState(false);
@@ -421,14 +422,14 @@ function ActionForm({ id, a, actions, online, readOnly, onRun }: { id: string; a
         <div class="fields">
           {fields.map((f) => {
             const ui = (f.spec.ui ?? {}) as { unit?: string; step?: number; widget?: string };
-            const label = human(ui.unit && f.name.toLowerCase().endsWith("_" + ui.unit.toLowerCase()) ? f.name.slice(0, -ui.unit.length - 1) : f.name) + (ui.unit ? ` (${ui.unit})` : "") + (f.required ? " *" : "");
+            const label = human(f.spec.ui?.options_from ? f.name.replace(/_id$/, "") : ui.unit && f.name.toLowerCase().endsWith("_" + ui.unit.toLowerCase()) ? f.name.slice(0, -ui.unit.length - 1) : f.name) + (ui.unit ? ` (${ui.unit})` : "") + (f.required ? " *" : "");
             const v = vals[f.name];
             let input;
             if (Array.isArray(f.spec.enum)) input = <select value={(v as string) ?? ""} onChange={(e) => set(f.name, (e.target as HTMLSelectElement).value)}>{!f.required && f.spec.default === undefined && <option value="">—</option>}{f.spec.enum.map((o) => <option value={JSON.stringify(o)}>{String(o)}</option>)}</select>;
             else if (lists[f.name]) {
               const list = lists[f.name], cur = v === undefined ? "" : String(v);
               input = (
-                <select value={cur} required={f.required} onFocus={() => loadList(f)} onChange={(e) => set(f.name, (e.target as HTMLSelectElement).value || undefined)}>
+                <select value={cur} required={f.required} onChange={(e) => set(f.name, (e.target as HTMLSelectElement).value || undefined)}>
                   <option value="">{f.required ? "choose…" : "—"}</option>
                   {list.map((o) => <option value={o.value} title={o.value}>{o.label}</option>)}
                   {cur && !list.some((o) => o.value === cur) && <option value={cur}>{cur}</option>}
@@ -445,7 +446,7 @@ function ActionForm({ id, a, actions, online, readOnly, onRun }: { id: string; a
               );
             } else if (f.spec.type === "object" || f.spec.type === "array") input = <textarea rows={2} placeholder="JSON" value={(v as string) ?? ""} onInput={(e) => set(f.name, (e.target as HTMLTextAreaElement).value)} />;
             else input = <input type="text" value={(v as string) ?? ""} onInput={(e) => set(f.name, (e.target as HTMLInputElement).value)} />;
-            return <label title={f.spec.description ?? ""} data-name={f.name}>{label}{input}</label>;
+            return <label title={f.spec.description ?? ""} data-name={f.name} onFocusCapture={f.spec.ui?.options_from && online ? () => loadList(f) : undefined}>{label}{input}</label>;
           })}
         </div>
       )}

@@ -625,6 +625,35 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await list.selectOption({ label: "Car battery, 13.8 V" });
     await form.locator("button[type=submit]").click();
     check("browser: ...Yes runs it with the id", await until(async () => (await state()).outputs[0].v_set === 13.8));
+    // the same action on a bench that stays open while the device's list changes (the answer is replaced here)
+    let presets = null;
+    const changed = async (route) => {
+      if (!presets || route.request().postDataJSON()?.action !== "list_presets") return route.continue();
+      await route.fulfill({ json: { ok: true, content: [{ type: "json", data: { presets } }] } });
+    };
+    await page.route("**/dashboard/api/call", changed);
+    await page.goto(`${HUB}/app/benches`);
+    await page.fill('input[aria-label="Name of the new bench"]', "preset bench");
+    await page.locator("button", { hasText: "Create" }).click();
+    await page.waitForURL(/\/app\/benches\/[A-Za-z0-9_-]+\?edit=1$/);
+    const presetBench = page.url().split("?")[0];
+    await page.locator(`.library [data-add='${latch}|action|recall_preset']`).click();
+    await until(async () => (await page.locator(".benchhead [role=status]").textContent()) === "saved" && (await page.locator(".btile").count()) === 1);
+    await page.goto(presetBench);
+    const onBench = page.locator('.btile select[data-name="preset"]');
+    const names = async () => (await onBench.locator("option").allTextContents()).join("|");
+    check("browser: a bench offers the device's list too", await until(async () => (await onBench.count()) === 1 && (await names()) === "—|USB, 5 V|Car battery, 13.8 V|Motor, 48 V"), await page.locator(".btile").textContent());
+    const again = async (want) => until(async () => { await onBench.blur(); await onBench.focus(); return (await names()) === want; }, 12000);
+    presets = [{ id: "usb", name: "USB, 5 V" }, { id: "lamp", name: "Lamp, 12 V" }];
+    check("browser: ...and reads it again when it is used: a new entry is there, deleted ones are gone", await again("—|USB, 5 V|Lamp, 12 V"), await names());
+    check("browser: ...without choosing one by itself", (await onBench.inputValue()) === "", await onBench.inputValue());
+    await onBench.selectOption({ label: "USB, 5 V" });
+    presets.push({ id: "led", name: "LED, 3 V" });
+    check("browser: ...and what was chosen stays chosen", await again("—|USB, 5 V|Lamp, 12 V|LED, 3 V") && (await onBench.inputValue()) === "usb", await onBench.inputValue());
+    await onBench.selectOption("");
+    presets = [];
+    check("browser: ...also when none is left", await again("—"), await names());
+    await page.unroute("**/dashboard/api/call", changed);
   }
   // App update card: a stand-in for the Android app's dashboard-only app_update (e2e/update_standin.py)
   const upd = process.env.BENCHLINK_UPDATE_DEVICE;
