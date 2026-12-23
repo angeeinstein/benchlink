@@ -66,19 +66,21 @@ data class SheetLayout(val columns: Int, val rows: Int, val cellW: Int, val pict
         const val TEXT_H = 24
         /** Free pixels at the right of every picture. */
         const val GAP = 4
+        /** A cell is at least this wide: its text needs it. */
+        const val MIN_W = 40
 
         /** For [n] pictures of [w] × [h]: as large as they get within [side] × [side], never larger than they are. */
         fun of(n: Int, w: Int, h: Int, side: Int, columns: Int? = null): SheetLayout {
             val aspect = w.toDouble() / h
-            fun cell(c: Int): Double {
-                val rows = (n + c - 1) / c
-                // with the columns given it may get higher than wide, up to twice
-                val high = (if (columns == null) side else side * 2).toDouble() / rows - TEXT_H
-                return minOf(side.toDouble() / c, high * aspect + GAP, w.toDouble() + GAP)
-            }
-            val c = columns?.coerceIn(1, n) ?: (1..n).maxByOrNull { cell(it) }!!
-            val cw = maxOf(40, cell(c).toInt())
-            return SheetLayout(c, (n + c - 1) / c, cw, maxOf(8, ((cw - GAP) / aspect).toInt()))
+            // with the columns given it may get higher than wide, up to twice
+            fun high(c: Int) = (if (columns == null) side else side * 2).toDouble() / ((n + c - 1) / c) - TEXT_H
+            fun cell(c: Int): Double = minOf(side.toDouble() / c, high(c) * aspect + GAP, w.toDouble() + GAP)
+            // no more columns than fit with the least width of a cell
+            val most = minOf(n, maxOf(1, side / MIN_W))
+            val c = columns?.coerceIn(1, most) ?: (1..most).maxByOrNull { cell(it) }!!
+            // a very narrow picture leaves some of its cell free
+            val cw = maxOf(MIN_W, cell(c).toInt())
+            return SheetLayout(c, (n + c - 1) / c, cw, minOf((cw - GAP) / aspect, high(c)).toInt().coerceAtLeast(8))
         }
     }
 }

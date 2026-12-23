@@ -199,6 +199,11 @@ class SeriesDriverTest {
             assertTrue(l.width <= 1600 && l.height <= 1600 && l.columns * l.rows >= n && l.cellW <= w + SheetLayout.GAP, "$n $w x $h: $l")
             assertEquals(w.toDouble() / h, (l.cellW - SheetLayout.GAP).toDouble() / l.pictureH, 0.05)
         }
+        // extreme shapes keep to the size asked for too
+        for ((w, h) in listOf(1 to 1280, 1280 to 1, 20 to 720)) for (n in listOf(1, 20, 60)) {
+            val l = SheetLayout.of(n, w, h, 1600)
+            assertTrue(l.width <= 1600 && l.height <= 60 * (8 + SheetLayout.TEXT_H), "$n $w x $h: $l")
+        }
         assertEquals(4, SheetLayout.of(20, 1280, 720, 1600).columns)
         val px = ByteArray(5 * 3 * 3) { it.toByte() }
         assertContentEquals(px, Png.decodeRgb(Png.rgb(5, 3, px)).third)
