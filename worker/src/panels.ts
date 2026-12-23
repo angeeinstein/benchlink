@@ -1056,8 +1056,9 @@ const BLP = (() => {
     const out = [];
     for (const a of dev.actions || []) {
       // only what sets something: a reading action's arguments (a picture's width) are no control. An
-      // action that asks first (confirm) is a form with a button, not something to drag
-      if (!a.mutating || a.name === "emergency_stop" || (a.access || "normal") === "none" || a.confirm || (a.name === "set_output" && isPower(dev))) continue;
+      // action that asks first (confirm) is a form with a button, not something to drag; one with "uses"
+      // starts a recording: its yes and no say what to record, they switch nothing
+      if (!a.mutating || a.name === "emergency_stop" || (a.access || "normal") === "none" || a.confirm || a.uses || (a.name === "set_output" && isPower(dev))) continue;
       const props = (a.input_schema && a.input_schema.properties) || {}, req = (a.input_schema && a.input_schema.required) || [];
       const fits = Object.entries(props).filter(([, s]) => s && (s.type === "boolean" || rangeOf(s)));
       for (const [arg, s] of fits) {

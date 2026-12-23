@@ -205,6 +205,11 @@ is the consent (docs/DEVICE_MODEL.md section 3).
 - The level is a share of full scale; the phone's media volume scales it. AC only, about 1 V at
   most: for audio circuits and a scope's input, not instead of a real generator.
 
+**Session recordings** (docs/SESSIONS.md): the phone records its sensors, and its sound and position where
+asked, for up to an hour into files on the phone, also with the screen off. Start one in the app
+(*This phone*, with a large *Mark this moment* button while it runs), in the dashboard or through an AI
+agent; download the files in the dashboard (*Sessions*).
+
 **Measurements** (the phone measures on its own, Android 5 or later; docs/MEASURE.md): offered
 whenever the phone shares its sensors, microphone or camera, in their own category `measure`.
 - `measure` (waits, up to 280 s) or `measure_start` with `measure_status` (what it found so far),

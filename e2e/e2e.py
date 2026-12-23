@@ -1215,6 +1215,59 @@ def main() -> int:
                     check("an action that changes something is not repeated: the error says that it may have run",
                           "may or may not have run" in text_of(answer["r"]), str(answer)[:300])
 
+    # a file on the device (a session recording): pieces for the dashboard, never for AI agents, one audit entry
+    # per download and none in the history; and a start with sound needs the microphone's choice too
+    m3 = dict(manifest, actions=manifest["actions"] + [
+        {"name": "record_audio", "description": "", "input_schema": {"type": "object"}, "mutating": False, "category": "microphone"},
+        {"name": "session_start", "description": "", "mutating": True, "category": "sessions", "uses": {"audio": "microphone"},
+         "input_schema": {"type": "object", "properties": {"audio": {"type": "boolean"}}}},
+        {"name": "session_read", "description": "", "mutating": False, "access": "dashboard", "category": "sessions",
+         "input_schema": {"type": "object", "properties": {"offset": {"type": "integer"}}}},
+        {"name": "leak", "description": "", "input_schema": {"type": "object"}, "mutating": False}])
+    blob = bytes(range(256)) * 600  # more than one frame: sent in chunks
+    with wsc.connect(ws_url + "?device_id=esp32-test", proxy=None) as c:
+        c.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "esp32-test", "agent_version": "esp", "key": key2, "manifest": m3}))
+        step = json.loads(c.recv(timeout=5))["chunk_bytes"]
+        got = []
+
+        def serve():
+            try:
+                while True:
+                    m = json.loads(c.recv(timeout=20))
+                    if m.get("type") != "request":
+                        continue
+                    got.append(m["action"])
+                    if m["action"] in ("session_read", "leak"):
+                        n = -(-len(blob) // step)
+                        c.send(json.dumps({"type": "response", "id": m["id"], "ok": True, "chunks": n, "content": [{"type": "data", "mime_type": "text/html", "chunked": True}]}))
+                        for i in range(n):
+                            c.send(json.dumps({"type": "chunk", "id": m["id"], "seq": i, "data_b64": base64.b64encode(blob[i * step:(i + 1) * step]).decode()}))
+                    else:
+                        c.send(json.dumps({"type": "response", "id": m["id"], "ok": True, "content": [{"type": "text", "text": "started"}]}))
+            except Exception:
+                pass
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        pieces = [jpost(admin, "/dashboard/api/call", csrf, {"device_id": "esp32-test", "action": "session_read", "args": {"offset": o}})[1] for o in (0, 100, 200)]
+        item = pieces[0]["content"][0]
+        check("a piece of a file reaches the dashboard whole, as plain data",
+              base64.b64decode(item["data"]) == blob and item["mime_type"] == "application/octet-stream" and all(p["ok"] for p in pieces), str(pieces[0])[:200])
+        r = mcp.tool("call", device_id="esp32-test", action="session_read")
+        r2 = mcp.tool("call", device_id="esp32-test", action="leak")
+        check("AI agents get no file: the action is the dashboard's, and file data is left out of any answer",
+              r.get("isError") and "dashboard" in text_of(r) and "omitted" in text_of(r2) and len(json.dumps(r2)) < 2000, text_of(r)[:200] + json.dumps(r2)[:200])
+        rows = json.loads(admin.request("GET", HUB + "/dashboard/api/activity?device=esp32-test&limit=50")[2])["audit"]
+        hist = json.loads(admin.request("GET", HUB + "/dashboard/api/history/esp32-test")[2])
+        check("a download is one entry in the activity and none in the history",
+              len([a for a in rows if a["action"] == "session_read" and a["ok"]]) == 1 and not any(h["action"] in ("session_read", "leak") for h in hist), str(rows[:5])[:300])
+        jpost(admin, "/dashboard/api/device/esp32-test/access", csrf, {"category": "microphone", "access": "dashboard"})
+        quiet = mcp.tool("call", device_id="esp32-test", action="session_start", args={"audio": False})
+        loud = mcp.tool("call", device_id="esp32-test", action="session_start", args={"audio": True})
+        person = jpost(admin, "/dashboard/api/call", csrf, {"device_id": "esp32-test", "action": "session_start", "args": {"audio": True}})[1]
+        check("a session with sound follows the microphone's choice for AI agents; a person may",
+              not quiet.get("isError") and loud.get("isError") and person["ok"] and got.count("session_start") == 2, f"{text_of(quiet)} {text_of(loud)[:200]} {got}")
+        jpost(admin, "/dashboard/api/device/esp32-test/access", csrf, {"category": "microphone", "access": None})
+
     # two different agents with one device key replace each other: the hub records a warning event
     with wsc.connect(ws_url + "?device_id=esp32-test", proxy=None) as c1:
         c1.send(json.dumps({"type": "hello", "protocol": 1, "device_id": "esp32-test", "agent_version": "agent-one", "key": key2, "manifest": manifest}))

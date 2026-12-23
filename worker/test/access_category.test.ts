@@ -1,7 +1,7 @@
 // Access per category (camera, microphone, sensors, location): one setting for all actions of a
 // category, each as far as the action allows.
 import { describe, expect, it } from "vitest";
-import { agentMayRead, agentMayReadEvent, agentMayReadSomeEvents, categoriesOf, categoryOverrides, hasCategory, manifestWithOverrides, REST, scpiAccessError, validateManifest, type Access } from "../src/protocol";
+import { agentMayRead, agentMayReadEvent, agentMayReadSomeEvents, categoriesOf, categoryOverrides, hasCategory, manifestWithOverrides, REST, scpiAccessError, accessError, validateManifest, withUses, type Access } from "../src/protocol";
 
 const act = (name: string, extra: Record<string, unknown> = {}) => ({ name, description: name, input_schema: { type: "object" }, mutating: false, ...extra });
 const m = validateManifest({
@@ -16,6 +16,46 @@ const m = validateManifest({
   ],
 });
 const levels = (ov: Record<string, Access>) => Object.fromEntries(manifestWithOverrides(m, ov).actions.map((a) => [a.name, a.access ?? "normal"]));
+
+describe("an action that uses other categories", () => {
+  const p = validateManifest({
+    actions: [
+      act("record_audio", { access: "explicit", access_min: "normal", category: "microphone" }),
+      act("mic_admin", { access: "dashboard", category: "microphone" }),
+      act("record", { category: "sensors" }),
+      act("session_start", {
+        mutating: true, category: "sessions", uses: { audio: "microphone", sensors: "sensors", bad: "No Name", odd: 3 },
+        input_schema: { type: "object", properties: { audio: { type: "boolean", default: false }, sensors: { type: "boolean", default: true } } },
+      }),
+      act("emergency_stop", { mutating: true, uses: { x: "microphone" } }),
+    ],
+  });
+  const start = (category: string, access: Access, args: unknown, source: "mcp" | "dashboard" = "mcp", confirmed = false) => {
+    const now = manifestWithOverrides(p, categoryOverrides(p.actions, category, access, {}));
+    return accessError(withUses(now, now.actions.find((a) => a.name === "session_start")!, args), source, confirmed);
+  };
+
+  it("keeps only valid names, none on emergency_stop", () => {
+    expect(p.actions.find((a) => a.name === "session_start")!.uses).toEqual({ audio: "microphone", sensors: "sensors" });
+    expect(p.actions.find((a) => a.name === "emergency_stop")!.uses).toBeUndefined();
+  });
+
+  it("follows the microphone's choice only with sound", () => {
+    expect(start("microphone", "normal", { audio: true })).toBeNull();
+    expect(start("microphone", "dashboard", { audio: true })).toContain("dashboard");
+    expect(start("microphone", "dashboard", { audio: false })).toBeNull();
+    expect(start("microphone", "dashboard", {})).toBeNull();
+    expect(start("microphone", "dashboard", { audio: true }, "dashboard")).toBeNull();
+    expect(start("microphone", "explicit", { audio: true })).toContain("confirm: true");
+    expect(start("microphone", "explicit", { audio: true }, "mcp", true)).toBeNull();
+  });
+
+  it("an argument left out counts with its default", () => {
+    expect(start("sensors", "dashboard", {})).toContain("dashboard");
+    expect(start("sensors", "dashboard", undefined)).toContain("dashboard");
+    expect(start("sensors", "dashboard", { sensors: false, audio: true })).toBeNull();
+  });
+});
 
 describe("access per category", () => {
   it("lists the categories in order", () => {

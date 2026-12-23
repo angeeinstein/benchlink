@@ -24,6 +24,7 @@ class ActivityLog(private val clock: () -> Long = System::currentTimeMillis) {
         /** "AI agent (Claude)", "Dashboard (octo)". */
         fun text(): String = when (source) {
             "mcp" -> "AI agent" + (client?.let { " ($it)" } ?: "")
+            "phone" -> "This phone"
             "dashboard" -> "Dashboard" + (user?.let { " ($it)" } ?: "")
             else -> source
         }

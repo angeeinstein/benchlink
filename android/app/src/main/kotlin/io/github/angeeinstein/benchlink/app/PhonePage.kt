@@ -36,12 +36,15 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
     private val headers = mutableMapOf<String, TextView>()
     /** The list of open connections on the Bluetooth page, filled again by refresh() when it changes (set by build(): declared before it). */
     private var btList: LinearLayout? = null
+    /** The line with the running session's time (set by build(): declared before it). */
+    private var sessionLine: TextView? = null
     override val view: View = build()
 
     private fun build(): View {
         val col = ui.column(16)
         val file = a.fileDevices()
         val phones = file.filter { it.driver == "phone" }
+        if (detail == null) sessionCard(col)
         for (p in phones) if (detail == null) tiles(col, p) else detailOf(col, p, detail)
         if (phones.isEmpty() && detail == null && file.none { it.driver in LEGACY && !Settings.isInstrument(it) }) {
             // only instruments here so far: this phone itself shares nothing until it is paired
@@ -108,6 +111,48 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
             }
             a.applyChanges()
             a.handler.post { a.rebuild() }
+        }
+    }
+
+    // -- session recordings (docs/SESSIONS.md) -----------------------------------------------------------
+    /** While one is recorded: its time, a big Mark button and Stop. Else what to record, and Start. */
+    private fun sessionCard(col: LinearLayout) {
+        val s = AgentState.sessions() ?: return
+        val now = s.running()
+        val c = ui.card()
+        ui.add(c, ui.title(if (now == null) "Record a session" else "Recording"), 0)
+        if (now == null) {
+            val on = mutableSetOf("sensors").apply { retainAll(s.inputs.toSet()) }
+            val r = ui.row(12)
+            for (k in s.inputs) ui.addInRow(r, android.widget.CheckBox(a).apply {
+                text = SESSION_INPUTS.getValue(k)
+                setTextColor(Ui.FG)
+                isChecked = k in on
+                minHeight = ui.dp(48)
+                setOnCheckedChangeListener { _, v -> if (v) on += k else on -= k }
+            })
+            ui.add(c, r, 4)
+            ui.add(c, ui.button("Start recording", primary = true) { session("session_start", s.inputs.associateWith { it in on }) }, 8)
+            ui.add(c, ui.note("Up to ${io.github.angeeinstein.benchlink.core.SessionDriver.MAX_MINUTES} minutes, also with the screen off. The files stay on this phone; download them in the dashboard."), 8)
+        } else {
+            sessionLine = ui.text("", 15f).also { ui.add(c, it, 4) }
+            ui.add(c, ui.button("Mark this moment", primary = true) { session("session_mark") }.apply { minHeight = ui.dp(96); textSize = 20f })
+            ui.add(c, ui.button("Stop recording") { session("session_stop") })
+        }
+        ui.add(col, c, 0)
+        ui.add(col, View(a), 12)
+    }
+
+    /** One of the session actions, from this phone itself. */
+    private fun session(action: String, args: Map<String, Boolean> = emptyMap()) {
+        val s = AgentState.sessions() ?: return toast(a, "benchlink is not running: tap the state at the top")
+        a.scope.launch {
+            val by = io.github.angeeinstein.benchlink.core.ActivityLog.Caller(io.github.angeeinstein.benchlink.core.ActivityLog.By("phone"))
+            val error = withContext(Dispatchers.IO + by) {
+                try { s.handle(action, JsonObject(args.mapValues { JsonPrimitive(it.value) })); null } catch (e: Exception) { e.message ?: e.javaClass.simpleName }
+            }
+            if (error != null) toast(a, error) else if (action == "session_mark") toast(a, "Marked")
+            refresh()
         }
     }
 
@@ -339,6 +384,13 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
 
     override fun refresh() {
         btList?.let { if (it.isAttachedToWindow) fillConnections(it) }
+        sessionLine?.let { line ->
+            val s = AgentState.sessions()?.running() ?: return@let
+            // whole minutes only: a screen changed every second never looks idle to Android
+            val t = if (s.seconds < 60) "started" else "${(s.seconds / 60).toInt()} min"
+            val text = listOf(s.name, t, s.inputs.joinToString(", ") { SESSION_INPUTS.getValue(it).lowercase() }, "${s.marks} mark${if (s.marks == 1) "" else "s"}").filter { it.isNotEmpty() }.joinToString(" · ")
+            if (line.text.toString() != text) line.text = text
+        }
         val now = System.currentTimeMillis()
         for ((id, head) in headers) {
             val l = link(id)
@@ -465,6 +517,8 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
 
     companion object {
         /** Older single-feature devices (before the phone device): a card each, with their permissions. */
+        /** What a session records (session_start's arguments), as its card names it. */
+        private val SESSION_INPUTS = mapOf("sensors" to "Sensors", "audio" to "Sound", "location" to "Position")
         private val LEGACY = setOf("camera", "sensors", "microphone", "bluetooth")
 
     }

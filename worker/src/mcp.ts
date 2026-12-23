@@ -106,6 +106,9 @@ export function createServer(env: Env): McpServer {
           s.manifest.traits?.includes("measure/1")
             ? "This phone measures on its own (measure/1): measure (waits, up to ~4.5 min; pass timeout_ms of the duration × 1000 + 20000) or measure_start with measure_status / measure_result / measure_stop. Give a preset (measure_presets lists them: stopwatches by sound, shock, camera; drop height; pitch; vibration spectrum; pendulum; spring; elevator; rotation by sound, by camera and flashlight, stroboscope; LED blinking) or your own pipeline of steps (formula, events, timer, stats, frequency, spectrum, slope, smooth, derivative, integral, baseline) over the inputs get_info lists. The phone computes at full rate and returns numbers; ask measure_presets with a name to see a whole pipeline as an example."
             : "",
+          s.manifest.traits?.includes("session/1")
+            ? "This phone records sessions (session/1): session_start (sensors, and audio and location where the user wants them, up to 60 min), session_mark for a moment, session_stop. The files stay on the phone; a person downloads them in the dashboard. Read them in steps: session_info, then session_sensors / session_audio / session_location of the whole session as an overview, then only the time range you need. All times are seconds since the session's start."
+            : "",
           row?.read_only ? "This device is read-only: mutating actions and non-query SCPI commands are refused." : "",
         ].filter(Boolean),
       });

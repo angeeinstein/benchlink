@@ -770,6 +770,43 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     page.off("dialog", onDialog);
     await perms.locator('[data-category="microphone"] select').selectOption("normal");
   }
+  // a phone's session recordings (session/1): the Sessions card, with a download in pieces
+  const rec = process.env.BENCHLINK_SESSION_DEVICE;
+  if (rec) {
+    const wait = async (fn, ms = 15000) => { for (let t = 0; t < ms; t += 200) { if (await fn().catch(() => false)) return true; await page.waitForTimeout(200); } return false; };
+    await page.goto(`${HUB}/app/devices/${rec}`);
+    const card = page.locator("[data-sessions]");
+    const old = card.locator('[data-session="20261201-100000"]');
+    check("browser: the Sessions card lists the phone's sessions with their length and size",
+      await wait(async () => /engine at idle.*1:15.*1\.1 MB/.test(await old.textContent({ timeout: 1000 })), 20000), await card.textContent().catch(() => ""));
+    check("browser: what the card offers is not repeated under Actions; reading ranges is",
+      (await page.locator('#actions [data-action="session_sensors"]').count()) === 1 && (await page.locator('#actions [data-action^="session_"]').count()) === 1);
+    await old.locator("summary").click();
+    await wait(async () => (await old.locator("[data-file]").count()) === 2);
+    check("browser: an opened session shows its files and marks", /0:12 throttle open/.test(await old.locator("[data-marks]").textContent({ timeout: 5000 }).catch(() => "")));
+    const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }).catch(() => null), old.locator('[data-file="audio.wav"] button').click()]);
+    const got = dl ? fs.readFileSync(await dl.path()) : Buffer.alloc(0);
+    const want = Buffer.alloc((1 << 20) + 5000);
+    for (let i = 0; i < want.length; i++) want[i] = (i * 31 + (i >> 8)) & 255;
+    check("browser: a file longer than one piece downloads whole, also when a piece fails once", got.equals(want) && dl.suggestedFilename() === "20261201-100000-audio.wav",
+      `${got.length} bytes ${dl && dl.suggestedFilename()} ${await old.textContent()}`);
+    await card.locator('input[name="audio"]').check();
+    await card.locator('input[aria-label="Name of the session"]').fill("second run");
+    await card.locator("button", { hasText: "Start recording" }).click();
+    const run = card.locator("[data-running]");
+    check("browser: Start records with what is ticked", await wait(async () => /Recording.*second run.*sensors, sound.*0 marks/.test(await run.textContent({ timeout: 1000 }))), await card.textContent());
+    const first = await run.textContent().catch(() => "");
+    check("browser: the running session's time goes on", await wait(async () => (await run.textContent({ timeout: 1000 })) !== first, 4000));
+    await run.locator('input[aria-label="What happens now"]').fill("bump");
+    await run.locator("button", { hasText: "Mark" }).click();
+    check("browser: Mark notes the moment", await wait(async () => /1 mark(?!s)/.test(await run.textContent({ timeout: 1000 }))), await card.textContent());
+    if (process.env.BENCHLINK_SCREENSHOTS) await card.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/sessions.png` });
+    await run.locator("button", { hasText: "Stop recording" }).click();
+    check("browser: Stop ends it and it is in the list", await wait(async () => (await run.count()) === 0 && (await card.locator("[data-session]").count()) === 2), await card.textContent());
+    page.once("dialog", (d) => d.accept());
+    await old.locator("button", { hasText: "Delete" }).click();
+    check("browser: Delete asks and removes the session", await wait(async () => (await old.count()) === 0 && (await card.locator("[data-session]").count()) === 1), await card.textContent());
+  }
   // a relay box (sim_relay): switches, a slider, a knob and a chart on a bench, built from what the device declares
   const relay = process.env.BENCHLINK_RELAY_DEVICE;
   if (relay) {

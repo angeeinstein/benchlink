@@ -56,8 +56,13 @@ with open(os.path.join(udir, "agent.toml"), "w") as f:
     f.write(f'[hub]\nurl = "{e2e.HUB.replace("http://", "ws://")}"\n[[device]]\nid = "app-update"\ndriver = "app_update_standin"\nkey = "{ukey}"\n')
 updater = subprocess.Popen([e2e.AGENT_PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "update_standin.py"), os.path.join(udir, "agent.toml")],
                            env=dict(os.environ, NO_PROXY="localhost,127.0.0.1"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+# A stand-in for a phone's session recordings (the Sessions card).
+e2e.delete_device(b, csrf, "session-browser")
+sesskey = e2e.add_device(b, csrf, "session-browser")
+recorder = subprocess.Popen([e2e.AGENT_PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "session_standin.py"), e2e.HUB.replace("http://", "ws://"), "session-browser", sesskey],
+                            env=dict(os.environ, NO_PROXY="localhost,127.0.0.1"), stdout=subprocess.DEVNULL)
 try:
-    parts = {"PSU": "psu-browser", "LEVEL": "level-browser", "MIC": "mic-browser", "PHONE": "phone-browser", "SCREEN": "scope-screen", "UPDATE": "app-update", "RELAY": "relay-browser"}
+    parts = {"PSU": "psu-browser", "LEVEL": "level-browser", "MIC": "mic-browser", "PHONE": "phone-browser", "SCREEN": "scope-screen", "UPDATE": "app-update", "RELAY": "relay-browser", "SESSION": "session-browser"}
     # BENCHLINK_PARTS="PSU" or "LEVEL,MIC,...": only these parts, e.g. to run two halves side by side, each
     # on a hub of its own (default: all)
     only = [x for x in os.environ.get("BENCHLINK_PARTS", "").split(",") if x]
@@ -69,6 +74,7 @@ finally:
     agent.stop()
     scope.stop()
     updater.terminate()
+    recorder.terminate()
     e2e.delete_device(b, csrf, "scope-screen")
     # devices the JS check created; normally it deletes its own, but not when it fails half-way
     for d in json.loads(b.request("GET", e2e.HUB + "/dashboard/api/devices")[2]):
@@ -80,4 +86,5 @@ finally:
     e2e.delete_device(b, csrf, "phone-browser")
     e2e.delete_device(b, csrf, "relay-browser")
     e2e.delete_device(b, csrf, "app-update")
+    e2e.delete_device(b, csrf, "session-browser")
 sys.exit(rc)

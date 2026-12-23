@@ -56,6 +56,11 @@ data class ActionSpec(
     val history: Boolean = false,
     /** What the action uses (camera, microphone, sensors, location): the owner sets access per category. */
     val category: String? = null,
+    /**
+     * Arguments that make the action use another category too (argument name -> category): where one is
+     * true, the hub also asks that category's choice for AI agents (a session's sound: the microphone's).
+     */
+    val uses: Map<String, String> = emptyMap(),
 ) {
     init {
         require(Protocol.ACTION_NAME_RE.matches(name)) { "invalid action name '$name'" }
@@ -83,6 +88,7 @@ data class ActionSpec(
         if (confirm) put("confirm", true)
         if (history) put("history", true)
         if (category != null) put("category", category)
+        if (uses.isNotEmpty()) put("uses", JsonObject(uses.mapValues { JsonPrimitive(it.value) }))
         if (ui != null) put("ui", ui)
     }
 }
@@ -248,7 +254,7 @@ abstract class Driver(val deviceId: String, val config: DeviceConfig) {
         fun normalizeContent(result: Any?): List<JsonObject> = when {
             result == null || result == Unit -> listOf(Protocol.text("OK"))
             result is String -> listOf(Protocol.text(result))
-            result is JsonObject && result.str("type") in setOf("text", "json", "image", "audio") -> listOf(result)
+            result is JsonObject && result.str("type") in setOf("text", "json", "image", "audio", "data") -> listOf(result)
             result is List<*> && result.isNotEmpty() && result.all { it is JsonObject && "type" in it } ->
                 result.map { it as JsonObject }
             result is JsonElement -> listOf(Protocol.jsonContent(result))

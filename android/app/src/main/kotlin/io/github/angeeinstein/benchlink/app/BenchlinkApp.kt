@@ -59,6 +59,10 @@ object AgentState {
 
     fun log(n: Int = 500): List<String> = synchronized(lines) { lines.toList().takeLast(n) }
 
+    /** The phone device's session recorder, while the agent runs and shares something to record. */
+    fun sessions(): io.github.angeeinstein.benchlink.core.SessionDriver? =
+        links.firstNotNullOfOrNull { (it.driver as? io.github.angeeinstein.benchlink.core.PhoneDriver)?.parts?.get("sessions") as? io.github.angeeinstein.benchlink.core.SessionDriver }
+
     fun summary(): String {
         val l = links
         return when {
@@ -364,6 +368,7 @@ class BenchlinkApp : Application() {
         // sensors devices use the phone's sensors
         Drivers.sensorSource = { dev -> PhoneSensors(this, dev) }
         // microphone devices use the phone's microphone
+        Drivers.sessionStore = { io.github.angeeinstein.benchlink.core.SessionStore(java.io.File(filesDir, "sessions")) }
         Drivers.audioSource = { _ -> PhoneMicrophone(this) }
         Drivers.audioSink = { _ -> PhoneAudioOut(this) }
         Drivers.bluetooth = { _ -> PhoneBluetooth(this) }

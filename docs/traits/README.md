@@ -199,3 +199,10 @@ returns numbers and curves. The whole reference is [docs/MEASURE.md](../MEASURE.
 
 `emergency_stop` ends the measurement and switches its flashlight off.
 
+## `session/1`
+
+Recordings of up to an hour on a phone with the benchlink app: sound, sensors and position on one
+clock, in files on the phone, with marks. Actions, files and limits: [docs/SESSIONS.md](../SESSIONS.md).
+The dashboard shows a card for them (*Sessions*) and downloads the files with `session_read`: a `data`
+item plus `{"offset", "bytes", "size"}`, repeated from `offset + bytes` until `size` is reached.
+`emergency_stop` does not end a session: it only records.

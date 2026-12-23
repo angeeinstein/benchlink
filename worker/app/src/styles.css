@@ -236,3 +236,9 @@ table.kv{border-collapse:collapse;margin:6px 0;font-size:14px;max-width:100%}tab
 /* an instrument plugged into a phone or PC: right after it, marked with a line on the left */
 .card.dev.child { border-left: 3px solid var(--accent); }
 .via { margin-top: 2px; }
+
+/* session recordings of a phone */
+.sesrun,.sesnew{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.sesfiles{display:flex;flex-direction:column;gap:8px;padding:4px 0 10px}
+.sesfiles progress{flex:1 1 100px;min-width:0}
+button.link{border:0;background:none;padding:0 4px;min-height:0;color:var(--accent);font-size:inherit}

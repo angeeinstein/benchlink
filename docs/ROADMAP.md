@@ -330,6 +330,12 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
   sound, by camera and flashlight, stroboscope, LED blinking). Next, after testing on a phone:
   more steps and inputs (the proximity sensor, a colour or a position in the camera's area),
   perhaps a step running a script for complex setups; the engine takes new kinds of steps by name.
+- In progress (owner, December 2026): what the first field tests asked for, on any phone and with what
+  its hardware offers. Done: the hardware report (`get_hardware`), motion sensors at the phone's fastest
+  rate, and **session recordings** ([docs/SESSIONS.md](SESSIONS.md)). Next, in this order: a display
+  watched for hours as contact sheets; the camera by hand (exposure, ISO, focus, white balance); the
+  frequency of a flickering LED; stereo sound and high-speed video where a phone has them; the signal
+  strength of one radio device over time.
 - Later, not needed now (owner, December 2026):
   - **Notifications**, opt-in per kind of event and none by default: not for a device going
     offline or a power supply's protection tripping on the bench, which happen in everyday use.

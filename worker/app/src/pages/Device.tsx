@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { foldRuns, whenText, whoText } from "../activityText";
 import { Manage } from "./DeviceManage";
+import { Sessions, SESSION_ACTIONS } from "./Sessions";
 import BLP, { type PanelDev } from "virtual:panels";
 import { api, HttpError, imageUrl, type Access, type ActionSpec, type CallResult, type ContentItem, type DeviceDetail, type DeviceSummary, type HistoryEntry, type JsonSchema } from "../api";
 import { ContentItems, Result, Zoomable } from "../components/Content";
@@ -77,6 +78,8 @@ export function DevicePage({ id }: { id: string }) {
   const view = actions.find((a) => a.name === "screenshot") ?? (m?.traits?.includes("camera/1") ? actions.find((a) => a.name === "capture") : undefined);
   // a camera's light (camera/1 set_light): switched in the camera card, not in Actions
   const lightAct = view?.name === "capture" ? actions.find((a) => a.name === "set_light") : undefined;
+  // a phone's session recordings have a card of their own
+  const sessions = !!m?.traits?.includes("session/1") && actions.some((a) => a.name === "session_start");
   const panels = m ? BLP.panelsFor(dev, "device") : [];
   const covered = new Set(panels.flatMap((p) => BLP.covers(p)));
   // every request also shows in "Recent requests and events": load it again after one
@@ -121,7 +124,7 @@ export function DevicePage({ id }: { id: string }) {
       </section>
 
       <nav class="jump" aria-label="Sections of this page">
-        {([[view, "picture", view?.name === "capture" ? "Camera" : "Screen"], [panels.length > 0, "controls", "Controls"], [m?.telemetry?.length || d.telemetry_latest, "tele", "Values"], [true, "actions", "Actions"], [true, "history", "History"], [true, "recent", "Activity"], [true, "manage", "Manage"]] as [unknown, string, string][])
+        {([[view, "picture", view?.name === "capture" ? "Camera" : "Screen"], [panels.length > 0, "controls", "Controls"], [m?.telemetry?.length || d.telemetry_latest, "tele", "Values"], [sessions, "sessions", "Sessions"], [true, "actions", "Actions"], [true, "history", "History"], [true, "recent", "Activity"], [true, "manage", "Manage"]] as [unknown, string, string][])
           .filter(([show]) => !!show).map(([, to, label]) => <a href={"#" + to}>{label}</a>)}
       </nav>
 
@@ -148,8 +151,9 @@ export function DevicePage({ id }: { id: string }) {
           )}
         </div>
         <div class="col">
+          {sessions && <Sessions id={id} actions={actions} online={online} readOnly={readOnly} />}
           {updater && <AppUpdate id={id} online={online} readOnly={readOnly} remote={!!m?.remote_screen} version={d.device.agent_version} />}
-          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name && a !== lightAct && a !== updater && a !== updateCheck)} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res, inline) => { if (!inline) addLog(a.name, args, res); afterRun(a, res); }} />
+          <Actions id={id} actions={actions.filter((a) => a.name !== "emergency_stop" && a.name !== view?.name && a !== lightAct && a !== updater && a !== updateCheck && !(sessions && SESSION_ACTIONS.has(a.name)))} covered={covered} online={online} readOnly={readOnly} onRun={(a, args, res, inline) => { if (!inline) addLog(a.name, args, res); afterRun(a, res); }} />
           {m?.supports_scpi && <Scpi id={id} readOnly={readOnly} online={online} />}
         </div>
       </div>
