@@ -158,6 +158,18 @@ class SessionDriverTest {
         p.close()
     }
 
+    /** Stop in the phone's notification ends what emergency_stop leaves running. */
+    @Test fun somebodyAtThePhoneEndsIt() = runBlocking<Unit> {
+        val p = Phone(SessionStore(dir))
+        assertEquals(null, p.s.stopRecording())
+        p.json("session_start", """{"max_minutes": 5}""")
+        delay(300)
+        assertEquals("the session recording", p.s.stopRecording())
+        assertEquals(null, p.s.running())
+        assertEquals("stopped on the phone", p.json("session_info").s("ended_by"))
+        p.close()
+    }
+
     @Test fun endsByItselfAndWithTheAgent() = runBlocking<Unit> {
         val p = Phone(SessionStore(dir))
         p.json("session_start", """{"max_minutes": 0.05}""")

@@ -292,10 +292,10 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
-                    putJsonObject("camera") { put("type", "string"); put("enum", JsonArray(flicker.map { JsonPrimitive(it) })); put("description", "which camera (default: ${flicker.first()})") }
+                    putJsonObject("camera") { put("type", "string"); put("enum", JsonArray(flicker.map { JsonPrimitive(it) })); put("description", "which camera (default: the default camera, unless only another one can measure right away)") }
                     if ("crop" in source.features) put("crop", cropSchema("only this part of the picture as shown, fractions 0..1: where the light is"))
                     putJsonObject("exposure_ms") { put("type", "number"); put("minimum", 0.001); put("maximum", MAX_FLICKER_MS); put("description", "exposure time (default: chosen, about 0.1); at most a fifth of the light's period shows its course well") }
-                    putJsonObject("known_hz") { put("type", "number"); put("minimum", 50); put("maximum", 20000); put("description", "calibrate instead: the exact frequency of the light in the picture (e.g. an LED on a function generator, about 1000 Hz, 50 % duty); the camera's row time is worked out from it and kept on the phone") }
+                    putJsonObject("known_hz") { put("type", "number"); put("minimum", 200); put("maximum", 20000); put("description", "calibrate instead: the exact frequency of the light in the picture (e.g. an LED on a function generator, about 1000 Hz, 50 % duty); the camera's row time is worked out from it and kept on the phone") }
                 }
                 put("additionalProperties", false)
             },
@@ -353,6 +353,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             )) { a -> setLight(a) }
         }
         action(ActionSpec("emergency_stop", if (lit.isEmpty()) "Nothing to switch off on a camera; answers ok." else "Switches the camera's light off.", mutating = true)) {
+            stoppedBy = "an emergency stop"
             // a series of pictures stops before its next one (which could switch the light on again)
             estops.incrementAndGet()
             val on = lampsOn()
@@ -378,6 +379,17 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             "light switched off"
         }
     }
+
+    override suspend fun stopRecording(): String? {
+        stoppedBy = "somebody at the phone"
+        estops.incrementAndGet()
+        val now = running.filter { it.job.isActive }
+        for (r in now) r.job.cancel(kotlinx.coroutines.CancellationException(SessionDriver.ON_PHONE))
+        return if (now.isEmpty()) null else "the camera"
+    }
+
+    /** Who ended the camera's work last, for the answer of the action that waited for it. */
+    @Volatile private var stoppedBy = "an emergency stop"
 
     /** The picture being taken, and whether a light is on for it (emergency_stop stops such a one). */
     private class Running(val job: kotlinx.coroutines.Job, val lit: Boolean)
@@ -453,7 +465,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 try {
                     job.await()
                 } catch (e: kotlinx.coroutines.CancellationException) {
-                    if (job.isCancelled && isActive) throw ActionException("the camera was stopped by an emergency stop")
+                    if (job.isCancelled && isActive) throw ActionException("the camera was stopped by $stoppedBy")
                     throw e
                 } finally {
                     running -= r
@@ -466,7 +478,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         } catch (e: Exception) {
             throw ActionException("camera '$name': ${e.message ?: e.javaClass.simpleName}")
         }
-        if (estops.get() != gen) throw ActionException("the camera was stopped by an emergency stop")
+        if (estops.get() != gen) throw ActionException("the camera was stopped by $stoppedBy")
         return out
     }
 
@@ -494,14 +506,17 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         for ((k, v) in all) if (k !in setOf("delay_s", "count", "interval_s")) b.put(k, v)
     }
 
-    suspend fun seriesPicture(s: SeriesShot): ByteArray = takeOne(s.name, s.camera, s.w, s.h, s.quality, s.light, s.shot, 0L).data
+    /** One picture; [warn] gets what is wrong with it though it came (not exposed as asked). */
+    suspend fun seriesPicture(s: SeriesShot, warn: (String) -> Unit = {}): ByteArray =
+        takeOne(s.name, s.camera, s.w, s.h, s.quality, s.light, s.shot, 0L).also { it.exposed?.strOrNull("warning")?.let(warn) }.data
 
     /** Watches for a series until [shouldStop], until somebody else needs the camera, or an emergency stop. */
-    suspend fun watchSeries(s: SeriesShot, shouldStop: () -> Boolean, frame: (FloatArray) -> Boolean, picture: (ByteArray) -> Unit) {
+    suspend fun watchSeries(s: SeriesShot, shouldStop: () -> Boolean, frame: (FloatArray) -> Boolean, warn: (String) -> Unit = {}, picture: (ByteArray) -> Unit) {
         val gen = estops.get()
         try {
             lock.withLock {
                 source.watchSeries(s.camera, source.chosenRotation ?: rotation, s.shot, s.w, s.h, s.light, { shouldStop() || waiting.get() > 0 || estops.get() != gen }, frame, picture)
+                if (s.shot.byHand) source.exposed?.strOrNull("warning")?.let(warn)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -609,10 +624,11 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     }
 
     private suspend fun measureFlicker(a: JsonObject, able: List<String>): JsonObject {
-        val name = a.strOrNull("camera") ?: defaultCamera().takeIf { it in able } ?: able.first()
+        val ready = able.filter { cameras.getValue(it).let { c -> c.manual.rowTime || source.hasRowTime(c) } }
+        val name = a.strOrNull("camera") ?: (if (a.num("known_hz") == null) ready.ifEmpty { able } else able).let { l -> defaultCamera().takeIf { it in l } ?: l.first() }
         if (name !in able) throw ActionException("camera '$name' cannot measure flicker (cameras that can: ${able.joinToString(", ")})")
         val known = a.num("known_hz")
-        if (known != null && known !in 50.0..20000.0) throw ActionException("known_hz must be 50 to 20000")
+        if (known != null && known !in 200.0..20000.0) throw ActionException("known_hz must be 200 to 20000: the picture must show several of the light's periods")
         val cam = cameras.getValue(name)
         val shot = shotOf(JsonObject(a.filterKeys { it == "crop" || it == "exposure_ms" }), name)
         val got = stoppable(name, false) {
@@ -752,7 +768,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 try {
                     job.await()
                 } catch (e: kotlinx.coroutines.CancellationException) {
-                    if (job.isCancelled && isActive) throw ActionException("the watching was stopped by an emergency stop")
+                    if (job.isCancelled && isActive) throw ActionException("the watching was stopped by $stoppedBy")
                     throw e
                 } finally {
                     running -= r
@@ -765,7 +781,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         } catch (e: Exception) {
             throw ActionException("camera '$name': ${e.message ?: e.javaClass.simpleName}")
         }
-        if (estops.get() != gen) throw ActionException("the watching was stopped by an emergency stop")
+        if (estops.get() != gen) throw ActionException("the watching was stopped by $stoppedBy")
         val after = (System.currentTimeMillis() - t0) / 1000.0
         val changed = seen.changed
         // the very frame of the change (a blinking LED is caught), else a picture of the end as capture takes it
@@ -787,6 +803,13 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         ?: throw ActionException("the ${source.backend} camera did not return a JPEG or PNG picture (${data.size} bytes)")
 
     /** A picture, with how the camera says it was exposed. */
+    /** [exposed] with the lens as this driver calls its cameras (the configuration can name them). */
+    private fun named(exposed: JsonObject): JsonObject {
+        val lens = exposed.strOrNull("lens") ?: return exposed
+        val own = cameras.entries.firstOrNull { it.value.name == lens }?.key ?: return exposed
+        return JsonObject(exposed + ("lens" to JsonPrimitive(own)))
+    }
+
     private class Taken(val data: ByteArray, val exposed: JsonObject?)
 
     private fun picture(name: String, taken: Taken): List<JsonObject> {
@@ -818,7 +841,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                                 light -> source.take(cam, w, h, q, warmupS, rot, true)
                                 else -> source.take(cam, w, h, q, warmupS, rot)
                             }
-                            Taken(data, source.exposed)
+                            Taken(data, source.exposed?.let(::named))
                         }
                     }
                 }
@@ -827,7 +850,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                 try {
                     job.await()
                 } catch (e: kotlinx.coroutines.CancellationException) {
-                    if (job.isCancelled && isActive) throw ActionException("the picture was not taken: an emergency stop switched the light off")
+                    if (job.isCancelled && isActive) throw ActionException("the picture was not taken: stopped by $stoppedBy")
                     throw e
                 } finally {
                     running -= r

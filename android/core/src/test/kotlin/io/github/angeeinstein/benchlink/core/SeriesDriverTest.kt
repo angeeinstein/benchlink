@@ -33,6 +33,7 @@ class SeriesDriverTest {
     private class Src(val sim: SimCameraSource = SimCameraSource(light = true)) : CameraSource by sim {
         @Volatile var broken = false
         @Volatile var watched = 0
+        override var exposed: JsonObject? = null
         override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean): ByteArray = take(camera, maxW, maxH, quality, warmupS, rotation)
         override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int): ByteArray {
             if (broken) throw java.io.IOException("the camera is in use by another app")
@@ -129,6 +130,22 @@ class SeriesDriverTest {
         val info = p.json("series_stop")
         assertEquals("true", info.s("on_change"))
         assertTrue(File(dir, "${info.s("series")}/pictures.csv").readLines().last().endsWith(",100.0"))
+        p.close()
+    }
+
+    /** A series the camera does not expose as asked says so, once; and Stop in the phone's notification ends it. */
+    @Test fun saysWhatTheCameraDidOtherwiseAndEndsAtThePhone() = runBlocking<Unit> {
+        val p = Phone(store())
+        p.src.exposed = buildJsonObject { put("exposure_ms", 20.0); put("warning", "not exposed as asked: the camera took it with 20 ms") }
+        p.call("series_start", """{"every_s": 0.5}""")
+        p.src.exposed = buildJsonObject { put("exposure_ms", 19.9); put("warning", "not exposed as asked: the camera took it with 19.9 ms") }
+        delay(800)
+        assertEquals("the picture series", p.s.stopRecording())
+        val info = p.json("series_info")
+        assertEquals("stopped on the phone", info.s("ended_by"))
+        assertEquals(1, info["problems"]!!.jsonArray.size, "$info")
+        assertTrue("with 20 ms" in info["problems"].toString() && "failed" !in info, "$info")
+        assertNull(p.s.stopRecording())
         p.close()
     }
 

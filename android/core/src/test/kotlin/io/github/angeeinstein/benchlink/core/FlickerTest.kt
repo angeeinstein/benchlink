@@ -83,6 +83,8 @@ class FlickerTest {
         }
         val f = frames(light = pwm(1000.0, 0.5))
         for (wrong in listOf(700.0, 900.0, 1010.0, 1500.0)) assertNull(Flicker.calibrate(f, wrong), "$wrong Hz")
+        // fewer than three of its periods in a frame: too few to tell their width
+        for (few in listOf(1.0, 1.7, 2.5)) { val hz = few / (rows * line); assertNull(Flicker.calibrate(frames(light = pwm(hz, 0.5)), hz), "$hz Hz") }
         assertNull(Flicker.calibrate(frames { 0.8 }, 1000.0), "a steady light")
         assertNull(Flicker.calibrate(frames { 0.0 }, 1000.0), "darkness")
     }

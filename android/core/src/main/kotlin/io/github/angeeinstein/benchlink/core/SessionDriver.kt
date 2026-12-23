@@ -239,6 +239,8 @@ class SessionDriver(
 
     private val maxRateText: String get() = Protocol.num(sensors!!.maxRateHz).toString()
 
+    override suspend fun stopRecording(): String? = current?.let { it.finish(ON_PHONE); "the session recording" }
+
     override suspend fun close() {
         current?.finish("the app's agent stopped")
         scope.cancel()
@@ -817,6 +819,8 @@ class SessionDriver(
         const val MIN_FREE = 300L shl 20
         /** Light and air pressure change slowly: at most this many readings a second, however many come. */
         const val SLOW_HZ = 10.0
+        /** Why a recording ended that somebody stopped at the phone itself. */
+        const val ON_PHONE = "stopped on the phone"
         /** How often the sound is placed on the session's clock. */
         const val SYNC_S = 10
 

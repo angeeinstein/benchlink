@@ -92,8 +92,8 @@ object Flicker {
             }
             return hypot(re, im)
         }
-        // stripes with at least 2 periods in a frame, and at least 1/0.45 rows wide
-        val lo = max(LINES.start * hz, 2.0 / rows)
+        // stripes with at least 3 periods in a frame (fewer do not tell their width exactly), and at least 1/0.45 rows wide
+        val lo = max(LINES.start * hz, 3.0 / rows)
         val hi = min(LINES.endInclusive * hz, 0.45)
         // the light's clock and the phone's differ a little
         val off = 1 / (4 * span)
@@ -112,6 +112,7 @@ object Flicker {
         val beat = stripes(q)
         f = top(f, off / 2) { together(beat, it) }
         q = top(q, step / 2) { together(stripes(it), f) }
+        if (q * rows < 3) return null
         val c = stripes(q)
         val strength = c.sumOf { hypot(it[0], it[1]) }
         // strong enough to be the light, and in step in all frames: chance alone does not get this far

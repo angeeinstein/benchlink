@@ -112,6 +112,9 @@ object ActivityStore {
         }
     }
 
+    /** Whether somebody asked for that use (not the app itself, for its sound level): then it can be stopped. */
+    fun recordingFor(): Boolean = ActivityLog.shared.inUse().any { (it.resource == "microphone" || it.resource == "camera") && it.by != null }
+
     /** The microphone or the camera at work now, for whomever: for the notification, as others may be in the room. */
     fun recordingNow(): String? {
         val uses = ActivityLog.shared.inUse().filter { it.resource == "microphone" || it.resource == "camera" }

@@ -271,6 +271,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             pic.recycle()
             out.toByteArray()
         } catch (e: OutOfMemoryError) {
+            // a frame of the running camera says nowhere that it lies on its side, and the part asked for would be missing
+            if (turn != null && (turn != 0f || crop != null)) throw IOException("the picture is too large for the phone's memory: ask for a smaller one (width, height)")
             Log.w("benchlink.$deviceId", "the picture could not be turned upright or cropped (too large for the memory): sent as the camera gave it")
             jpeg
         }
@@ -523,32 +525,38 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         val turn = ((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360
         val thread = HandlerThread("benchlink-camera").apply { start() }
         val handler = Handler(thread.looper)
-        val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 3)
-        val picture = CompletableDeferred<Pair<ByteArray, TotalCaptureResult>>()
-        // all of this only on the camera's thread: the newest frame, until its report is there, and the reports
-        var held: android.media.Image? = null
+        val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, HELD + 2)
+        val picture = CompletableDeferred<Pair<ByteArray, TotalCaptureResult?>>()
+        // all of this only on the camera's thread: the newest frames, until their reports are there (which can
+        // come some frames later), and the reports
+        val held = ArrayDeque<android.media.Image>()
         val reports = LinkedHashMap<Long, TotalCaptureResult>()
         val asked = java.util.concurrent.atomic.AtomicReference<ByHand?>(null)
         val patience = java.util.concurrent.atomic.AtomicLong(Long.MAX_VALUE)
+        fun give(img: android.media.Image, r: TotalCaptureResult?) = try {
+            picture.complete(frameJpeg(img, if (turn == 0 && shot.crop == null) quality.coerceIn(1, 100) else 95) to r)
+        } catch (e: Throwable) {
+            picture.completeExceptionally(IOException("the camera's picture could not be read: $e", e))
+        }
         fun look() {
-            val img = held ?: return
             val hand = asked.get()
-            val r = reports[img.timestamp] ?: return
             // a camera that never does as asked gives its picture all the same, with a warning
-            if (hand != null && !picture.isCompleted && (hand.met(r.exposure, r.get(CaptureResult.SENSOR_SENSITIVITY)) || System.nanoTime() > patience.get())) {
-                try {
-                    picture.complete(frameJpeg(img, if (turn == 0 && shot.crop == null) quality.coerceIn(1, 100) else 95) to r)
-                } catch (e: Throwable) {
-                    picture.completeExceptionally(IOException("the camera's picture could not be read: $e", e))
-                }
+            val late = System.nanoTime() > patience.get()
+            for (img in held.toList()) {
+                val r = reports[img.timestamp] ?: continue
+                if (hand != null && !picture.isCompleted && (late || hand.met(r.exposure, r.get(CaptureResult.SENSOR_SENSITIVITY)))) give(img, r)
+                img.close()
+                held.remove(img)
             }
-            img.close()
-            held = null
+            // and one whose reports never fit its frames too
+            if (late && !picture.isCompleted && held.size == HELD) give(held.last(), null)
+            if (picture.isCompleted) { held.forEach { it.close() }; held.clear() }
         }
         reader.setOnImageAvailableListener({ r ->
             try {
+                if (held.size == HELD) held.removeFirst().close()
                 val img = r.acquireLatestImage()
-                if (img != null) { held?.close(); held = img; look() }
+                if (img != null) { held.addLast(img); look() }
             } catch (e: IllegalStateException) {
                 // a frame that arrives while the reader closes: not needed
             }
@@ -580,13 +588,14 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     session.setRepeatingRequest(request(null), newest, handler)
                     delay((maxOf(0.7, warmupS) * 1000).toLong())
                     val hand = byHand(shot, camera, newest.result) ?: throw IOException("camera ${camera.name} has no exposure by hand")
-                    val waitMs = 3000 + (8 * hand.ms).toLong()
+                    // within the driver's own limit (30 s and three times the exposure)
+                    val waitMs = 3000 + (2 * hand.ms).toLong()
                     patience.set(System.nanoTime() + waitMs * 1_000_000)
                     asked.set(hand)
                     session.setRepeatingRequest(request(hand), follow, handler)
                     val (jpeg, r) = withTimeoutOrNull(waitMs + 12_000) { picture.await() }
                         ?: throw state.error?.let { CameraFailed(it) } ?: IOException("the camera gave no picture within ${(waitMs + 12_000) / 1000} s")
-                    lastExposed = exposedAs(r, hand, camera)
+                    lastExposed = r?.let { exposedAs(it, hand, camera) } ?: buildJsonObject { put("warning", "the camera did not say how it exposed the picture") }
                     jpeg to turn.toFloat()
                 } finally {
                     try { session.stopRepeating() } catch (e: Exception) {}
@@ -604,10 +613,13 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             throw CameraFailed(state.error ?: "the camera stopped while taking the picture (${e.message})", e)
         } finally {
             if (state.started) withContext(NonCancellable) { withTimeoutOrNull(3000) { state.closed.await() } }
-            handler.post { try { held?.close() } catch (e: Exception) {}; held = null; reader.close() }
+            handler.post { try { held.forEach { it.close() } } catch (e: Exception) {}; held.clear(); reader.close() }
             thread.quitSafely()
         }
     }
+
+    /** So many frames wait for their reports in [takeByHand]. */
+    private val HELD = 3
 
     private val CaptureResult.exposure: Double? get() = get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { it / 1e6 }
 
@@ -1083,6 +1095,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
 
     /** A second for exposure and white balance to settle, then they are held, or set by hand; the frames go on. */
     private suspend fun settle(session: CameraCaptureSession, handler: Handler, shot: Shot, camera: CameraInfo, request: (lock: Boolean, hand: ByHand?) -> CaptureRequest) {
+        lastExposed = null
         val newest = Newest()
         // all of it by hand: from the first frame on
         val given = if (shot.exposureMs != null && shot.iso != null) byHand(shot, camera, null) else null
@@ -1090,8 +1103,11 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         // the frames already on their way when an exposure by hand is set still have the old one
         val after = if (shot.byHand && given == null) 300L else 0L
         delay(1000 - after)
-        session.setRepeatingRequest(request(true, given ?: byHand(shot, camera, newest.result)), null, handler)
+        val hand = given ?: byHand(shot, camera, newest.result)
+        val then = Newest()
+        session.setRepeatingRequest(request(true, hand), if (shot.byHand) then else null, handler)
         delay(after)
+        if (hand != null) (then.result ?: newest.result.takeIf { given != null })?.let { lastExposed = exposedAs(it, hand, camera) }
     }
 
     /** The brightness grid of [area] (sensor frame) and its mean colour (U, V around 0) from a YUV frame. */

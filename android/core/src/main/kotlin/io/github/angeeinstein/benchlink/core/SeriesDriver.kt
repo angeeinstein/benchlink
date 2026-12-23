@@ -225,6 +225,8 @@ class SeriesDriver(
     /** Ends the running one from the app. */
     suspend fun stopNow() { current?.finish("stopped") }
 
+    override suspend fun stopRecording(): String? = current?.let { it.finish(SessionDriver.ON_PHONE); "the picture series" }
+
     override suspend fun close() {
         current?.finish("the app's agent stopped")
         scope.cancel()
@@ -398,7 +400,8 @@ class SeriesDriver(
         room()
         val caller = kotlin.coroutines.coroutineContext[ActivityLog.Caller]
         // the first picture before anything else: a camera that cannot be used says so here
-        val first = camera.seriesPicture(shot)
+        var warned: String? = null
+        val first = camera.seriesPicture(shot) { warned = it }
         val r = synchronized(startLock) {
             busy()
             Run(
@@ -410,6 +413,7 @@ class SeriesDriver(
             ).also { store.begun(it.id); current = it }
         }
         try {
+            warned?.let(r::note)
             r.begin(first, caller)
         } catch (e: Exception) {
             withContext(NonCancellable) { r.finish(null) }
@@ -491,7 +495,7 @@ class SeriesDriver(
                 if (wait > 0) delay((wait * 1000).toLong() + 1)
                 if (over()) return
                 try {
-                    val b = camera.seriesPicture(shot)
+                    val b = camera.seriesPicture(shot, ::note)
                     if (over()) return
                     add(b, null)
                 } catch (e: ActionException) {
@@ -510,7 +514,7 @@ class SeriesDriver(
                 try {
                     camera.watchSeries(shot, { over() || nowS() > until }, { grid ->
                         detector.feed(grid, nowS() - last() >= everyS)?.let { share = it; true } ?: false
-                    }) { add(it, share) }
+                    }, ::note) { add(it, share) }
                     delay(20) // whoever waits for the camera gets it first
                 } catch (e: ActionException) {
                     problem(e)
@@ -520,6 +524,12 @@ class SeriesDriver(
         }
 
         private fun last(): Double = synchronized(lock) { pics.lastOrNull()?.t ?: 0.0 }
+
+        /** Something wrong with the pictures, though they came (not exposed as asked). */
+        fun note(text: String) {
+            // the camera's exact values differ a little each time: said once
+            synchronized(lock) { if (problems.none { it.substringBefore(':') == text.substringBefore(':') }) problems.add(text) }
+        }
 
         private fun problem(e: Exception) {
             val new = synchronized(lock) { failed++; problems.size < 20 && problems.add(e.message ?: e.javaClass.simpleName) }

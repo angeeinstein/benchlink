@@ -222,6 +222,8 @@ class MeasureDriver(
         }
     }
 
+    override suspend fun stopRecording(): String? = current?.takeIf { it.job.isActive }?.let { it.stop(SessionDriver.ON_PHONE); "the measurement" }
+
     private fun group() = buildJsonObject { put("group", "Measure") }
 
     /** The measurement a request means: the latest, which must be [a]'s run where it names one. */

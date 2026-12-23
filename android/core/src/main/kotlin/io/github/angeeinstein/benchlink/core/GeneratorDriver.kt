@@ -289,6 +289,9 @@ class GeneratorDriver(
         }
     }
 
+    // a frequency response listens; a tone alone is no recording
+    override suspend fun stopRecording(): String? = if (listening && stopNow()) "the frequency response" else null
+
     /** Stops what plays; true if something did. */
     private suspend fun stopNow(): Boolean {
         val flag = stopFlag
@@ -370,7 +373,12 @@ class GeneratorDriver(
         playing = null
     }
 
-    private suspend fun frequencyResponse(a: JsonObject): JsonObject {
+    /** A frequency response is being measured (with the microphone). */
+    @Volatile private var listening = false
+
+    private suspend fun frequencyResponse(a: JsonObject): JsonObject = try { listening = true; response(a) } finally { listening = false }
+
+    private suspend fun response(a: JsonObject): JsonObject {
         val mic = input ?: throw ActionException("frequency_response needs the microphone shared too")
         val output = output(a)
         var silenced = false
@@ -403,7 +411,7 @@ class GeneratorDriver(
         // out and in at once: the recording starts first and runs a little longer
         val rec = try {
             micLock.use("a frequency response") {
-                if (flag.get()) throw ActionException("the frequency response was stopped (an emergency stop or stop)")
+                if (flag.get()) throw ActionException("the frequency response was stopped (an emergency stop, stop, or somebody at the phone)")
                 coroutineScope {
                     val r = async(Dispatchers.Default) { mic.recordRaw(total, recRate) { flag.get() }.also { silenced = mic.silenced == true } }
                     delay(50)
@@ -415,7 +423,7 @@ class GeneratorDriver(
             // under the lock: a play that started meanwhile keeps its state
             withContext(NonCancellable) { control.withLock { if (stopFlag === flag) playing = null } }
         }
-        if (flag.get()) throw ActionException("the frequency response was stopped (an emergency stop or stop)")
+        if (flag.get()) throw ActionException("the frequency response was stopped (an emergency stop, stop, or somebody at the phone)")
         if (rec.size < (recRate * (LEAD + STEPS_AT + DWELL)).toInt()) throw ActionException("the microphone gave too little sound (${rec.size} samples)")
         val latency = latency(rec, recRate, marker)
         val shift = latency ?: 0.0

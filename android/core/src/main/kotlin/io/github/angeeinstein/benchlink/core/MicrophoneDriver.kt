@@ -275,9 +275,20 @@ class MicrophoneDriver(
         }
         action(ActionSpec("emergency_stop", "Stops a recording that is running (nothing else to switch off).", mutating = true)) {
             if (active.get() == 0) return@action "nothing to stop: no recording is running"
+            stoppedBy = "an emergency stop"
             stops.incrementAndGet()
             "recording stopped"
         }
+    }
+
+    /** Who ended a recording last, for the answer of the action that waited for it. */
+    @Volatile private var stoppedBy = "an emergency stop"
+
+    override suspend fun stopRecording(): String? {
+        if (active.get() == 0) return null
+        stoppedBy = "somebody at the phone"
+        stops.incrementAndGet()
+        return "the sound recording"
     }
 
     override suspend fun readTelemetry(): JsonObject? {
@@ -304,7 +315,7 @@ class MicrophoneDriver(
         active.incrementAndGet()
         try {
             return lock.use {
-                if (stops.get() != stop) throw ActionException("the recording was stopped by an emergency stop before it began")
+                if (stops.get() != stop) throw ActionException("the recording was stopped by $stoppedBy before it began")
                 recording = true
                 try {
                     block { stops.get() != stop }
@@ -328,7 +339,7 @@ class MicrophoneDriver(
             put("sample_rate", STEREO_RATE)
             put("inputs", buildJsonObject {
                 for (input in source.stereoInputs) {
-                    if (shouldStop()) throw ActionException("stopped by an emergency stop")
+                    if (shouldStop()) throw ActionException("stopped by $stoppedBy")
                     val result = try {
                         val r = compared(input, source.recordStereo(input, STEREO_CHECK_S, STEREO_RATE, shouldStop), STEREO_RATE)
                         if (source.silenced == true) JsonObject(r + ("silenced" to JsonPrimitive(true))) else r
@@ -355,7 +366,7 @@ class MicrophoneDriver(
         source.stereoInputs.firstOrNull { it in realStereo }?.let { return it }
         var works: String? = null
         for (input in source.stereoInputs) {
-            if (shouldStop()) throw ActionException("stopped by an emergency stop")
+            if (shouldStop()) throw ActionException("stopped by $stoppedBy")
             try {
                 compared(input, source.recordStereo(input, STEREO_PROBE_S, STEREO_RATE, shouldStop), STEREO_RATE)
                 if (input in realStereo) return input

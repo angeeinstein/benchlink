@@ -314,6 +314,13 @@ try:
         check("Android 11+: the app opened once, the service runs again with the camera",
               wait_for(online, 60) and wait_for(lambda: call("get_info", device=CAM).get("ok") is True, 60))
         adb("shell", "input", "keyevent", "3")  # home: the checks run with the app in the background
+    # Stop in the app's notification (somebody in the room): what emergency_stop leaves running ends too
+    call("session_start", {"name": "stopped at the phone"}, device=CAM)
+    offered = wait_for(lambda: '"Stop"' in adb("shell", "dumpsys", "notification", "--noredact"), 20)
+    adb("shell", "am", "startservice", "-n", "io.github.angeeinstein.benchlink/.app.AgentService", "-a", "io.github.angeeinstein.benchlink.STOP_RECORDING")
+    ended = wait_for(lambda: data_of(call("session_info", device=CAM)).get("ended_by") == "stopped on the phone", 15)
+    check("the notification offers Stop while something records, and it ends the session", offered and ended,
+          f"offered {offered}, ended {ended}: {json.dumps(call('session_info', device=CAM))[:400]}")
 
     def emulator_camera_crashed(label: str) -> bool:
         """True (once the camera service is back) if the emulator's own camera driver crashed: the Android 6

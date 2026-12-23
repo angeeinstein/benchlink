@@ -49,6 +49,11 @@ class AgentService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastText = ""
 
+    /** The microphone or the camera in use, as the notification says it. */
+    @Volatile private var recording: String? = null
+    private var recordingAt = 0L
+    @Volatile private var canStop = false
+
     /** Something began or ended using the microphone or the camera: the notification says so at once. */
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val used: () -> Unit = { wake.trySend(Unit) }
@@ -78,8 +83,11 @@ class AgentService : Service() {
                     "Position".takeIf { missing and TYPE_LOCATION != 0 },
                     "Microphone".takeIf { missing and TYPE_MICROPHONE != 0 },
                 ).joinToString(" and ")
-                val recording = ActivityStore.recordingNow()
-                val text = (if (recording != null) "$recording\n" else "") + (if (AgentState.sessions()?.running() != null) "Recording a session\n" else "") + (if (AgentState.series()?.running() != null) "Taking pictures\n" else "") + AgentState.summary() + if (paused.isNotEmpty()) "\n$paused paused after the restart: tap to open benchlink once" else ""
+                // a moment longer than it lasts: short uses one after another do not make the notification flicker
+                val inUse = ActivityStore.recordingNow()
+                if (inUse != null) { recording = inUse; canStop = ActivityStore.recordingFor(); recordingAt = System.nanoTime() }
+                else if (System.nanoTime() - recordingAt > 3_000_000_000L) recording = null
+                val text = (if (recording != null) recording + "\n" else "") + (if (AgentState.sessions()?.running() != null) "Recording a session\n" else "") + (if (AgentState.series()?.running() != null) "Taking pictures\n" else "") + AgentState.summary() + if (paused.isNotEmpty()) "\n$paused paused after the restart: tap to open benchlink once" else ""
                 if (text != lastText) {
                     lastText = text
                     showStatus(text)
@@ -99,7 +107,7 @@ class AgentService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_STOP_RECORDING -> stopRecording()
+            ACTION_STOP_RECORDING -> if (agentJob?.isActive == true) stopRecording() else startAgent()
             ACTION_RESTART -> {
                 stopAgent()
                 startAgent()
@@ -116,17 +124,18 @@ class AgentService : Service() {
         return START_STICKY
     }
 
-    /** The notification's Stop: what this phone records, films or plays ends (its emergency_stop); instruments behind it go on. */
+    /** The notification's Stop: what listens, films or takes pictures here ends; outputs, connections and instruments go on. */
     private fun stopRecording() {
-        for (l in AgentState.links) if (l.driver is PhoneDriver) scope.launch {
+        for (l in AgentState.links) scope.launch {
             val said = try {
-                l.driver.handle("emergency_stop", null).joinToString(" ") { it.strOrNull("text") ?: "done" }
+                l.driver.stopRecording() ?: return@launch
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 "FAILED: ${e.message}"
             }
             Log.w("benchlink", "Stop from the notification: ${l.deviceId}: $said")
+            wake.trySend(Unit)
         }
     }
 
@@ -231,7 +240,7 @@ class AgentService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .apply {
-                if (ActivityStore.recordingNow() != null || AgentState.sessions()?.running() != null || AgentState.series()?.running() != null) {
+                if (recording != null && canStop || AgentState.sessions()?.running() != null || AgentState.series()?.running() != null) {
                     val stop = PendingIntent.getService(this@AgentService, 1, Intent(this@AgentService, AgentService::class.java).setAction(ACTION_STOP_RECORDING), PendingIntent.FLAG_IMMUTABLE)
                     @Suppress("DEPRECATION") // the form with an icon's number is the one Android 5 has
                     addAction(Notification.Action.Builder(R.drawable.ic_stat, "Stop", stop).build())

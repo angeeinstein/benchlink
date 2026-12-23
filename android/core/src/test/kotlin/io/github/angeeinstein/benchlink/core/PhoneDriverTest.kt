@@ -1,5 +1,6 @@
 package io.github.angeeinstein.benchlink.core
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -65,6 +66,20 @@ class PhoneDriverTest {
         assertTrue(t != null && "sound.level" in t && t.keys.any { it.startsWith("tilt") }, "telemetry: $t")
         val stop = d.handle("emergency_stop", null)[0]["text"]!!.jsonPrimitive.content
         assertTrue(stop.startsWith("camera:") && "sensors:" in stop && "microphone:" in stop, stop)
+        d.close()
+    }
+
+    /** Stop in the phone's notification: what listens ends, with who stopped it; what lights or plays does not. */
+    @Test fun somebodyAtThePhoneStopsWhatRecords() = runBlocking<Unit> {
+        val d = Drivers.create(phone())
+        d.start()
+        assertEquals(null, d.stopRecording())
+        val sound = async(kotlinx.coroutines.Dispatchers.Default) { runCatching { d.handle("record_audio", args("""{"seconds": 20}""")) } }
+        val said = kotlinx.coroutines.withTimeout(8000) { var s: String? = null; while (s == null) { delay(20); s = d.stopRecording() }; s }
+        assertTrue("sound" in said, said)
+        val t = System.nanoTime()
+        sound.await().exceptionOrNull()?.let { assertTrue("somebody at the phone" in it.message!!, it.message) }
+        assertTrue(System.nanoTime() - t < 5e9, "the recording ends at once")
         d.close()
     }
 

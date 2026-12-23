@@ -26,7 +26,8 @@ asked for it, an AI agent or the dashboard: the last 24 hours, at most 200 entri
 the dashboard's Activity page) and *Dashboard* (the web dashboard itself, see below). While an AI
 agent uses the camera, the microphone or the position, a line under the top bar says so.
 While anything records sound, films or takes pictures, the app's notification says so too, with a
-*Stop* button that ends it.
+*Stop* button that ends it (also a session or a picture series; what the phone switches or plays, its
+connections and instruments go on).
 On an instrument such as the scope: its status (this app's devices, a button to the browser, one
 STOP) and *Activity*. The top bar has the connection chip (a tap pauses benchlink here, or resumes it), *STOP* for
 this app's devices and the gear for *Settings*: the connection with *Run in the background*, battery
