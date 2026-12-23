@@ -46,6 +46,12 @@ if [ -n "$LINK" ]; then
   [ ${#TOKEN} -eq 22 ] || { echo "The pairing link is incomplete: copy it again from the dashboard." >&2; exit 2; }
 fi
 
+# so is a configuration file (an empty one would never reach the app, which the update stops)
+if [ -n "$CONFIG" ]; then
+  [ -f "$CONFIG" ] || { echo "no such file: $CONFIG" >&2; exit 2; }
+  [ -s "$CONFIG" ] || { echo "the configuration is empty: $CONFIG (nothing was changed)" >&2; exit 2; }
+fi
+
 command -v adb >/dev/null 2>&1 || { echo "adb not found: install Android platform-tools first" >&2; exit 2; }
 case "$SERIAL" in *:*) echo "Connecting to $SERIAL ..."; adb connect "$SERIAL" || true ;; esac
 ADB="adb"; [ -n "$SERIAL" ] && ADB="adb -s $SERIAL"
@@ -142,7 +148,6 @@ if [ -n "$LINK" ]; then
 fi
 
 if [ -n "$CONFIG" ]; then
-  [ -f "$CONFIG" ] || { echo "no such file: $CONFIG" >&2; exit 2; }
   B64=$(base64 < "$CONFIG" | tr -d '\n\r')
   echo "Handing over $CONFIG"
   if ! broadcast --es config "$B64"; then echo "The app did not accept the configuration (see above)." >&2; exit 1; fi

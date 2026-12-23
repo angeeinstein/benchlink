@@ -634,8 +634,13 @@ try:
 
     empty = cfg + ".empty"
     open(empty, "w").close()
-    bad = script("-a", APK, empty)  # an empty file is no configuration (the update restarts the app)
-    check("a broken configuration is refused; after the update the app runs on with the old one", bad.returncode != 0 and wait_for(online, 20), bad.stdout[-300:])
+    bad = script("-a", APK, empty)  # an empty file is no configuration: refused before anything is installed
+    check("an empty configuration file is refused before the update; the app runs on", bad.returncode == 2 and "Installing" not in bad.stdout and online(), (bad.stdout + bad.stderr)[-300:])
+    broken = cfg + ".broken"
+    with open(broken, "w") as g:
+        g.write("[hub\nurl = ")
+    bad = script("-a", APK, broken)  # the app refuses it and starts itself again after the update
+    check("a broken configuration is refused; after the update the app runs on with the old one", bad.returncode != 0 and "Installing" in bad.stdout and wait_for(online, 20), (bad.stdout + bad.stderr)[-300:])
 
     nodriver = cfg + ".nodriver"
     with open(cfg) as f, open(nodriver, "w") as g:
