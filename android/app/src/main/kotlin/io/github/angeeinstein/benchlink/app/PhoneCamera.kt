@@ -35,6 +35,7 @@ import io.github.angeeinstein.benchlink.core.CameraTuning
 import io.github.angeeinstein.benchlink.core.TuningFor
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Crop
+import io.github.angeeinstein.benchlink.core.DimLight
 import io.github.angeeinstein.benchlink.core.DirectLens
 import io.github.angeeinstein.benchlink.core.Flicker
 import io.github.angeeinstein.benchlink.core.LabResult
@@ -350,6 +351,8 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
         /** How sharp the lens's newest frames were, and when that was looked at (nanoTime). */
         @Volatile var sharp: Sharpness? = null
         @Volatile var sharpAt = 0L
+        /** How bright the brightest parts of its newest frames were ([DimLight]). */
+        @Volatile var bright: Double? = null
         /** Whether what the pictures are for was stopped: then nothing of its start is waited for. */
         @Volatile var stop: () -> Boolean = { false }
         /** Set once the camera is open: what fails from now on can be the lens's fault. */
@@ -383,10 +386,12 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
     }
     private class Spare(val jpeg: ByteArray, val turn: Float, val exposed: JsonObject?)
 
-    internal fun sharpnessOf(img: android.media.Image): Sharpness {
+    internal fun sharpnessOf(img: android.media.Image): Sharpness = Sharpness.of(small(img))
+
+    private fun small(img: android.media.Image): Sharpness.Small {
         val y = img.planes[0]
         val buf = y.buffer
-        return Sharpness.of(Sharpness.shrink(img.width, img.height) { c, r -> buf.get(r * y.rowStride + c * y.pixelStride).toInt() and 0xff })
+        return Sharpness.shrink(img.width, img.height) { c, r -> buf.get(r * y.rowStride + c * y.pixelStride).toInt() and 0xff }
     }
 
     private fun sharpnessOf(jpeg: ByteArray): Sharpness? {
@@ -403,11 +408,13 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
         return Sharpness.of(Sharpness.shrink(w, h) { x, y -> px[y * w + x].let { c -> ((c shr 16 and 0xff) * 299 + (c shr 8 and 0xff) * 587 + (c and 0xff) * 114) / 1000 } })
     }
 
-    /** Looks at a frame of the lens itself while it gets ready, some five times a second (on the camera's thread). */
+    /** Looks at a frame while the camera gets ready, some five times a second (on the camera's thread): how bright, and of the lens itself how sharp it is. */
     private fun Way.look(img: android.media.Image) {
-        if (lens == null || ready || tuning.blurBelow <= 0 || System.nanoTime() - sharpAt < 150_000_000L) return
+        if (ready || System.nanoTime() - sharpAt < 150_000_000L) return
         try {
-            sharp = sharpnessOf(img)
+            val s = small(img)
+            bright = DimLight.brightest(s)
+            if (lens != null && tuning.blurBelow > 0) sharp = Sharpness.of(s)
         } catch (e: Throwable) {
             Log.w("benchlink.$deviceId", "a frame's sharpness is not known: $e")
         }
@@ -661,6 +668,60 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
         return ByHand.of(shot, camera.manual, seen?.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { it / 1e6 }, seen?.get(CaptureResult.SENSOR_SENSITIVITY)?.let { it * boost / 100.0 })
     }
 
+    /** A picture that would come too dark: to be taken with [hand] instead, from the running camera ([takeFrame]). */
+    private class Dim(val hand: ByHand) : IOException("too dark")
+
+    /**
+     * How to expose a picture of [size] longer than the camera does by itself ([seen]: its newest frame), where it would come
+     * too dark, as far as the phone is still; null: as it is, also where the request says anything about the exposure.
+     */
+    private suspend fun longer(camera: CameraInfo, way: Way, size: Size, light: Boolean, shot: Shot, seen: CaptureResult?): ByHand? {
+        val bright = way.bright ?: return null
+        if (light || shot.byHand || shot.exposureEv != null || !camera.manual.exposure || bright >= DimLight.DARK) return null
+        // the camera still gets brighter by itself
+        if (seen == null || seen.get(CaptureResult.CONTROL_AE_STATE) == CaptureResult.CONTROL_AE_STATE_SEARCHING) return null
+        val focal = way.lensCh.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+        val sensor = way.lensCh.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.let { maxOf(it.width, it.height) }
+        val side = maxOf(size.width, size.height)
+        // by zoom the picture is of a part of the sensor
+        val px = if (focal == null || sensor == null || sensor <= 0f) 0.0 else side * focal / sensor * (if (way.lens == null) camera.zoom ?: 1.0 else 1.0)
+        val turning = turning()
+        val still = DimLight.stillMs(turning, px, side)
+        val boost = if (Build.VERSION.SDK_INT >= 24) seen.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100 else 100
+        val h = DimLight.plan(bright, seen.exposure, seen.get(CaptureResult.SENSOR_SENSITIVITY)?.let { it * boost / 100.0 }, camera.manual, still)
+        Log.i("benchlink.$deviceId", "camera ${camera.name}: dark (${bright.toInt()} of 255), turning ${turning ?: "?"} rad/s, so at most ${still.toInt()} ms: ${h?.let { "${it.ms} ms, ISO ${it.iso}" } ?: "as it is"}")
+        return h
+    }
+
+    /** How fast the phone turns now (rad/s, the fastest within 0.3 s), or null where it does not tell. */
+    private suspend fun turning(): Double? {
+        val sm = ctx.service<android.hardware.SensorManager>(Context.SENSOR_SERVICE) ?: return null
+        val gyro = sm.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE) ?: return null
+        val most = java.util.concurrent.atomic.AtomicReference<Double?>(null)
+        val l = object : android.hardware.SensorEventListener {
+            override fun onSensorChanged(e: android.hardware.SensorEvent) {
+                val v = Math.sqrt(e.values.take(3).sumOf { it.toDouble() * it })
+                synchronized(this) { most.set(maxOf(most.get() ?: 0.0, v)) }
+            }
+
+            override fun onAccuracyChanged(s: android.hardware.Sensor?, accuracy: Int) {}
+        }
+        if (!sm.registerListener(l, gyro, 10_000)) return null
+        try {
+            // some need a moment for their first value
+            val start = System.nanoTime()
+            while (most.get() == null && System.nanoTime() - start < 500_000_000L) delay(20)
+            delay(300)
+        } finally {
+            sm.unregisterListener(l)
+        }
+        return most.get()
+    }
+
+    /** What a picture says that was exposed longer by itself. */
+    private fun JsonObject.longer(): JsonObject = JsonObject(this - "warning" + if ("warning" in this) emptyMap() else
+        mapOf("exposure_note" to JsonPrimitive("too dark for the camera's automatic exposure, so exposed longer: what moves can be blurred (exposure_ev 0 keeps the automatic one)")))
+
     /**
      * Whose lens took a picture that was to come from a telephoto lens: the phone enlarges another
      * lens's picture where the telephoto lens cannot focus that near or has too little light.
@@ -825,7 +886,20 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
                 if (way.lens != null || shot.byHand && camera.manual.exposure) try {
                     takeFrame(way, camera, maxW, maxH, quality, warmupS, rotation, light, shot)
                 } catch (e: NoFocus) { missed = e; throw e }
-                else if (missed?.spare == null) takeStill(way, camera, maxW, maxH, quality, warmupS, rotation, light, shot)
+                else if (missed?.spare == null) try {
+                    takeStill(way, camera, maxW, maxH, quality, warmupS, rotation, light, shot, dims = true)
+                } catch (d: Dim) {
+                    try {
+                        takeFrame(way, camera, maxW, maxH, quality, warmupS, rotation, false, shot.copy(exposureMs = d.hand.ms, iso = d.hand.iso)).also { lastExposed = lastExposed?.longer() }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // a dark picture is better than none
+                        Log.w("benchlink.$deviceId", "camera ${camera.name}: not exposed longer: ${e.message}")
+                        if (e is CameraFailed) waitForCameraService(5_000)
+                        takeStill(way, camera, maxW, maxH, quality, warmupS, rotation, false, shot)
+                    }
+                }
                 // there is a picture already: the driver's time (30 s) must not end before it is handed over
                 else withTimeoutOrNull(start + 25_000 - nowMs()) { takeStill(way, camera, maxW, maxH, quality, warmupS, rotation, light, shot) }
                     ?: throw IOException("not in time")
@@ -848,8 +922,8 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
         return spare(s, "; by zoom it was no sharper")
     }
 
-    /** The camera's own still picture. */
-    private suspend fun takeStill(way: Way, camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot): Pair<ByteArray, Float?> {
+    /** The camera's own still picture; with [dims] one that would come too dark is not taken: [Dim]. */
+    private suspend fun takeStill(way: Way, camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot, dims: Boolean = false): Pair<ByteArray, Float?> {
         val ch = way.ch
         val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no picture sizes")
         val size = pickSize(map.getOutputSizes(ImageFormat.JPEG).toList(), maxW, maxH) ?: throw IOException("camera ${camera.id} cannot take JPEG pictures")
@@ -858,13 +932,13 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
         val thread = HandlerThread("benchlink-camera").apply { start() }
         val handler = Handler(thread.looper)
         val jpegReader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
-        // preview frames only let exposure and white balance settle; they are dropped at once
+        // preview frames only let exposure and white balance settle and tell how bright it is; they are dropped at once
         val previewReader = ImageReader.newInstance(preview.width, preview.height, ImageFormat.YUV_420_888, 2)
         // the listeners run on the camera thread, outside any try: a throw there (a frame arriving while
         // the readers are being closed) would end the whole app
         previewReader.setOnImageAvailableListener({ r ->
             try {
-                r.acquireLatestImage()?.close()
+                r.acquireLatestImage()?.let { img -> try { if (dims) way.look(img) } finally { img.close() } }
             } catch (e: Exception) {
                 // closed meanwhile: the frame is not needed
             }
@@ -894,6 +968,7 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
                         val changed = reachLens(camera, way, shot, newest, { true }) { session.setRepeatingRequest(warm(), newest, handler) }
                         rest(way, newest, if (changed) System.nanoTime() else start, least)
                     }
+                    if (dims) longer(camera, way, size, light, shot, newest.result)?.let { throw Dim(it) }
                     val picture = CompletableDeferred<ByteArray>()
                     jpegReader.setOnImageAvailableListener({ r ->
                         try {
@@ -1026,7 +1101,7 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
                 val session = session(device, reader.surface, handler, way)
                     ?: throw CameraFailed(state.error ?: "the camera did not get ready within 10 s")
                 try {
-                    fun request(hand: ByHand?) = device.createCaptureRequest(template(shot)).apply {
+                    fun request(hand: ByHand?) = device.createCaptureRequest(if (hand != null) CameraDevice.TEMPLATE_RECORD else template(shot)).apply {
                         addTarget(reader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                         applyShot(this, way, camera, shot)
@@ -1047,7 +1122,8 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
                         if (shot.byHand) throw e
                         missed = e
                     }
-                    val hand = byHand(shot, camera, newest.result)
+                    val dim = longer(camera, way, size, light, shot, newest.result)
+                    val hand = byHand(shot, camera, newest.result) ?: dim
                     if (hand == null && shot.byHand) throw IOException("camera ${camera.name} has no exposure by hand")
                     val ms = hand?.ms ?: 0.0
                     // within the driver's own limit (30 s and three times the exposure)
@@ -1061,6 +1137,7 @@ class PhoneCamera(internal val ctx: Context, internal val deviceId: String) : Ca
                     val (jpeg, r) = withTimeoutOrNull(limitMs) { picture.await() }
                         ?: throw state.error?.let { CameraFailed(it) } ?: missed ?: IOException("the camera gave no picture within ${limitMs / 1000} s")
                     lastExposed = r?.let { exposedAs(it, hand, camera, way) } ?: buildJsonObject { put("warning", "the camera did not say how it exposed the picture") }
+                    if (dim != null) lastExposed = lastExposed?.longer()
                     missed?.let { it.spare = Spare(jpeg, turn.toFloat(), lastExposed); throw it }
                     jpeg to turn.toFloat()
                 } finally {

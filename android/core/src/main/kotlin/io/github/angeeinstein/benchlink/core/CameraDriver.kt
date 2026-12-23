@@ -689,7 +689,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     private fun shotProperties(b: kotlinx.serialization.json.JsonObjectBuilder) {
         if ("crop" in source.features) b.put("crop", cropSchema("only this part of the picture as shown, fractions 0..1 (e.g. a display: {x: 0.3, y: 0.4, w: 0.4, h: 0.2}); taken at a higher resolution, so it stays sharp"))
         if ("focus" in source.features) b.putJsonObject("focus_m") { put("type", "number"); put("minimum", 0.02); put("maximum", 100); put("description", "fixed focus at this distance in metres (default: autofocus); where the camera has manual focus") }
-        if ("exposure" in source.features) b.putJsonObject("exposure_ev") { put("type", "number"); put("minimum", -4); put("maximum", 4); put("description", "brighter (+) or darker (-) than automatic, in EV steps (e.g. -1 for a bright display)") }
+        if ("exposure" in source.features) b.putJsonObject("exposure_ev") { put("type", "number"); put("minimum", -4); put("maximum", 4); put("description", "brighter (+) or darker (-) than automatic, in EV steps (e.g. -1 for a bright display)" +
+                if (byHand.isEmpty()) "" else "; without it (and exposure_ms, iso, light) a picture that would come too dark is exposed longer by itself, as far as the phone is still, and says so (exposure_note); 0 keeps the camera's own") }
         if (byHand.isNotEmpty()) {
             val some = if (byHand.size < cameras.size) "; only ${byHand.keys.joinToString(", ")}" else ""
             b.putJsonObject("exposure_ms") {
