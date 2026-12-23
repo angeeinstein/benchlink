@@ -113,11 +113,15 @@ interface CameraSource {
 
     /**
      * [count] frames of [shot]'s area as the brightness of their rows (feature "rows", cameras with
-     * [CameraManual.exposure] and [CameraManual.rowTime]): briefly exposed, bright enough but not cut
+     * [CameraManual.exposure]), with the row time as the camera or a calibration tells it: briefly exposed, bright enough but not cut
      * off, each frame as long as [Flicker.frameMs] says.
      */
     suspend fun rows(camera: CameraInfo, rotation: Int, shot: Shot, count: Int): RowFrames =
         throw UnsupportedOperationException("this camera cannot deliver rows")
+
+    /** Keeps the row time a calibration found for the frames [rows] gives of this camera, and whether there is one. */
+    fun keepRowTime(camera: CameraInfo, lineS: Double): Unit = throw UnsupportedOperationException("this camera cannot be calibrated")
+    fun hasRowTime(camera: CameraInfo): Boolean = false
 
     /** Films [seconds] in one of the camera's [VideoMode]s into [file] (feature "video", MP4 without sound); ends early once [shouldStop] says so. */
     suspend fun video(camera: CameraInfo, rotation: Int, shot: Shot, mode: VideoMode, seconds: Double, light: Boolean, file: java.io.File, shouldStop: () -> Boolean): VideoTaken =
@@ -277,19 +281,21 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             accessMin = "normal",
             ui = buildJsonObject { put("group", "Camera") },
         )) { a -> waitForChange(a) }
-        val flicker = if ("rows" in source.features) cameras.filterValues { it.manual.exposure && it.manual.rowTime }.keys.toList() else emptyList()
+        val flicker = if ("rows" in source.features) cameras.filterValues { it.manual.exposure && it.zoom == null }.let { m -> m.filterValues { it.manual.rowTime }.keys + m.keys }.toList() else emptyList()
         if (flicker.isNotEmpty()) action(ActionSpec(
             "measure_flicker",
             "How fast a light flickers (PWM of an LED or a display's backlight, a lamp on the mains), from a few Hz to some 10 kHz, " +
                 "with its depth, its duty cycle and one period of its brightness. The camera reads its rows one after the other, so a fast " +
                 "light makes stripes. Fill the picture with the light: the camera a few cm from the LED (out of focus is best), or a " +
-                "white sheet lit by nothing else; or crop to it. Takes about 5 s. The phone must be still.",
+                "white sheet lit by nothing else; or crop to it. Takes about 5 s. The phone must be still. " +
+                "It needs the time the camera takes from row to row: where a camera does not tell it (flicker in get_info), calibrate it once with known_hz.",
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
                     putJsonObject("camera") { put("type", "string"); put("enum", JsonArray(flicker.map { JsonPrimitive(it) })); put("description", "which camera (default: ${flicker.first()})") }
                     if ("crop" in source.features) put("crop", cropSchema("only this part of the picture as shown, fractions 0..1: where the light is"))
                     putJsonObject("exposure_ms") { put("type", "number"); put("minimum", 0.001); put("maximum", MAX_FLICKER_MS); put("description", "exposure time (default: chosen, about 0.1); at most a fifth of the light's period shows its course well") }
+                    putJsonObject("known_hz") { put("type", "number"); put("minimum", 50); put("maximum", 20000); put("description", "calibrate instead: the exact frequency of the light in the picture (e.g. an LED on a function generator, about 1000 Hz, 50 % duty); the camera's row time is worked out from it and kept on the phone") }
                 }
                 put("additionalProperties", false)
             },
@@ -308,6 +314,12 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                             putJsonArray("iso") { add(m.iso!!.first); add(m.iso.last) }
                         }
                         balances[n]?.let { l -> putJsonArray("white_balance") { l.forEach { add(it) } } }
+                        if ("rows" in source.features && c.zoom == null) put("flicker", when {
+                            n !in flicker -> "no measure_flicker: this camera has no exposure by hand"
+                            c.manual.rowTime -> "ready"
+                            source.hasRowTime(c) -> "ready (calibrated)"
+                            else -> "calibrate first: this camera does not say that it tells its row time; measure_flicker with known_hz"
+                        })
                     }
                 }))
                 put("default_size", JsonArray(listOf(JsonPrimitive(width), JsonPrimitive(height))))
@@ -598,14 +610,19 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
 
     private suspend fun measureFlicker(a: JsonObject, able: List<String>): JsonObject {
         val name = a.strOrNull("camera") ?: defaultCamera().takeIf { it in able } ?: able.first()
-        if (name !in able) throw ActionException("camera '$name' does not tell how fast it reads its rows (cameras that do: ${able.joinToString(", ")})")
+        if (name !in able) throw ActionException("camera '$name' cannot measure flicker (cameras that can: ${able.joinToString(", ")})")
+        val known = a.num("known_hz")
+        if (known != null && known !in 50.0..20000.0) throw ActionException("known_hz must be 50 to 20000")
         val cam = cameras.getValue(name)
         val shot = shotOf(JsonObject(a.filterKeys { it == "crop" || it == "exposure_ms" }), name)
         val got = stoppable(name, false) {
             withTimeoutOrNull((CAPTURE_TIMEOUT_S * 1000).toLong()) { source.rows(cam, source.chosenRotation ?: rotation, shot, FLICKER_FRAMES) }
         } ?: throw ActionException("the camera did not deliver its frames within ${CAPTURE_TIMEOUT_S.toInt()} s")
         if (got.frames.size < FLICKER_FRAMES / 2) throw ActionException("the camera delivered only ${got.frames.size} of $FLICKER_FRAMES frames: try again")
-        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Flicker.analyse(got.frames, got.lineS) }
+        if (known != null) return calibrate(name, cam, got, known)
+        val lineS = got.lineS ?: throw ActionException("camera '$name' does not tell how fast it reads its rows: calibrate it once. Fill the picture with a light of a known frequency " +
+            "(e.g. an LED on a function generator, 1000 Hz, 50 % duty) and call measure_flicker with known_hz; it is kept on the phone")
+        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Flicker.analyse(got.frames, lineS) }
         fun round(v: Double, digits: Int) = Protocol.num(java.math.BigDecimal(v).round(java.math.MathContext(digits)).toDouble())
         val bright = got.frames.sumOf { f -> f.rows.average() } / got.frames.size
         val cut = got.frames.sumOf { it.clipped.toDouble() } / got.frames.size
@@ -628,9 +645,24 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
             putJsonArray("range_hz") { add(round(r.minHz, 2)); add(round(r.maxHz, 2)) }
             put("exposure_ms", round(got.exposureMs, 3))
             put("iso", got.iso)
-            put("row_time_us", round(got.lineS * 1e6, 4))
+            put("row_time_us", round(lineS * 1e6, 4))
+            if (got.calibrated) put("calibrated", true)
             put("camera", name)
             if (notes.isNotEmpty()) putJsonArray("notes") { notes.forEach { add(it) } }
+        }
+    }
+
+    /** The row time of camera [name], from a light that flickers with [hz]. */
+    private suspend fun calibrate(name: String, cam: CameraInfo, got: RowFrames, hz: Double): JsonObject {
+        if (got.lineS != null && !got.calibrated) throw ActionException("camera '$name' tells its row time itself: nothing to calibrate, call measure_flicker without known_hz")
+        val line = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { Flicker.calibrate(got.frames, hz) }
+            ?: throw ActionException("not calibrated: the picture shows no stripes that fit ${Protocol.num(hz)} Hz. The light must fill the picture (out of focus), flicker deeply with exactly " +
+                "this frequency (within 0.05 %; a function generator, or a PWM whose real frequency is known), best 500 to 3000 Hz, and the phone must be still")
+        source.keepRowTime(cam, line)
+        return buildJsonObject {
+            put("calibrated", true); put("camera", name)
+            put("row_time_us", Protocol.num(java.math.BigDecimal(line * 1e6).round(java.math.MathContext(4)).toDouble()))
+            put("known_hz", Protocol.num(hz)); put("exposure_ms", Protocol.num(java.math.BigDecimal(got.exposureMs).round(java.math.MathContext(3)).toDouble()))
         }
     }
 

@@ -67,7 +67,21 @@ data class CameraManual(val exposureMs: ClosedFloatingPointRange<Double>? = null
 
 /** An exposure set by hand; [offEv]: how much brighter (+) or darker (-) than automatic it had to become, where that is known. */
 data class ByHand(val ms: Double, val iso: Int, val offEv: Double?) {
+    /** Whether a picture the camera says it took with [gotMs] and [gotIso] was exposed as asked, but for the camera's own steps; what it does not say counts as right. */
+    fun met(gotMs: Double?, gotIso: Int?): Boolean = (gotMs == null || gotMs / ms in NEAR) && (gotIso == null || gotIso.toDouble() / iso in NEAR)
+
+    /** [offEv] for a picture that was really taken with [gotMs] and [gotIso]. */
+    fun offEv(gotMs: Double?, gotIso: Int?): Double? = offEv?.plus(Math.log((gotMs ?: ms) * (gotIso ?: iso) / (ms * iso)) / Math.log(2.0))
+
+    /** What to say about a picture that was not exposed as asked, or null. */
+    fun warning(gotMs: Double?, gotIso: Int?): String? = if (met(gotMs, gotIso)) null else
+        "not exposed as asked: the camera took it with ${short(gotMs)} ms and ISO ${gotIso ?: "?"} instead of ${short(ms)} ms and ISO $iso"
+
+    private fun short(v: Double?) = v?.let { java.math.BigDecimal(it).round(java.math.MathContext(3)).stripTrailingZeros().toPlainString() } ?: "?"
+
     companion object {
+        private val NEAR = 0.8..1.25
+
         /**
          * [shot]'s exposure on a camera that [can]: with only the time or only the ISO given, the other one
          * keeps the brightness the automatic exposure chose ([autoMs] at [autoIso]), as far as the camera goes.

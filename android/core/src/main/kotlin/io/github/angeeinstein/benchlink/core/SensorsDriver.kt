@@ -36,6 +36,9 @@ interface SensorSource {
     fun hardware(): JsonObject? = null
     /** Delivers readings of every available sensor at about [rateHz] until [stop] (calling it again changes the rate). */
     fun start(rateHz: Double, sink: (kind: SensorKind, tNanos: Long, values: FloatArray) -> Unit)
+
+    /** The same; [busy]: for a recording, a session or a measurement, so slow sensors (air pressure) too as fast as useful. */
+    fun start(rateHz: Double, busy: Boolean, sink: (kind: SensorKind, tNanos: Long, values: FloatArray) -> Unit) = start(rateHz, sink)
     fun stop()
     /** Battery charge (%) and temperature (°C), each null where unknown. */
     fun battery(): Pair<Double?, Double?> = null to null
@@ -158,7 +161,7 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
         // closed: a tap that closes later (a measurement ending) must not start the sensors again
         if (closed) return
         val recRate = synchronized(lock) { if (fastRate) rec?.rateHz else null } ?: 0.0
-        source.start(maxOf(IDLE_RATE_HZ, recRate, taps.maxOfOrNull { it.rateHz } ?: 0.0), ::onReading)
+        source.start(maxOf(IDLE_RATE_HZ, recRate, taps.maxOfOrNull { it.rateHz } ?: 0.0), recRate > 0 || taps.isNotEmpty(), ::onReading)
     }
 
     // watches: channel -> (min, max, currently out?)
@@ -489,6 +492,8 @@ class SensorsDriver(deviceId: String, config: DeviceConfig, private val source: 
         const val DESCRIPTION = "A phone's motion and environment sensors: tilt (as a spirit level, with a zero you set), " +
             "compass heading, vibration, rotation, light, air pressure; recordings of a movement over time."
         const val IDLE_RATE_HZ = 25.0
+        /** Air pressure while something records or measures (otherwise 5 a second). */
+        const val PRESSURE_HZ = 25.0
         const val DEFAULT_RATE_HZ = 100.0
         /** Only where a source does not tell its own [SensorSource.maxRateHz]. */
         const val MAX_RATE_HZ = 200.0

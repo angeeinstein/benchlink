@@ -75,17 +75,53 @@ class FlickerTest {
         assertTrue(r.errorHz > 100)
     }
 
-    /** The action on a phone whose back camera tells its row time, looking at [light]. */
-    private inner class Phone(val light: (Double) -> Double) : CameraSource {
+    /** A camera that does not tell its row time: worked out from a light of known frequency, and from no other. */
+    @Test fun theRowTimeFromALightOfKnownFrequency() {
+        for ((hz, duty) in listOf(500.0 to 0.5, 1000.0 to 0.5, 1000.0 to 0.1, 2000.0 to 0.3, 5000.0 to 0.5)) {
+            val f = frames(exposure = minOf(100e-6, 0.2 / hz), light = pwm(hz * 1.0002, duty)) // the light's clock is a little fast
+            assertEquals(line, Flicker.calibrate(f, hz) ?: 0.0, line * 0.004, "$hz Hz, duty $duty")
+        }
+        val f = frames(light = pwm(1000.0, 0.5))
+        for (wrong in listOf(700.0, 900.0, 1010.0, 1500.0)) assertNull(Flicker.calibrate(f, wrong), "$wrong Hz")
+        assertNull(Flicker.calibrate(frames { 0.8 }, 1000.0), "a steady light")
+        assertNull(Flicker.calibrate(frames { 0.0 }, 1000.0), "darkness")
+    }
+
+    /** A camera that does not tell its row time: it says how to calibrate it, and then measures. */
+    @Test fun aCameraIsCalibratedOnce() = runBlocking<Unit> {
+        val cfg = DeviceConfig("cam", "k", "camera", buildJsonObject {})
+        fun args(s: String) = Json.parseToJsonElement(s).jsonObject
+        val phone = Phone(pwm(1000.0, 0.5), tells = false)
+        val d = CameraDriver("cam", cfg, phone)
+        suspend fun flicker() = d.handle("get_info", JsonNull).single()["data"]!!.jsonObject["cameras"]!!.jsonArray.associate { it.jsonObject["id"]!!.jsonPrimitive.content to it.jsonObject["flicker"]!!.jsonPrimitive.content }
+        assertTrue("known_hz" in flicker()["back"]!!, flicker().toString())
+        assertTrue("known_hz" in assertFailsWith<ActionException> { d.handle("measure_flicker", args("""{"camera": "back"}""")) }.message!!)
+        assertTrue("not calibrated" in assertFailsWith<ActionException> { d.handle("measure_flicker", args("""{"camera": "back", "known_hz": 800}""")) }.message!!)
+        assertNull(phone.kept, "a failed calibration keeps nothing")
+        val r = d.handle("measure_flicker", args("""{"camera": "back", "known_hz": 1000}""")).single()["data"]!!.jsonObject
+        assertEquals(line * 1e6, r["row_time_us"]!!.jsonPrimitive.double, 0.1)
+        assertEquals("ready (calibrated)", flicker()["back"])
+        val m = d.handle("measure_flicker", args("""{"camera": "back"}""")).single()["data"]!!.jsonObject
+        assertEquals(1000.0, m["frequency_hz"]!!.jsonPrimitive.double, 0.2)
+        assertEquals("true", m["calibrated"]!!.jsonPrimitive.content)
+        // one that tells it itself has nothing to calibrate
+        assertFailsWith<ActionException> { CameraDriver("cam", cfg, Phone(pwm(1000.0, 0.5))).handle("measure_flicker", args("""{"known_hz": 1000}""")) }
+    }
+
+    /** The action on a phone whose back camera [tells] its row time, looking at [light]. */
+    private inner class Phone(val light: (Double) -> Double, val tells: Boolean = true) : CameraSource {
+        var kept: Double? = null
+        override fun keepRowTime(camera: CameraInfo, lineS: Double) { kept = lineS }
+        override fun hasRowTime(camera: CameraInfo) = kept != null
         override val backend = "android"
         override val features = setOf("crop", "exposure", "rows")
         var asked: Shot? = null
-        override fun cameras() = listOf(CameraInfo("1", "front", manual = CameraManual(0.01..100.0, 50..3200)), CameraInfo("0", "back", manual = CameraManual(0.01..100.0, 50..3200, rowTime = true)))
+        override fun cameras() = listOf(CameraInfo("1", "front"), CameraInfo("0", "back", manual = CameraManual(0.01..100.0, 50..3200, rowTime = tells)))
         override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int) = CameraDriverTest.jpeg(320, 160)
         override suspend fun rows(camera: CameraInfo, rotation: Int, shot: Shot, count: Int): RowFrames {
             assertEquals("back", camera.name)
             asked = shot
-            return RowFrames(frames(n = count, light = light), line, shot.exposureMs ?: 0.1, 800, true)
+            return RowFrames(frames(n = count, light = light), if (tells) line else kept, shot.exposureMs ?: 0.1, 800, true, !tells && kept != null)
         }
     }
 
@@ -100,10 +136,10 @@ class FlickerTest {
         assertEquals(40, r["period"]!!.jsonArray.size)
         assertEquals(0.5, phone.asked!!.crop!!.w)
         assertFailsWith<ActionException> { d.handle("measure_flicker", args("""{"camera": "front"}""")) }
-        val dark = CameraDriver("cam", cfg, Phone { 0.0 }).handle("measure_flicker", JsonNull).single()["data"]!!.jsonObject
+        val dark = CameraDriver("cam", cfg, Phone({ 0.0 })).handle("measure_flicker", JsonNull).single()["data"]!!.jsonObject
         assertEquals("false", dark["flicker"]!!.jsonPrimitive.content)
         assertTrue("too dark" in dark["notes"].toString() && "frequency_hz" !in dark)
-        // a camera that does not tell its row time offers no such thing
+        // a camera without exposure by hand offers no such thing
         assertTrue("measure_flicker" !in CameraDriver("cam", cfg, SimCameraSource()).manifest().toString())
     }
 

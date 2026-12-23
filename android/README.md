@@ -25,6 +25,8 @@ which a tap asks for; Camera, Tilt and motion, Bluetooth and Sound output open t
 asked for it, an AI agent or the dashboard: the last 24 hours, at most 200 entries; older ones are in
 the dashboard's Activity page) and *Dashboard* (the web dashboard itself, see below). While an AI
 agent uses the camera, the microphone or the position, a line under the top bar says so.
+While anything records sound, films or takes pictures, the app's notification says so too, with a
+*Stop* button that ends it.
 On an instrument such as the scope: its status (this app's devices, a button to the browser, one
 STOP) and *Activity*. The top bar has the connection chip (a tap pauses benchlink here, or resumes it), *STOP* for
 this app's devices and the gear for *Settings*: the connection with *Run in the background*, battery
@@ -148,8 +150,9 @@ The camera is opened only for a picture and closed right after.
     flicker with 50 Hz mains; a short time freezes a movement. The app asks each camera what it can do.
   - `measure_flicker` tells the frequency of a flickering light (PWM of an LED or a backlight, a lamp
     on the mains) from a few Hz to some 10 kHz: hold the camera close to the light, so that it fills
-    the picture, and keep the phone still. Only on phones whose camera reports how fast it reads its
-    rows and allows exposure by hand.
+    the picture, and keep the phone still. Only on phones whose camera allows exposure by hand. Where
+    it does not report how fast it reads its rows (a Galaxy S24 Ultra), calibrate it once: an LED on a
+    function generator (1000 Hz, 50 % duty) fills the picture, then `measure_flicker` with `known_hz: 1000`.
   - With `count` and `interval_s` it returns up to 10 pictures in one answer.
   - `wait_for_change` watches the cropped area and answers only when it changes (a reading, an LED),
     with a picture of that moment: the phone compares small frames itself, Claude reads the picture.

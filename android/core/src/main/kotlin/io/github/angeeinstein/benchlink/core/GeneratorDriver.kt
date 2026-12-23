@@ -318,7 +318,7 @@ class GeneratorDriver(
     private fun outputWarning(output: String, route: String?, volume: Int?): String? = listOfNotNull(
         if (volume == 0) "the phone's media volume is 0: nothing can be heard (the owner sets it on the phone)" else null,
         if (output == "speaker" && route != null && route != "speaker") "the sound goes to '$route', not to the phone's speaker: Android did not follow the request" else null,
-        if (route == "remote") "another app takes the phone's sound (Android Auto in a car, screen casting or recording): it may not be heard here" else null,
+        if (route?.startsWith("remote") == true) "another app takes the phone's sound (Android Auto in a car, screen casting or recording): it may not be heard here" else null,
     ).joinToString("; ").ifEmpty { null }
 
     private suspend fun start(tone: Tone, seconds: Double, output: String, desc: JsonObject): JsonObject = control.withLock {

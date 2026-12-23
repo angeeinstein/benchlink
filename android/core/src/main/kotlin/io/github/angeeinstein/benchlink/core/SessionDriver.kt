@@ -388,7 +388,7 @@ class SessionDriver(
                     files = kinds.associateWith { k ->
                         val s = SENSORS.getValue(k)
                         val slow = k == SensorKind.LIGHT || k == SensorKind.PRESSURE
-                        SensorFile(k, File(folder, s.name + ".csv").bufferedWriter().apply { write("t_s," + s.columns.joinToString(",") + "\n") }, if (slow) 1 / SLOW_HZ else if (fastest) null else 1 / sensorRate, t0)
+                        SensorFile(k, File(folder, s.name + ".csv").bufferedWriter().apply { write("t_s," + s.columns.joinToString(",") + "\n") }, if (slow) 1 / (if (k == SensorKind.PRESSURE) SensorsDriver.PRESSURE_HZ else SLOW_HZ) else if (fastest) null else 1 / sensorRate, t0)
                     }
                 }
                 tap = sensors.tap(sensorRate) { kind, t, v -> onSensor(kind, t, v) }

@@ -110,7 +110,7 @@ class PhoneAudioOut(private val ctx: Context) : AudioSink {
         13, 31 -> "dock"
         20 -> "network"
         21 -> "car" // the car's own system
-        25 -> "remote" // another app takes the sound: Android Auto, casting, screen recording
+        25 -> "remote (e.g. Android Auto or casting)" // another app takes the sound
         else -> "other ($type)"
     }
 

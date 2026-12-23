@@ -62,7 +62,7 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
         val am = ctx.service<AudioManager>(Context.AUDIO_SERVICE) ?: return@buildJsonObject
         // channel counts and rates: an empty list means the system converts to any
         if (Build.VERSION.SDK_INT >= 23) putJsonArray("inputs") {
-            for (d in am.getDevices(AudioManager.GET_DEVICES_INPUTS)) if (d.type != REMOTE) add(buildJsonObject {
+            for (d in am.getDevices(AudioManager.GET_DEVICES_INPUTS)) add(buildJsonObject {
                 put("type", INPUT_TYPES[d.type] ?: "type ${d.type}")
                 putJsonArray("channels") { d.channelCounts.sorted().forEach { add(JsonPrimitive(it)) } }
                 putJsonArray("sample_rates") { d.sampleRates.sorted().forEach { add(JsonPrimitive(it)) } }
@@ -70,7 +70,7 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
         }
         if (Build.VERSION.SDK_INT >= 28) putJsonArray("microphones") {
             val mics = try { am.microphones } catch (e: Exception) { emptyList() }
-            for (m in mics) if (m.type != REMOTE) add(buildJsonObject {
+            for (m in mics) add(buildJsonObject {
                 put("name", m.description)
                 put("type", INPUT_TYPES[m.type] ?: "type ${m.type}")
                 // metres from the phone's bottom left back corner, where the maker tells it
@@ -167,14 +167,12 @@ class PhoneMicrophone(private val ctx: Context) : AudioSource {
             "camcorder" to MediaRecorder.AudioSource.CAMCORDER,
             "unprocessed" to 9, // MediaRecorder.AudioSource.UNPROCESSED (Android 7+)
         )
-        /** AudioDeviceInfo.TYPE_REMOTE_SUBMIX: the sound other apps play, on its way to a car or a cast; no microphone. */
-        private const val REMOTE = 25
-
         @SuppressLint("InlinedApi") // only numbers, compared with what the phone itself lists
         private val INPUT_TYPES = mapOf(
             AudioDeviceInfo.TYPE_BUILTIN_MIC to "built-in microphone", AudioDeviceInfo.TYPE_TELEPHONY to "phone call",
             AudioDeviceInfo.TYPE_BLUETOOTH_SCO to "Bluetooth headset", AudioDeviceInfo.TYPE_WIRED_HEADSET to "wired headset",
             AudioDeviceInfo.TYPE_USB_DEVICE to "USB", AudioDeviceInfo.TYPE_USB_HEADSET to "USB headset", AudioDeviceInfo.TYPE_FM_TUNER to "FM radio",
+            25 to "sound of other apps (e.g. for Android Auto or casting), no microphone", // TYPE_REMOTE_SUBMIX
         )
 
         fun hasPermission(ctx: Context): Boolean = ctx.hasPermission(Manifest.permission.RECORD_AUDIO)

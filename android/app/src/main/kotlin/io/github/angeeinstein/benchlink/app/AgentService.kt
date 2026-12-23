@@ -1,5 +1,10 @@
 package io.github.angeeinstein.benchlink.app
 
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.channels.Channel
+import io.github.angeeinstein.benchlink.core.strOrNull
+import io.github.angeeinstein.benchlink.core.PhoneDriver
+import io.github.angeeinstein.benchlink.core.ActivityLog
 import android.Manifest
 import io.github.angeeinstein.benchlink.BuildConfig
 import io.github.angeeinstein.benchlink.R
@@ -44,6 +49,10 @@ class AgentService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastText = ""
 
+    /** Something began or ended using the microphone or the camera: the notification says so at once. */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val used: () -> Unit = { wake.trySend(Unit) }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     // The wake lock is held for as long as the service runs, on purpose: an instrument on mains power
@@ -58,6 +67,7 @@ class AgentService : Service() {
         wakeLock = service<PowerManager>(POWER_SERVICE)!!
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "benchlink:link")
             .apply { setReferenceCounted(false); acquire() }
+        ActivityLog.shared.addListener(used)
         scope.launch {
             while (isActive) {
                 CrashReport.report(AgentState.links) // an earlier crash, once a device is connected
@@ -68,12 +78,15 @@ class AgentService : Service() {
                     "Position".takeIf { missing and TYPE_LOCATION != 0 },
                     "Microphone".takeIf { missing and TYPE_MICROPHONE != 0 },
                 ).joinToString(" and ")
-                val text = (if (AgentState.sessions()?.running() != null) "Recording a session\n" else "") + (if (AgentState.series()?.running() != null) "Taking pictures\n" else "") + AgentState.summary() + if (paused.isNotEmpty()) "\n$paused paused after the restart: tap to open benchlink once" else ""
+                val recording = ActivityStore.recordingNow()
+                val text = (if (recording != null) "$recording\n" else "") + (if (AgentState.sessions()?.running() != null) "Recording a session\n" else "") + (if (AgentState.series()?.running() != null) "Taking pictures\n" else "") + AgentState.summary() + if (paused.isNotEmpty()) "\n$paused paused after the restart: tap to open benchlink once" else ""
                 if (text != lastText) {
                     lastText = text
                     showStatus(text)
                 }
-                delay(2000)
+                // Android drops updates that come faster than about five a second
+                delay(400)
+                withTimeoutOrNull(1600) { wake.receive() }
             }
         }
     }
@@ -86,6 +99,7 @@ class AgentService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_STOP_RECORDING -> stopRecording()
             ACTION_RESTART -> {
                 stopAgent()
                 startAgent()
@@ -100,6 +114,20 @@ class AgentService : Service() {
             else -> if (agentJob?.isActive != true) startAgent()
         }
         return START_STICKY
+    }
+
+    /** The notification's Stop: what this phone records, films or plays ends (its emergency_stop); instruments behind it go on. */
+    private fun stopRecording() {
+        for (l in AgentState.links) if (l.driver is PhoneDriver) scope.launch {
+            val said = try {
+                l.driver.handle("emergency_stop", null).joinToString(" ") { it.strOrNull("text") ?: "done" }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "FAILED: ${e.message}"
+            }
+            Log.w("benchlink", "Stop from the notification: ${l.deviceId}: $said")
+        }
     }
 
     private fun startAgent() {
@@ -150,6 +178,7 @@ class AgentService : Service() {
     }
 
     override fun onDestroy() {
+        ActivityLog.shared.removeListener(used)
         stopAgent()
         scope.cancel()
         wakeLock?.release()
@@ -201,6 +230,13 @@ class AgentService : Service() {
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setOngoing(true)
+            .apply {
+                if (ActivityStore.recordingNow() != null || AgentState.sessions()?.running() != null || AgentState.series()?.running() != null) {
+                    val stop = PendingIntent.getService(this@AgentService, 1, Intent(this@AgentService, AgentService::class.java).setAction(ACTION_STOP_RECORDING), PendingIntent.FLAG_IMMUTABLE)
+                    @Suppress("DEPRECATION") // the form with an icon's number is the one Android 5 has
+                    addAction(Notification.Action.Builder(R.drawable.ic_stat, "Stop", stop).build())
+                }
+            }
             .build()
     }
 
@@ -226,6 +262,7 @@ class AgentService : Service() {
         const val ACTION_STOP = "io.github.angeeinstein.benchlink.STOP"
         /** What the hub and the log show, e.g. benchlink-android/0.1.150 (the release's version). */
         val VERSION = "benchlink-android/${BuildConfig.VERSION_NAME}"
+        const val ACTION_STOP_RECORDING = "io.github.angeeinstein.benchlink.STOP_RECORDING"
         const val ACTION_RESTART = "io.github.angeeinstein.benchlink.RESTART"
         const val ACTION_SCREEN = "io.github.angeeinstein.benchlink.SCREEN"
 

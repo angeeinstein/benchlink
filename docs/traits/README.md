@@ -158,7 +158,7 @@ shows after each change while debugging.
 | `capture` | **explicit**, with `access_min: "normal"`; not mutating | `width`?, `height`? (largest size, the aspect ratio is kept), `quality`? (JPEG, 1–100), `delay_s`? (wait before taking it, 0–30), `camera`? (devices with several cameras), `light`? (only where a camera has a light: on for this picture) | one `image` item (`image/jpeg`, or `image/png`), and a `json` item `{"width", "height", "taken_at", "camera"}` |
 | `get_info` | normal, not mutating | none | `{"cameras": [{"id", "name"}], "default_size": [w, h], "light": bool, "zoom": bool}` |
 | `set_light` (optional, only where a camera has a light) | normal, mutating | `on`, `camera`? | `{"light": bool, "camera"}`; stays so until switched again; `emergency_stop` switches it off |
-| `measure_flicker` (optional: a camera with exposure by hand that tells its row time) | as `capture` | `camera`?, `crop`?, `exposure_ms`? | `{"flicker", "frequency_hz"?, "error_hz"?, "flicker_percent"?, "duty_percent"?, "period"?, "range_hz", "notes"?, ...}` (below) |
+| `measure_flicker` (optional: a camera with exposure by hand) | as `capture` | `camera`?, `crop`?, `exposure_ms`?, `known_hz`? (calibrate) | `{"flicker", "frequency_hz"?, "error_hz"?, "flicker_percent"?, "duty_percent"?, "period"?, "range_hz", "notes"?, ...}` (below) |
 | `wait_for_change` (optional: a phone's camera) | as `capture` | `timeout_s`? (1–280, default 60), `sensitivity_percent`?, `level`?, and `capture`'s `crop`, `focus_m`, `exposure_ev`, `width`, `height`, `camera` | one `image` of the moment it changed (or of the end), and `{"changed", "after_s", "changed_percent"?}` |
 
 Optional arguments of `capture` where the camera offers them (a phone's camera, for watching an
@@ -171,7 +171,8 @@ part: the device only delivers small, sharp pictures and says when something cha
 What can be set by hand differs from camera to camera: `get_info` lists each one's `exposure_ms` and
 `iso` range and its `white_balance` names, and a camera refuses what it cannot do. Where the camera
 reports it, the result says how the picture was exposed: `exposure_ms`, `iso`, `focus_m`, and
-`brightness_ev` when it had to get brighter (+) or darker (-) than automatic.
+`brightness_ev` when it had to get brighter (+) or darker (-) than automatic. `warning` says when the
+camera did not expose the picture as asked.
 A phone's telephoto lenses are cameras of their own, named after the camera they belong to and how much
 they enlarge: `back_3x`, `back_5x` (in `get_info` with `telephoto`, the zoom ratio). The phone itself
 decides whether the lens can be used: for something too near or too dark it enlarges another lens's
@@ -185,6 +186,10 @@ says how wide. `flicker_percent` is (max − min) / (max + min), `duty_percent` 
 above the middle, `period` one period of the brightness (40 values, 1 is the mean), `range_hz` what
 this camera can tell. Fill the picture with the light: a few cm from the LED, out of focus, or a
 white sheet lit by nothing else.
+A camera that does not tell its row time is calibrated once: `measure_flicker` with `known_hz`, the exact
+frequency of the light in the picture (an LED on a function generator, about 1000 Hz, 50 % duty), answers
+`{"calibrated": true, "row_time_us"}`, and the device keeps it for that camera. `flicker` of each camera in
+`get_info` says whether it is ready, needs that, or cannot do it.
 
 - **AI agents**: `capture` declares `explicit` with `access_min: "normal"`, so it is free by default
   and the owner can choose *Ask first* or *No* (the camera card's switch, or device page → *Manage* →

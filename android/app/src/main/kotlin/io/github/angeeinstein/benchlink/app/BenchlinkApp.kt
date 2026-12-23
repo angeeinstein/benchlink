@@ -253,6 +253,11 @@ object Settings {
 
     fun setCamera(ctx: Context, deviceId: String, name: String?) = prefs(ctx).edit().putString("camera.$deviceId", name).apply()
 
+    /** The time from row to row (s) a calibration found for a camera at one picture size ("0:1920x1440"). */
+    fun rowTime(ctx: Context, camera: String): Double? = prefs(ctx).getString("rowtime.$camera", null)?.toDoubleOrNull()
+
+    fun setRowTime(ctx: Context, camera: String, seconds: Double) = prefs(ctx).edit().putString("rowtime.$camera", seconds.toString()).apply()
+
     fun rotation(ctx: Context, deviceId: String): Int? = prefs(ctx).getInt("rotation.$deviceId", -1).takeIf { it >= 0 }
 
     fun setRotation(ctx: Context, deviceId: String, deg: Int) = prefs(ctx).edit().putInt("rotation.$deviceId", deg).apply()

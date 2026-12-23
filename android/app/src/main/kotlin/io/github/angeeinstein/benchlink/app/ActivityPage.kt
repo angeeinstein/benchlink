@@ -112,6 +112,15 @@ object ActivityStore {
         }
     }
 
+    /** The microphone or the camera at work now, for whomever: for the notification, as others may be in the room. */
+    fun recordingNow(): String? {
+        val uses = ActivityLog.shared.inUse().filter { it.resource == "microphone" || it.resource == "camera" }
+        if (uses.isEmpty()) return null
+        val what = listOfNotNull("Microphone".takeIf { uses.any { it.resource == "microphone" } }, "Camera".takeIf { uses.any { it.resource == "camera" } })
+        val who = uses.mapNotNull { it.by }.distinct().joinToString(", ") { it.text() }
+        return (if (what.size == 2) "Microphone and camera" else what[0]) + " in use now" + if (who.isEmpty()) "" else " · $who"
+    }
+
     /**
      * What AI agents use now, for the "in use now" line: the camera, the microphone, the position,
      * also for a measurement that runs on after measure_start (ActivityLog.track).

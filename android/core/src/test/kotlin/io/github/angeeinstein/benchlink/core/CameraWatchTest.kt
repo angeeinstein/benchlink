@@ -190,4 +190,17 @@ class CameraWatchTest {
         assertTrue("crop" !in props && "count" !in props)
         assertTrue(actions.none { it["name"]!!.jsonPrimitive.content == "wait_for_change" })
     }
+
+    /** A camera that takes the picture otherwise than asked: said with what it did, and its brightness as it really came. */
+    @Test fun aPictureNotExposedAsAskedIsSaid() {
+        val h = ByHand(0.1, 50, -6.0)
+        assertNull(h.warning(0.099, 50))
+        assertNull(h.warning(null, null), "a camera that reports nothing")
+        val w = h.warning(19.98, 19)!!
+        assertTrue("19.98" in w || "20" in w, w)
+        assertTrue("ISO 19" in w && "0.1 ms and ISO 50" in w, w)
+        assertEquals(-6 + Math.log(19.98 * 19 / 5) / Math.log(2.0), h.offEv(19.98, 19)!!, 0.001)
+        assertEquals(-6.0, h.offEv(null, null))
+        assertNull(ByHand(0.1, 50, null).offEv(1.0, 50))
+    }
 }
