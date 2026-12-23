@@ -229,7 +229,7 @@ before.
 - **Without a choice of the owner, an action has the loosest level the device allows** (its
   `access_min`, else its `access`): AI agents are free by default, also with the camera and the
   microphone (docs/DEVICE_MODEL.md section 4), while what the device keeps stricter stays (a power
-  supply's limits ask first, a reset is dashboard only, calibration is off).
+  supply's limits ask first, calibration is off).
 - `emergency_stop` is always `"normal"`, whatever the manifest says.
 - An unknown value is treated as `"dashboard"`: a newer level may be stricter, so the model is
   refused while a person can still use the action.
@@ -657,7 +657,9 @@ device                                  hub
 5. On `request`: run the action, send `response` with the same `id`. Keep responses under
    48 KiB so chunking is never needed.
 6. Implement `emergency_stop`. Put the hardware into its safe state **also on connection loss**:
-   the hub cannot do that for you.
+   the hub cannot do that for you. Exception: a device that supervises what it does by itself (a
+   charger or a program that ends safely without the hub) may go on. It must then say so in its
+   manifest's `description`: what goes on, and what ends it.
 7. Answer unknown message types with `error` / `unknown_type`; ignore unknown fields.
 8. Reconnect with backoff as in section 6.
 9. Optional: mark protected actions with `access` (section 3.1), report limit hits and trips as

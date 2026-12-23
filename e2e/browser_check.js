@@ -189,6 +189,19 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the panel never asked for a confirmation", dialogs === 0, String(dialogs));
     await sw.click();
     check("browser: the switch turns the output off", await until(async () => (await status()).enabled === false));
+    // the supply no longer answers its controller: unknown is shown as unknown, not as the last state
+    await api("set_output", { voltage_v: 3.3, enabled: true });
+    await until(async () => (await sw.textContent()) === "ON", 15000);
+    await api("set_link", { answers: false });
+    const mode = panel.locator(".mode");
+    check("browser: a supply that does not answer shows no ON/OFF, no mode and no setpoints",
+      await until(async () => (await sw.textContent()) === "–" && (await mode.textContent()) === "–" && (await vNum.inputValue()) === "" && (await panel.textContent()).includes("values not known"), 8000) && !(await sw.isEnabled()),
+      `${await sw.textContent()} ${await mode.textContent()} "${await vNum.inputValue()}"`);
+    await page.locator(".devhead .stop").click();
+    check("browser: a stop that the supply does not confirm is shown as failed", await until(async () => (await page.locator(".devhead").textContent()).includes("Stop FAILED"), 8000), await page.locator(".devhead").textContent());
+    if (process.env.BENCHLINK_SCREENSHOTS) await page.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/unknown.png` });
+    await api("set_link", { answers: true });
+    check("browser: ...and with the next real value everything is back", await until(async () => (await sw.textContent()) === "OFF" && (await mode.textContent()) === "OFF" && (await vNum.inputValue()) === "3.30", 8000), `${await sw.textContent()} "${await vNum.inputValue()}"`);
     check("browser: the device page shows no bench-only panels", (await page.locator('.devpage .panels [data-panel="picture"], .devpage .panels [data-panel="action"], .devpage .panels [data-panel="readouts"]').count()) === 0);
     // bench: build one in the app, use it, reload it (a tall window: the frame is dragged further down)
     await page.setViewportSize({ width: 1280, height: 1100 });

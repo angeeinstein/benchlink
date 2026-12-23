@@ -39,7 +39,9 @@ The minimum from `PROTOCOL.md`, which the libraries below implement for you:
 3. Answer `ping`, send a `ping` every `ping_interval_s`, reconnect with backoff.
 4. Answer every `request` with a `response` (or chunks for large answers), and errors as `ok: false`.
 5. Run `emergency_stop` at any time, even while another request is running.
-6. **Go to the safe state when the connection is lost**: the hub cannot do that for you.
+6. **Go to the safe state when the connection is lost**: the hub cannot do that for you. Only a
+   device that supervises itself may go on instead, and says so in its description
+   (`PROTOCOL.md` section 8, point 6); with the ESP32 library, leave out `onConnectionLost`.
 
 Optional: access levels and UI hints in the manifest, traits, events with levels, telemetry.
 

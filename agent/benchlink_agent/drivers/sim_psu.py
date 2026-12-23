@@ -21,6 +21,8 @@ agent.toml:
     v_limit = 25          # initial hard limits
     i_limit = 5
     load_ohm = 10         # simulated load
+    stop_latch = true     # a supply that lets AI agents release: after a STOP the output stays off until
+                          # release_stop; that and reset_protection have access "explicit"
     telemetry_period_s = 1
 """
 
@@ -75,8 +77,23 @@ class SimPsuDriver(Driver):
         self.v_set = 0.0
         self.i_set = min(1.0, self.i_max)
         self.tripped: str | None = None
+        # release_stop and reset_protection as explicit actions of their own (docs/traits/README.md)
+        self.stop_latch = bool(o.get("stop_latch", False))
+        self.stopped = False
         self.link = True  # the simulated supply answers
         self.off_pending = False  # an "off" that could not be delivered
+
+    def action_enabled(self, name: str) -> bool:
+        return self.stop_latch if name == "release_stop" else True
+
+    def manifest(self) -> dict:
+        m = super().manifest()
+        if self.stop_latch:
+            for a in m["actions"]:
+                if a["name"] == "reset_protection":
+                    a["access"] = "explicit"
+                    a["description"] = "Clear a tripped protection (e.g. after a short circuit). Only when the user asked for it and the cause is gone. The output stays off."
+        return m
 
     # -- simulation ---------------------------------------------------------------------------
     def _check_protection(self) -> None:
@@ -169,6 +186,10 @@ class SimPsuDriver(Driver):
         if current_a is not None and current_a > self.i_max:
             self.emit_event("setpoint_refused", {"current_a": current_a, "i_max": self.i_max, "message": f"{current_a} A is above the hard limit {self.i_max} A"}, level="warning")
             raise ActionError(f"current {current_a} A is above the hard limit of {self.i_max} A; the limit can only be changed with set_limits")
+        if enabled and self.stopped:
+            raise ActionError("STOP is active: the output stays off until it is released (release_stop)")
+        if enabled and self.tripped and self.stop_latch:
+            raise ActionError(f"protection tripped ({self.tripped}): the output stays off until it is reset (reset_protection)")
         if enabled and self.tripped:
             raise ActionError(f"protection tripped ({self.tripped}): a person must reset it in the dashboard (reset_protection) first")
         if voltage_v is not None:
@@ -242,6 +263,22 @@ class SimPsuDriver(Driver):
         return {"reset": was is not None, "protection": None, "load_still_short": short, "enabled": self.enabled, "message": msg}
 
     @action(
+        "release_stop",
+        "Release a STOP, so the output can be used again. Only when the user asked for it and the reason for the STOP is gone. The output stays off: switching it on is a separate set_output.",
+        mutating=True,
+        access="explicit",
+        confirm=True,
+        ui={"group": "Protection"},
+    )
+    async def release_stop(self):
+        if not self.link:
+            raise ActionError("the supply does not answer: whether its output is off is not known, so the STOP stays active")
+        was, self.stopped = self.stopped, False
+        msg = "STOP released; the output stays off" if was else "no STOP was active"
+        self.emit_event("stop_released", {"message": msg}, clears=["stop_active"])
+        return {"released": was, "enabled": self.enabled, "message": msg}
+
+    @action(
         "calibrate",
         "Calibration of the output. Only on the supply itself (front panel); listed for information.",
         mutating=True,
@@ -278,6 +315,9 @@ class SimPsuDriver(Driver):
 
     @action("emergency_stop", "Switch the output off immediately.", mutating=True)
     async def emergency_stop(self):
+        if self.stop_latch and not self.stopped:
+            self.stopped = True
+            self.emit_event("stop_active", {"message": "STOP: the output stays off until it is released"}, level="warning")
         if not self.link:  # say so: whoever pressed STOP must not think that the output is off
             self.off_pending = True
             raise ActionError("the supply does not answer: whether its output is off is not known, check it")

@@ -318,20 +318,22 @@ def device(m: Mcp, did="mho934"):
 
 
 class PsuAgent(AgentProc):
-    """Agent with one simulated power supply (driver sim_psu)."""
+    """Agent with a simulated power supply (driver sim_psu) and, with latch_key, a second one that lets
+    AI agents release a STOP (psu-latch)."""
 
-    def __init__(self, key: str):
+    def __init__(self, key: str, latch_key: str = ""):
         super().__init__(key, 0)
         ws = HUB.replace("http://", "ws://").replace("https://", "wss://")
         with open(self.cfg, "w") as f:
             f.write(f'[hub]\nurl = "{ws}"\n[logging]\nfile = "{self.dir}/agent.log"\nlevel = "INFO"\n'
                     f'[[device]]\nid = "psu-sim"\ndriver = "sim_psu"\nkey = "{key}"\n'
-                    f'[device.options]\nv_limit = 25\ni_limit = 5\nload_ohm = 10\nnoise = 0\ntelemetry_period_s = 0.5\n')
+                    f'[device.options]\nv_limit = 25\ni_limit = 5\nload_ohm = 10\nnoise = 0\ntelemetry_period_s = 0.5\n'
+                    + (f'[[device]]\nid = "psu-latch"\ndriver = "sim_psu"\nkey = "{latch_key}"\n[device.options]\nstop_latch = true\n' if latch_key else ''))
 
 
 def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
     key = add_device(admin, csrf, "psu-sim", "simulated supply")
-    agent = PsuAgent(key)
+    agent = PsuAgent(key, add_device(admin, csrf, "psu-latch", "supply with a latched STOP"))
     agent.start()
     try:
         check("psu: simulated supply connects", wait_for(lambda: (device(mcp, "psu-sim") or {}).get("online"), 20) is not None, agent.log()[-500:])
@@ -523,9 +525,25 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         acc = {a["name"]: a.get("access", "normal") for a in (det.get("manifest") or {}).get("actions", [])}
         check("psu: the device API (device page) has live values, traits and access levels",
               det.get("telemetry_latest") and "power_output/1" in det["manifest"].get("traits", []) and acc.get("set_limits") == "explicit" and acc.get("reset_protection") == "dashboard", str(acc)[:200])
+        # a supply that lets AI agents release a STOP and reset a protection, each as an action of its own
+        latch = lambda action, args=None, **kw: mcp.tool("call", device_id="psu-latch", action=action, args=args or {}, **kw)  # noqa: E731
+        wait_for(lambda: (device(mcp, "psu-latch") or {}).get("online"), 20)
+        latch("set_output", {"voltage_v": 5, "enabled": True})
+        mcp.tool("emergency_stop", device_id="psu-latch")
+        r = latch("set_output", {"enabled": True})
+        check("psu: after a STOP the output stays off, and the error names the release", r.get("isError") and "release_stop" in text_of(r), text_of(r)[:200])
+        r = latch("release_stop")
+        check("psu: release_stop (explicit) needs confirm: true", r.get("isError") and "confirm: true" in text_of(r), text_of(r)[:200])
+        r = latch("release_stop", confirm=True)
+        check("psu: ...with it an AI agent releases the STOP, and the output is still off", not r.get("isError") and json.loads(text_of(r)).get("enabled") is False, text_of(r)[:200])
+        latch("set_load", {"ohms": 0.1})
+        latch("set_output", {"voltage_v": 5, "enabled": True})
+        r = latch("reset_protection", confirm=True)
+        check("psu: ...and resets a tripped protection, output off as well", not r.get("isError") and json.loads(text_of(r)).get("reset") is True and json.loads(text_of(r)).get("enabled") is False, text_of(r)[:200])
     finally:
         agent.stop()
         delete_device(admin, csrf, "psu-sim")
+        delete_device(admin, csrf, "psu-latch")
 
 
 # -- main --------------------------------------------------------------------------------------------
