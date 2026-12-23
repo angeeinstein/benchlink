@@ -239,7 +239,7 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         tel = await h.wait_for(lambda m: m.get("type") == "telemetry" and any(s["values"].get("out1.on") == 1 for s in m["samples"]), 4)
         s = tel["samples"][-1]
         self.assertGreater(s["t"], time.time() - 60)  # the device took its clock from welcome
-        self.assertEqual(set(s["values"]), {"out1.v", "out1.i", "out1.p", "out1.on", "out1.v_set", "out1.i_set"})
+        self.assertEqual(set(s["values"]), {"out1.v", "out1.i", "out1.p", "out1.on", "out1.v_set", "out1.i_set", "out1.cc"})
 
     async def test_argument_checks(self):
         h = self.hub
@@ -275,7 +275,7 @@ class PowerSupplyTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(1.5)
         live = tele()
         self.assertGreater(len(live), 8)
-        self.assertTrue(all(len(m["samples"]) == 1 and len(m["samples"][0]["values"]) == 6 for m in live[2:]), live[2:4])
+        self.assertTrue(all(len(m["samples"]) == 1 and len(m["samples"][0]["values"]) == 7 for m in live[2:]), live[2:4])
         await h.ws.send(json.dumps({"type": "telemetry_live", "on": False}))
         await asyncio.sleep(0.3)
         n = len(tele())

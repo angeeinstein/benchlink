@@ -88,6 +88,8 @@ export interface ActionSpec {
   access_default?: Access;
   /** The dashboard asks before running it. */
   confirm?: boolean;
+  /** A reading action that the dashboard runs first with the same arguments: its text is in the question. */
+  check_action?: string;
   /** Keep the results in the measurement history although the action is mutating (e.g. a
    *  measurement that also changes the instrument's display). */
   history?: boolean;
@@ -234,6 +236,12 @@ export function validateManifest(raw: unknown): Manifest {
     const ui = sanitizeUi(act.ui);
     if (ui) spec.ui = ui;
     actions.push(spec);
+  }
+  // the check must exist and change nothing: anything else is left out
+  const checks = new Map((m.actions as Record<string, unknown>[]).map((a) => [a?.name, a?.check_action]));
+  for (const spec of actions) {
+    const check = checks.get(spec.name);
+    if (spec.name !== "emergency_stop" && check !== spec.name && actions.some((a) => a.name === check && !a.mutating)) spec.check_action = check as string;
   }
   if (!seen.has("emergency_stop")) throw new ProtocolError("bad_message", "manifest must include the action 'emergency_stop'");
   const manifest: Manifest = {

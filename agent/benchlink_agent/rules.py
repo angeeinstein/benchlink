@@ -142,6 +142,26 @@ def validate_manifest(raw: Any) -> tuple[dict, list[Finding]]:
         if ui:
             spec["ui"] = ui
         actions.append(spec)
+    # the check must exist and change nothing: the hub leaves out anything else
+    checks = {a["name"]: a.get("check_action") for a in raw["actions"] if isinstance(a, dict)}
+    reading = {a["name"] for a in actions if not a["mutating"]}
+    for spec in actions:
+        check = checks.get(spec["name"])
+        if check is None:
+            continue
+        if spec["name"] != "emergency_stop" and isinstance(check, str) and check != spec["name"] and check in reading:
+            spec["check_action"] = check
+        else:
+            findings.append(("note", f"{spec['name']}: check_action {check!r} is not another action that only reads; the hub ignores it"))
+    for spec in actions:
+        props = spec["input_schema"].get("properties")
+        for arg, p in props.items() if isinstance(props, dict) else ():
+            ui = p.get("ui") if isinstance(p, dict) else None
+            if not isinstance(ui, dict) or "options_from" not in ui:
+                continue
+            src = ui["options_from"]
+            if not isinstance(src, dict) or not isinstance(src.get("action"), str) or src["action"] not in reading:
+                findings.append(("note", f"{spec['name']}.{arg}: options_from does not name an action that only reads; the dashboard shows a text field"))
     if "emergency_stop" not in seen:
         raise RuleError("bad_message", "manifest must include the action 'emergency_stop'")
     manifest: dict = {

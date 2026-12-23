@@ -22,6 +22,7 @@ export const PANELS_CSS = `
 .panel{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--card)}
 .panel .ph{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .panel .ph h3{font-size:15px;margin:0}.panel .ph .grow{flex:1}
+.panel .ph .prot:has([data-locked]){order:1;flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px}.panel .guard{margin-top:8px}
 .panel .pmsg{font-size:12px;min-height:1.2em}
 .panel .pmsg.bad{color:var(--bad)}
 .panel.off .sp,.panel.off .sw{opacity:.5}
@@ -159,14 +160,70 @@ const BLP = (() => {
   }
   const jsonOf = (res) => { const j = (res.content || []).find((c) => c.type === "json"); return j ? j.data : null; };
 
-  // Runs an action the way a person in the dashboard does, who may use everything the device offers:
-  // asks first only when the device marks the action confirm.
-  async function run(dev, action, args, opts = {}) {
-    const spec = byName(dev)[action];
-    if (spec && spec.confirm) {
-      const what = (opts.what || action) + (args && Object.keys(args).length ? " " + JSON.stringify(args) : "");
-      if (!confirm("Run " + what + "?")) return { ok: false, cancelled: true, error: "cancelled", content: [], duration_ms: 0 };
+  /** What a device's check says, for the question: its texts, else the text in its data, else the data. */
+  function checkText(res) {
+    const texts = (res.content || []).filter((c) => c.type === "text").map((c) => c.text.trim()).filter(Boolean);
+    const d = jsonOf(res);
+    if (texts.length) return texts.join("\n");
+    if (d && typeof d === "object") return ["text", "message", "summary"].map((k) => d[k]).find((t) => typeof t === "string" && t) || JSON.stringify(d, null, 1).slice(0, 1500);
+    return d == null ? "" : String(d);
+  }
+  /**
+   * Asks before an action that the device marks confirm, or that names a check_action (PROTOCOL.md 3.1):
+   * the device's check runs first with the same arguments and its text is in the question. Returns null
+   * to go ahead, else the result to show: cancelled, or the check's refusal (then nothing was started).
+   */
+  async function ask(dev, spec, args, label) {
+    if (!spec || !(spec.confirm || spec.check_action)) return null;
+    const refused = (error) => ({ ok: false, error, content: [], duration_ms: 0 });
+    const lines = Object.entries(args || {}).map(([k, v]) => human(k) + ": " + (typeof v === "object" ? JSON.stringify(v) : v)).join("\n");
+    const check = spec.check_action && byName(dev)[spec.check_action];
+    let said = "";
+    if (check) {
+      const known = (check.input_schema && check.input_schema.properties) || {};
+      const res = await call(dev, check.name, Object.fromEntries(Object.entries(args || {}).filter(([k]) => k in known)), { history: false });
+      if (!res.ok) return { ...res, error: res.error || "the check failed, nothing was started", refused: true };
+      said = checkText(res);
+      const d = jsonOf(res);
+      if (d && d.ok === false) return { ...refused(said || "the device's check says no"), refused: true };
     }
+    const question = label + "?" + (said || lines ? "\n\n" + (said || lines) : "");
+    return confirm(question) ? null : { ...refused("cancelled"), cancelled: true };
+  }
+
+  /**
+   * The choices for an argument with ui.options_from (PROTOCOL.md 3.1): the entries that a reading action
+   * of the device lists. Null when they cannot be read: the form then keeps its text field. Forms that
+   * ask for the same list within a few seconds share one request.
+   */
+  const lists = new Map(); // device id + action -> { at, promise }
+  async function options(dev, spec) {
+    const from = spec && spec.ui && spec.ui.options_from;
+    if (!from || typeof from !== "object" || Array.isArray(spec.enum)) return null;
+    const src = byName(dev)[from.action];
+    if (!src || src.mutating || (src.access || "normal") === "none" || !dev.online) return null;
+    const key = dev.id + " " + src.name, known = lists.get(key);
+    let promise = known && Date.now() - known.at < 5000 ? known.promise : null;
+    if (!promise) lists.set(key, { at: Date.now(), promise: (promise = call(dev, src.name, {}, { history: false })) });
+    const res = await promise;
+    if (!res.ok) { lists.delete(key); return null; }
+    const data = jsonOf(res), items = from.items ? data && data[from.items] : data;
+    if (!Array.isArray(items)) return null;
+    const out = [];
+    for (const it of items.slice(0, 200)) {
+      const v = it && typeof it === "object" ? it[from.value || "id"] : it;
+      if (typeof v !== "string" && typeof v !== "number") continue;
+      const l = it && typeof it === "object" ? it[from.label || from.value || "id"] : it;
+      out.push({ value: String(v), label: l == null || l === "" ? String(v) : String(l) });
+    }
+    return out;
+  }
+
+  // Runs an action the way a person in the dashboard does, who may use everything the device offers:
+  // asks first only when the device wants it (ask).
+  async function run(dev, action, args, opts = {}) {
+    const no = await ask(dev, byName(dev)[action], args, "Run " + (opts.what || action));
+    if (no) return no;
     return call(dev, action, args, { history: opts.history, timeout_ms: opts.timeout_ms });
   }
 
@@ -551,6 +608,7 @@ const BLP = (() => {
     const subs = new Set();
     // holdUntil: right after the device answered, the hub's newest telemetry may still be from before
     // the change (devices send samples every few seconds); it is not applied for a moment.
+    let lockStale = false;
     let holdUntil = 0, lastTele = "", alertKey = "last_alert" in dev ? keyOf(dev.last_alert) : undefined, wasOnline = dev.online;
     // A supply without an "id" argument has one output: every id (status, telemetry, element key) is
     // that output. With several outputs each id is its own record.
@@ -605,7 +663,12 @@ const BLP = (() => {
           p: o.p_meas ?? (o.v_meas != null && o.i_meas != null ? o.v_meas * o.i_meas : null), mode: o.enabled == null ? null : o.mode || (o.enabled ? "" : "OFF") });
       }
       if (s.limits) m.limits = s.limits;
-      m.protection = s.protection || null;
+      m.protection = s.protection && s.protection !== "unknown" ? s.protection : null;
+      // optional: why the output cannot simply be changed now, whether a STOP is latched, the protection's thresholds
+      m.locked = typeof s.locked === "string" && s.locked ? s.locked : null;
+      m.stopActive = typeof s.stop_active === "boolean" ? s.stop_active : null;
+      m.watchesLock = "locked" in s;
+      for (const o of s.outputs) Object.assign(out(String(o.id ?? "out1")), { ovp: o.ovp_v ?? s.ovp_v ?? null, ocp: o.ocp_a ?? s.ocp_a ?? null });
       m.lastSample = Date.now();
       seeUnknown();
     }
@@ -633,10 +696,15 @@ const BLP = (() => {
         if (g("v_set") !== undefined) x.v_set = g("v_set");
         if (g("i_set") !== undefined) x.i_set = g("i_set");
         // CV or CC from the measured values when the setpoints are known
+        const was = x.mode;
         if (g("on") === null) x.mode = null;
         else if (g("on") === 0 || g("on") === false) x.mode = "OFF";
+        // a device that says it (<output>.cc) knows it better than a guess from the numbers
+        else if (g("on") && g("cc") !== undefined) x.mode = g("cc") === null ? "" : g("cc") ? "CC" : "CV";
         else if (g("on") && x.v != null && x.i != null && x.v_set != null && x.i_set != null) x.mode = x.i >= x.i_set * 0.98 && x.v < x.v_set * 0.98 ? "CC" : "CV";
         else if (g("on") && (x.mode === "OFF" || x.mode === null || x.v === null || x.i === null || x.v_set === null || x.i_set === null)) x.mode = "";
+        // switched on or off by something else: why it is locked may have changed with it
+        if (m.watchesLock && (was === "OFF") !== (x.mode === "OFF")) lockStale = true;
       }
       m.lastSample = Math.min(Date.now(), Date.parse(latest.t) || Date.now());
       seeUnknown();
@@ -677,6 +745,20 @@ const BLP = (() => {
       }
       await m.refresh();
     };
+    m.releaseStop = async (log) => {
+      const res = await run(dev, "release_stop", {}, { what: "release_stop" });
+      if (res.cancelled) return;
+      if (!res.ok) { m.error = res.error; if (log) log("release_stop", {}, res); }
+      else {
+        const d = jsonOf(res);
+        m.error = "";
+        m.note = (d && typeof d.message === "string" && d.message) || "STOP released; the output is still off";
+        m.noteUntil = Date.now() + 20000;
+      }
+      await m.refresh();
+    };
+    // without stop_active in the status it is not known what the lock is: then the button is offered with any
+    m.canRelease = () => !!(m.locked || m.stopActive) && m.stopActive !== false && !!A.release_stop && (A.release_stop.access || "normal") !== "none";
     m.canReset = () => !!(A.reset_protection && (A.reset_protection.access || "normal") !== "none");
     // until the first answer: outputs and last values from the telemetry the page was rendered with
     for (const id of declaredIds(dev)) out(id);
@@ -689,12 +771,13 @@ const BLP = (() => {
       if (d.telemetry_latest) applyTelemetry(d.telemetry_latest);
       // a new warning or alarm (e.g. a tripped protection, which telemetry does not carry): read the status again
       const k = keyOf(d.last_alert);
-      if ((d.online && !was) || (alertKey !== undefined && k !== alertKey)) m.refresh();
+      if ((d.online && !was) || (alertKey !== undefined && k !== alertKey) || lockStale) { lockStale = false; m.refresh(); }
       alertKey = k;
       emit();
     }, null, dev, () => { // every 2 s: gone from the page? else its age ("measured 5 s ago") moves on
       prune();
-      if (!idle()) { emit(); return true; }
+      // a lock can end without an event (a charge that ends): asked again now and then while it is shown
+      if (!idle()) { if (m.locked && dev.online && Date.now() - lastRefresh > 10000) m.refresh(); emit(); return true; }
       dispose();
       return false;
     });
@@ -747,10 +830,19 @@ const BLP = (() => {
   function protectionNode(m, log) {
     const box = el("span", { class: "prot" });
     return { node: box, update: () => {
+      const sig = JSON.stringify([m.protection, m.locked, m.canReset(), m.canRelease()]);
+      if (sig === box.dataset.sig) return; // unchanged: a button stays the same one under a finger
+      box.dataset.sig = sig;
       box.textContent = "";
-      if (!m.protection) return;
-      box.append(el("span", { class: "alert alarm" }, "protection tripped: " + m.protection));
-      if (m.canReset()) box.append(" ", el("button", { type: "button", onclick: () => m.resetProtection(log) }, "Reset protection"));
+      if (m.protection) {
+        box.append(el("span", { class: "alert alarm" }, "protection tripped: " + m.protection));
+        if (m.canReset()) box.append(" ", el("button", { type: "button", onclick: () => m.resetProtection(log) }, "Reset protection"));
+      }
+      // a trip says itself why it is locked, unless a STOP is active as well
+      if ((m.locked && !m.protection) || m.canRelease()) {
+        box.append(el("span", { class: "alert warning", "data-locked": "" }, m.locked || "STOP is active"));
+        if (m.canRelease()) box.append(" ", el("button", { type: "button", onclick: () => m.releaseStop(log) }, "Release STOP"));
+      }
     } };
   }
 
@@ -774,11 +866,13 @@ const BLP = (() => {
         const s = switchFor(m, id, ctx.log);
         const v = readout("Voltage", "V", 3), i = readout("Current", "A", 3), pw = readout("Power", "W", 2);
         const sps = SETPOINTS.filter(([k]) => m.props[k]).map(([k]) => setpointFor(m, id, k, { styleKey: dev.id + "." + id + "." + k, log: ctx.log }));
+        const guard = el("div", { class: "mut small guard", title: "The output switches off above these values" });
         const title = blocks.size || m.multi ? el("div", { style: "font-weight:600;margin-bottom:6px" }, "Output " + id) : null;
         const node = el("div", { class: "pw-out", "data-output": id }, title,
           el("div", { class: "pw-top" }, s.sw.node, s.mode, el("div", { class: "pw-meas" }, v.node, i.node, pw.node)),
-          el("div", { class: "sps" }, ...sps.map((x) => x.sp.node)));
-        const b = { update: () => { const x = m.get(id); s.update(); v.set(x.v); i.set(x.i); pw.set(x.p); i.hot(x.mode === "CC"); for (const q of sps) q.update(); } };
+          el("div", { class: "sps" }, ...sps.map((x) => x.sp.node)), guard);
+        const b = { update: () => { const x = m.get(id);
+          guard.textContent = [x.ovp != null && "OVP " + x.ovp.toFixed(2) + " V", x.ocp != null && "OCP " + x.ocp.toFixed(2) + " A"].filter(Boolean).join(" · "); s.update(); v.set(x.v); i.set(x.i); pw.set(x.p); i.hot(x.mode === "CC"); for (const q of sps) q.update(); } };
         outsBox.append(node); blocks.set(id, b);
         return b;
       }
@@ -1192,7 +1286,7 @@ const BLP = (() => {
   });
 
   // -- action: one action of any device as a small form or a single button, bench only ---------------
-  function field(name, spec, required) {
+  function field(name, spec, required, dev) {
     const ui = spec.ui || {}, unit = ui.unit || "";
     const short = unit && name.toLowerCase().endsWith("_" + unit.toLowerCase()) ? name.slice(0, -unit.length - 1) : name;
     const label = el("label", { title: spec.description || "" }, human(short) + (unit ? " (" + unit + ")" : "") + (required ? " *" : ""));
@@ -1217,7 +1311,20 @@ const BLP = (() => {
     }
     input.dataset.name = name;
     label.append(input);
-    return { label, input };
+    const f = { label, input };
+    // choices that come from the device: a list in place of the field once they are known
+    if (ui.options_from) options(dev, spec).then((list) => {
+      if (!list || !list.length) return;
+      const was = f.input.value, sel = el("select", {}, el("option", { value: "" }, "—"));
+      for (const o of list) sel.append(el("option", { value: o.value, title: o.value, selected: o.value === was }, o.label));
+      if (was && !list.some((o) => o.value === was)) sel.append(el("option", { value: was, selected: true }, was));
+      const num = spec.type === "number" || spec.type === "integer";
+      sel.read = () => (sel.value === "" ? undefined : num ? Number(sel.value) : sel.value);
+      sel.dataset.name = name;
+      f.input.replaceWith(sel);
+      f.input = sel;
+    });
+    return f;
   }
   function resultNode(res) {
     const box = el("div", { class: "actres" });
@@ -1243,7 +1350,7 @@ const BLP = (() => {
     render(dev, p) {
       const a = byName(dev)[p.key];
       const schema = (a && a.input_schema) || {}, req = new Set(schema.required || []);
-      const fields = Object.entries(schema.properties || {}).map(([n, s]) => field(n, s, req.has(n)));
+      const fields = Object.entries(schema.properties || {}).map(([n, s]) => field(n, s, req.has(n), dev));
       // without arguments the button is the action itself ("Stop", "Single"); with them: "Run"
       const label = fields.length ? "Run" : p.title;
       const btn = el("button", { type: "button", class: a && a.mutating ? "" : "primary" }, label);
@@ -1276,6 +1383,6 @@ const BLP = (() => {
     },
   });
 
-  return { register, panelsFor, render, preview, covers, call, run, live, stream, isLive: (id) => !!(streams.get(id) || {}).fresh, setCsrf: (t) => { if (t) pageCsrf = t; }, powerModel, isPower, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap, controlsOf };
+  return { register, panelsFor, render, preview, covers, call, run, ask, options, live, stream, isLive: (id) => !!(streams.get(id) || {}).fresh, setCsrf: (t) => { if (t) pageCsrf = t; }, powerModel, isPower, widgets: { onOff, setpoint, knob, readout }, el, decimals, snap, controlsOf };
 })();
 `;

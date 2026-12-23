@@ -20,14 +20,11 @@ const accessOf = (a: ActionSpec): Access => a.access ?? "normal";
 
 /**
  * Runs an action as a person in the dashboard, who may run everything the device offers
- * (docs/DEVICE_MODEL.md section 4): it asks first only where the device marks an action confirm.
+ * (docs/DEVICE_MODEL.md section 4): it asks first only where the device wants it (confirm, check_action).
  */
-async function run(device: string, a: ActionSpec, args: Record<string, unknown>, opts: { history?: boolean } = {}): Promise<CallResult> {
-  if (a.confirm) {
-    const what = argsText(args);
-    if (!confirm(`Run “${a.ui?.label ?? human(a.name)}” on ${device}?` + (what ? `\n\n${what.split(", ").join("\n")}` : ""))) return { ok: false, cancelled: true, error: "cancelled" };
-  }
-  return api.call(device, a.name, args, { history: opts.history });
+async function run(device: string, a: ActionSpec, args: Record<string, unknown>, opts: { history?: boolean; actions?: ActionSpec[] } = {}): Promise<CallResult & { refused?: boolean }> {
+  const no = await BLP.ask({ id: device, csrf: api.csrf(), actions: opts.actions ?? [a] }, a, args, `Run “${a.ui?.label ?? human(a.name)}” on ${device}`);
+  return no ?? api.call(device, a.name, args, { history: opts.history });
 }
 
 export function DevicePage({ id }: { id: string }) {
@@ -350,7 +347,7 @@ function Actions({ id, actions, covered, online, readOnly, onRun }: { id: string
         return (
           <details class="group" open={!inPanel}>
             <summary>{g} <span class="mut">({list.length}){inPanel ? " · also in Controls" : ""}</span></summary>
-            {list.map((a) => <ActionForm key={a.name + " " + JSON.stringify(a.input_schema ?? {})} id={id} a={a} online={online} readOnly={readOnly} onRun={onRun} />)}
+            {list.map((a) => <ActionForm key={a.name + " " + JSON.stringify(a.input_schema ?? {})} id={id} a={a} actions={actions} online={online} readOnly={readOnly} onRun={onRun} />)}
           </details>
         );
       })}
@@ -368,7 +365,7 @@ function fieldValue(f: Field, raw: string | boolean | undefined): unknown {
   if (t === "object" || t === "array") return JSON.parse(raw as string);
   return raw;
 }
-function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionSpec; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult, inline?: boolean) => void }) {
+function ActionForm({ id, a, actions, online, readOnly, onRun }: { id: string; a: ActionSpec; actions: ActionSpec[]; online: boolean; readOnly: boolean; onRun: (a: ActionSpec, args: unknown, res: CallResult, inline?: boolean) => void }) {
   const props = Object.entries(a.input_schema?.properties ?? {});
   const req = new Set(a.input_schema?.required ?? []);
   const fields: Field[] = props.map(([name, spec]) => ({ name, spec, required: req.has(name) }));
@@ -381,6 +378,12 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
     // objects and arrays are edited as JSON text; other defaults are kept as they are
     return [f.name, d === undefined ? undefined : typeof d === "object" && d !== null ? JSON.stringify(d) : (d as string)];
   })));
+  // choices that come from the device (ui.options_from); without them the field stays a text field
+  const [lists, setLists] = useState<Record<string, { value: string; label: string }[]>>({});
+  const loadList = (f: Field) => BLP.options({ id, csrf: api.csrf(), online, actions }, f.spec).then((list) => {
+    if (list?.length) setLists((x) => (JSON.stringify(x[f.name]) === JSON.stringify(list) ? x : { ...x, [f.name]: list }));
+  });
+  useEffect(() => { if (online) for (const f of fields) if (f.spec.ui?.options_from) loadList(f); }, [online]);
   const [busy, setBusy] = useState(false);
   const [inline, setInline] = useState<CallResult | null>(null);
   const access = accessOf(a);
@@ -394,12 +397,13 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
     }
     setBusy(true);
     try {
-      const res = await run(id, a, args);
+      const res = await run(id, a, args, { actions });
       if (res.cancelled) return;
       // the answer shows next to the button (e.g. whether a reset worked); a readout only there, the
       // others also in Output; the history still learns of a new reading
       setInline(res);
-      onRun(a, args, res, a.ui?.widget === "readout");
+      // a check that refused: the action itself never ran, so nothing for Output or the history
+      if (!res.refused) onRun(a, args, res, a.ui?.widget === "readout");
     } finally { setBusy(false); }
   }
   const set = (n: string, v: string | boolean | undefined) => setVals((x) => ({ ...x, [n]: v }));
@@ -421,7 +425,16 @@ function ActionForm({ id, a, online, readOnly, onRun }: { id: string; a: ActionS
             const v = vals[f.name];
             let input;
             if (Array.isArray(f.spec.enum)) input = <select value={(v as string) ?? ""} onChange={(e) => set(f.name, (e.target as HTMLSelectElement).value)}>{!f.required && f.spec.default === undefined && <option value="">—</option>}{f.spec.enum.map((o) => <option value={JSON.stringify(o)}>{String(o)}</option>)}</select>;
-            else if (f.spec.type === "boolean") input = <select value={v === undefined ? "" : String(v)} onChange={(e) => { const x = (e.target as HTMLSelectElement).value; set(f.name, x === "" ? undefined : x); }}><option value="">—</option><option value="true">yes</option><option value="false">no</option></select>;
+            else if (lists[f.name]) {
+              const list = lists[f.name], cur = v === undefined ? "" : String(v);
+              input = (
+                <select value={cur} required={f.required} onFocus={() => loadList(f)} onChange={(e) => set(f.name, (e.target as HTMLSelectElement).value || undefined)}>
+                  <option value="">{f.required ? "choose…" : "—"}</option>
+                  {list.map((o) => <option value={o.value} title={o.value}>{o.label}</option>)}
+                  {cur && !list.some((o) => o.value === cur) && <option value={cur}>{cur}</option>}
+                </select>
+              );
+            } else if (f.spec.type === "boolean") input = <select value={v === undefined ? "" : String(v)} onChange={(e) => { const x = (e.target as HTMLSelectElement).value; set(f.name, x === "" ? undefined : x); }}><option value="">—</option><option value="true">yes</option><option value="false">no</option></select>;
             else if (f.spec.type === "number" || f.spec.type === "integer") {
               const slider = ui.widget === "slider" && f.spec.minimum != null && f.spec.maximum != null;
               input = (

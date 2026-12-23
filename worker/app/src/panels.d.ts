@@ -24,6 +24,11 @@ declare module "virtual:panels" {
     live(id: string, cb: (d: any) => void, owner?: Element | null, dev?: { id: string; csrf: string }): () => void;
     /** Live values (PROTOCOL.md 3.12): cb on every new sample while the tab is visible; returns the stop. */
     stream(dev: { id: string; csrf: string }, cb: (t: { t: string; values: Record<string, number | null> }) => void): () => void;
+    /** Asks before an action the device marks confirm or gives a check_action (which runs first): null to
+     *  go ahead, else the result to show (cancelled, or the check's refusal: refused). */
+    ask(dev: { id: string; csrf: string; actions: unknown[] }, spec: unknown, args: Record<string, unknown>, label: string): Promise<(import("./api").CallResult & { refused?: boolean }) | null>;
+    /** The choices of an argument with ui.options_from; null: not known, keep a text field. */
+    options(dev: { id: string; csrf: string; online: boolean; actions: unknown[] }, spec: unknown): Promise<{ value: string; label: string }[] | null>;
     isPower(dev: PanelDev): boolean;
     powerModel(dev: PanelDev): { onIds(fn: () => void): void };
     controlsOf(dev: PanelDev): Panel[];

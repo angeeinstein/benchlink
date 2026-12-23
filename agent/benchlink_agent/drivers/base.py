@@ -29,6 +29,8 @@ class ActionSpec:
     history: bool = False
     #: It may run beside another action (a long wait): the hub sends it at once (PROTOCOL.md section 3.4).
     concurrent: bool = False
+    #: A reading action that the dashboard runs first with the same arguments; its text is in the question.
+    check_action: str | None = None
     #: What the action uses (camera, microphone, sensors, location): the owner sets access per category.
     category: str | None = None
 
@@ -50,6 +52,8 @@ class ActionSpec:
             entry["history"] = True
         if self.concurrent:
             entry["concurrent"] = True
+        if self.check_action:
+            entry["check_action"] = self.check_action
         if self.category:
             entry["category"] = self.category
         if self.ui:
@@ -72,6 +76,7 @@ def action(
     history: bool = False,
     category: str | None = None,
     concurrent: bool = False,
+    check_action: str | None = None,
 ):
     """Decorator marking a driver method as a manifest action.
 
@@ -86,6 +91,8 @@ def action(
     access "explicit", access_min "normal" for its free mode).
     category: what the action uses ("camera", "microphone", "sensors", "location"); without it, the
     driver's own `category`. The owner sets access per category in the dashboard.
+    check_action: the name of a reading action with the same arguments. The dashboard runs it first and
+    shows its text in the question; when it fails, the action is not offered.
     concurrent: it may run beside another action, e.g. one that waits for minutes. Its method must
     not use an instrument connection in the middle of what another action does there.
     """
@@ -108,6 +115,7 @@ def action(
             history=history,
             category=category,
             concurrent=concurrent,
+            check_action=check_action,
         )
         return fn
 

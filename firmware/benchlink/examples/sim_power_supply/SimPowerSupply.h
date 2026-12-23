@@ -68,6 +68,50 @@ class SimPowerSupply {
         .number("timeout_s", 0.1, 280, "s", "Longest wait")
         .handler([this](benchlink::Args& a, benchlink::Reply& r) { waits_.push_back({r.defer(), clock_(), (uint32_t)(a.number("timeout_s", 20) * 1000)}); });
 
+    // a list from the device, and an action with a check before it: the dashboard shows the names, and
+    // asks with the text of check_preset
+    bl.action("list_presets", "The stored presets: id, name, voltage and current limit.")
+        .ui("Presets")
+        .order(0)
+        .handler([](benchlink::Args&, benchlink::Reply& r) {
+          JsonArray list = r.json()["presets"].to<JsonArray>();
+          for (const Preset& p : presets()) {
+            JsonObject o = list.add<JsonObject>();
+            o["id"] = p.id;
+            o["name"] = p.name;
+            o["voltage_v"] = p.v;
+            o["current_a"] = p.i;
+          }
+        });
+
+    bl.action("check_preset", "What recall_preset would set, or why it is refused. Changes nothing.")
+        .ui("Presets")
+        .order(1)
+        .string("preset", 32, "Id of the preset, from list_presets").optionsFrom("list_presets", "presets").required()
+        .handler([this](benchlink::Args& a, benchlink::Reply& r) {
+          const Preset* p = preset(a, r);
+          if (!p) return;
+          char text[120];
+          snprintf(text, sizeof text, "%s: sets %.2f V and at most %.2f A. The output is %s.", p->name, p->v, p->i,
+                   enabled_ ? "ON and changes at once" : "off and stays off");
+          r.text(text);
+        });
+
+    bl.action("recall_preset", "Take over the setpoints of a preset. The output stays as it is, on or off.")
+        .mutating()
+        .confirm()
+        .checkAction("check_preset")
+        .ui("Presets")
+        .order(2)
+        .string("preset", 32, "Id of the preset, from list_presets").optionsFrom("list_presets", "presets").required()
+        .handler([this](benchlink::Args& a, benchlink::Reply& r) {
+          if (!link_) return (void)r.error("the supply does not answer: nothing was changed");
+          const Preset* p = preset(a, r);
+          if (!p) return;
+          vSet_ = p->v, iSet_ = p->i;
+          status(r.json());
+        });
+
     bl.action("get_limits", "Hard limits enforced by the supply on every setpoint, and the hardware maximum.")
         .ui("Limits")
         .order(0)
@@ -138,6 +182,9 @@ class SimPowerSupply {
     bl.telemetry("out1.v_set", "V", "Voltage setpoint").every(1000, [this] { return known(vSet_); });
     bl.telemetry("out1.i_set", "A", "Current limit").every(1000, [this] { return known(iSet_); });
 
+    // optional: without it the dashboard guesses CV or CC from the numbers
+    bl.telemetry("out1.cc", nullptr, "Constant current").every(1000, [this] { return known(measure().mode[1] == 'C' ? 1.0 : 0.0); });
+
     // A real supply is asked whether its output is off before the stop is answered. When it does not
     // answer, the library reports that by itself: nobody is told that the stop worked.
     bl.onEmergencyStop([this](benchlink::Reply& r) {
@@ -175,6 +222,28 @@ class SimPowerSupply {
   bool outputOn() const { return enabled_; }
 
  private:
+  struct Preset {
+    const char *id, *name;
+    double v, i;
+  };
+  static const std::vector<Preset>& presets() {  // the last one is above the default limits on purpose
+    static const std::vector<Preset> list = {{"p1", "USB, 5 V", 5, 1}, {"p2", "Car battery, 13.8 V", 13.8, 3}, {"p3", "Motor, 48 V", 48, 4}};
+    return list;
+  }
+
+  /** The preset that was asked for, or null after an error answer. */
+  const Preset* preset(benchlink::Args& a, benchlink::Reply& r) {
+    std::string id = a.string("preset");
+    for (const Preset& p : presets()) {
+      if (id != p.id) continue;
+      if (p.v <= vMax_ && p.i <= iMax_) return &p;
+      char msg[160];
+      snprintf(msg, sizeof msg, "%s: %g V, %g A is above the hard limits of %g V, %g A", p.name, p.v, p.i, vMax_, iMax_);
+      return r.error(msg), nullptr;
+    }
+    return r.error("there is no such preset (see list_presets)"), nullptr;
+  }
+
   struct Meas {
     double v, i;
     const char* mode;
@@ -231,6 +300,10 @@ class SimPowerSupply {
 
   void status(JsonObject d) {
     Meas m = measure();
+    // optional, for the panel: why the output cannot simply be changed now
+    if (!link_) d["locked"] = "The supply does not answer.";
+    else if (tripped_) d["locked"] = "Reset the protection, then switch the output on.";
+    else d["locked"] = nullptr;
     if (!link_) {
       JsonObject o = d["outputs"].to<JsonArray>().add<JsonObject>();
       o["id"] = "out1";

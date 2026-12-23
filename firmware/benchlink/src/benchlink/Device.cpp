@@ -133,6 +133,7 @@ ActionBuilder& ActionBuilder::uses(const char* argument, const char* category) {
 ActionBuilder& ActionBuilder::history(bool h) { return spec().history = h, *this; }
 ActionBuilder& ActionBuilder::concurrent(bool c) { return spec().concurrent = c, *this; }
 ActionBuilder& ActionBuilder::confirm(bool c) { return spec().confirm = c, *this; }
+ActionBuilder& ActionBuilder::checkAction(const char* name) { return spec().checkAction = name ? name : "", *this; }
 ActionBuilder& ActionBuilder::ui(const char* group, const char* widget) {
   spec().uiGroup = group ? group : "";
   spec().uiWidget = widget ? widget : "";
@@ -207,6 +208,11 @@ ActionBuilder& ActionBuilder::array(const char* name, const char* schemaJson) {
 ActionBuilder& ActionBuilder::required() { return last().required = true, *this; }
 ActionBuilder& ActionBuilder::widget(const char* w) { return last().widget = w ? w : "", *this; }
 ActionBuilder& ActionBuilder::step(double s) { return last().step = s, *this; }
+ActionBuilder& ActionBuilder::optionsFrom(const char* action, const char* items, const char* value, const char* label) {
+  ArgSpec& a = last();
+  a.optAction = action, a.optItems = items, a.optValue = value, a.optLabel = label;
+  return *this;
+}
 ActionBuilder& ActionBuilder::channel(const char* c) { return last().channel = c ? c : "", *this; }
 ActionBuilder& ActionBuilder::handler(Handler h) { return spec().handler = std::move(h), *this; }
 ActionBuilder& ActionBuilder::onCancel(CancelHandler h) { return spec().onCancel = std::move(h), *this; }
@@ -354,12 +360,19 @@ static void buildArg(JsonObject props, const ArgSpec& a) {
     JsonArray e = p["enum"].to<JsonArray>();
     for (const std::string& c : a.choices) e.add(c);
   }
-  if (!a.widget.empty() || !a.unit.empty() || a.step > 0 || !a.channel.empty()) {
+  if (!a.widget.empty() || !a.unit.empty() || a.step > 0 || !a.channel.empty() || !a.optAction.empty()) {
     JsonObject ui = p["ui"].to<JsonObject>();
     if (!a.widget.empty()) ui["widget"] = a.widget;
     if (!a.unit.empty()) ui["unit"] = a.unit;
     if (a.step > 0) ui["step"] = a.step;
     if (!a.channel.empty()) ui["channel"] = a.channel;
+    if (!a.optAction.empty()) {
+      JsonObject from = ui["options_from"].to<JsonObject>();
+      from["action"] = a.optAction;
+      from["items"] = a.optItems;
+      from["value"] = a.optValue;
+      from["label"] = a.optLabel;
+    }
   }
 }
 
@@ -405,6 +418,7 @@ void Device::fillManifest(JsonObject m) const {
     if (a.confirm) o["confirm"] = true;
     if (a.history) o["history"] = true;
     if (a.concurrent) o["concurrent"] = true;
+    if (!a.checkAction.empty()) o["check_action"] = a.checkAction;
     if (!a.category.empty()) o["category"] = a.category;
     for (const auto& u : a.uses) o["uses"][u.first] = u.second;
     if (!a.uiGroup.empty() || !a.uiWidget.empty() || !a.uiUnit.empty() || !a.uiLabel.empty() || a.hasOrder) {

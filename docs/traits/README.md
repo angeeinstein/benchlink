@@ -29,6 +29,16 @@ power-supply firmware should follow the same names.
   measured values and `mode`, in the status as in the telemetry. Never the last value, never 0: the
   dashboard then shows "–" instead of ON or OFF.
 
+Optional, shown in the dashboard's panel when the device sends it:
+
+- `locked` in the status: one sentence that says why the output cannot simply be changed now (a STOP is
+  active, a charge controls the output, the front panel is in use), or `null`. With it, `stop_active`
+  (true or false): the panel then offers **Release STOP** only for a STOP. Without `stop_active` it is
+  offered whenever `locked` is set and the device has `release_stop`.
+- `ovp_v` and `ocp_a` (in the output's entry or in the status): the protection's thresholds.
+- Telemetry `<output>.cc`: 1 in constant current, 0 in constant voltage. Without it the panel guesses
+  from the measured values and the setpoints.
+
 Optional actions, for a device that keeps the output off after a protection trip or a STOP:
 
 | Action | Access | Arguments | Result |

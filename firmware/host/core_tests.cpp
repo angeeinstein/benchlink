@@ -284,6 +284,7 @@ int main() {
     bl.outputs(false);
     bl.action("run", "x").array("steps", steps).required().object("options", R"({"type":"object"})").handler([](Args&, Reply&) {});
     bl.action("capture", "x").access(Access::Explicit).accessMin(Access::Normal).category("camera").uses("audio", "microphone").history().handler([](Args&, Reply&) {});
+    bl.action("start", "x").mutating().checkAction("plain").string("battery").optionsFrom("list", "batteries").handler([](Args&, Reply&) {});
     bl.action("plain", "x").accessMin(Access::Dashboard).handler([](Args&, Reply&) {});  // not looser: left out
     CHECK(bl.begin());
     std::string text = bl.manifestJson();
@@ -293,7 +294,10 @@ int main() {
     CHECK(m["outputs"] == false && std::string(m["actions"][0]["input_schema"]["required"][0] | "") == "steps");
     JsonObject c = m["actions"][1];
     CHECK(std::string(c["access_min"] | "") == "normal" && std::string(c["category"] | "") == "camera" && c["history"] == true && std::string(c["uses"]["audio"] | "") == "microphone");
-    CHECK(m["actions"][2]["access_min"].isNull() && m["actions"][2]["history"].isNull() && m["actions"][2]["category"].isNull());
+    CHECK(m["actions"][3]["access_min"].isNull() && m["actions"][3]["history"].isNull() && m["actions"][3]["category"].isNull() && m["actions"][3]["check_action"].isNull());
+    JsonObject from = m["actions"][2]["input_schema"]["properties"]["battery"]["ui"]["options_from"];
+    CHECK(std::string(m["actions"][2]["check_action"] | "") == "plain" && std::string(from["action"] | "") == "list" && std::string(from["items"] | "") == "batteries" &&
+          std::string(from["value"] | "") == "id" && std::string(from["label"] | "") == "name");
   }
   for (const char* bad : {"not json", "{\"type\":\"object\"}", "[]"}) {
     Device bl(p);

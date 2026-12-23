@@ -575,6 +575,57 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: ...and it stays in the device's activity", (await devPage.locator("#recent").textContent()).includes("Setpoint refused"));
     await devPage.close();
   }
+  // The optional parts of the power panel, a question with the device's own check, choices from the device
+  const latch = process.env.BENCHLINK_LATCH_DEVICE;
+  if (latch) {
+    const until = async (fn, ms = 8000) => { for (let t = 0; t < ms; t += 200) { if (await fn()) return true; await page.waitForTimeout(200); } return false; };
+    const call = (action, args = {}) => page.evaluate(async ([id, action, args]) => {
+      const { csrf } = await (await fetch("/dashboard/api/me")).json();
+      return (await fetch("/dashboard/api/call", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ device_id: id, action, args, history: false, confirmed: true }) })).json();
+    }, [latch, action, args]);
+    const state = async () => (await call("get_status")).content[0].data;
+    await until(async () => (await (await ctx.request.get(`${HUB}/dashboard/api/devices?id=${latch}`)).json())[0]?.online, 20000);
+    await page.goto(`${HUB}/app/devices/${latch}`);
+    const panel = page.locator('.devpage [data-panel="power_output"]');
+    await panel.waitFor();
+    check("browser: OVP and OCP show next to the setpoints", await until(async () => (await panel.textContent()).includes("OVP 62.00 V · OCP 25.00 A")), await panel.textContent());
+    check("browser: ...and nothing about a lock while there is none", (await panel.locator("[data-locked]").count()) === 0 && (await panel.locator("button", { hasText: "Release STOP" }).count()) === 0);
+    // 10 ohm, 5 V, 0.499 A: nearly the current limit, so a guess from the numbers says CC; the device says CV
+    await call("set_load", { ohms: 10 });
+    await call("set_output", { voltage_v: 4.99, current_a: 0.5, enabled: true });
+    check("browser: CV or CC is what the device says", await until(async () => (await panel.locator(".mode").textContent()) === "CV"), await panel.textContent());
+    await call("set_output", { current_a: 0.2 });
+    check("browser: ...and follows it", await until(async () => (await panel.locator(".mode").textContent()) === "CC"), await panel.textContent());
+    await page.locator(".devhead button.stop").click();
+    const release = panel.locator("button", { hasText: "Release STOP" });
+    check("browser: after a STOP the panel says why the output is locked and offers Release STOP", await until(async () => (await release.count()) === 1 && (await panel.locator("[data-locked]").textContent()).includes("STOP is active")), await panel.textContent());
+    if (process.env.BENCHLINK_SCREENSHOTS) await panel.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/locked.png` });
+    page.once("dialog", (d) => d.accept());
+    await release.click();
+    check("browser: ...which releases it; the output stays off", await until(async () => (await panel.locator("[data-locked]").count()) === 0 && (await release.count()) === 0) && (await state()).outputs[0].enabled === false, await panel.textContent());
+    check("browser: ...and the panel says so", (await panel.textContent()).includes("STOP released"), await panel.textContent());
+    // choices from the device: names in the list, the id is sent
+    const form = page.locator('form[data-action="recall_preset"]');
+    const list = form.locator('[data-name="preset"] select');
+    check("browser: an argument with options_from offers the device's names", await until(async () => (await list.count()) === 1 && (await list.locator("option").allTextContents()).join("|") === "choose…|USB, 5 V|Car battery, 13.8 V|Motor, 48 V"), await form.textContent());
+    let asked = "";
+    const cancel = (d) => { asked = d.message(); d.dismiss(); };
+    page.on("dialog", cancel);
+    await list.selectOption({ label: "USB, 5 V" });
+    await form.locator("button[type=submit]").click();
+    check("browser: the question shows the device's own check", await until(async () => asked.includes("USB, 5 V: sets 5.00 V and at most 1.00 A. The output is off")), asked);
+    check("browser: ...and No changes nothing", (await state()).outputs[0].v_set === 4.99);
+    asked = "";
+    await list.selectOption({ label: "Motor, 48 V" });
+    await form.locator("button[type=submit]").click();
+    check("browser: a check that refuses is shown, and nothing is asked or started", await until(async () => (await form.textContent()).includes("above the hard limits")) && asked === "" && (await state()).outputs[0].v_set === 4.99, asked + " " + await form.textContent());
+    if (process.env.BENCHLINK_SCREENSHOTS) await form.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/check.png` });
+    page.off("dialog", cancel);
+    page.once("dialog", (d) => d.accept());
+    await list.selectOption({ label: "Car battery, 13.8 V" });
+    await form.locator("button[type=submit]").click();
+    check("browser: ...Yes runs it with the id", await until(async () => (await state()).outputs[0].v_set === 13.8));
+  }
   // App update card: a stand-in for the Android app's dashboard-only app_update (e2e/update_standin.py)
   const upd = process.env.BENCHLINK_UPDATE_DEVICE;
   if (upd) {

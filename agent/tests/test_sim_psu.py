@@ -179,6 +179,23 @@ class TelemetryLinkTest(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(s["t"], time.time(), delta=2)
         self.assertEqual(set(s["values"]), {"out1.v", "out1.i", "out1.p", "out1.on", "out1.v_set", "out1.i_set"})
 
+    async def test_presets_with_a_check_before_them(self):
+        await self.start({})
+        spec = {a["name"]: a for a in self.hub.hellos[0]["manifest"]["actions"]}
+        self.assertEqual(spec["recall_preset"]["check_action"], "check_preset")
+        self.assertEqual(spec["recall_preset"]["input_schema"]["properties"]["preset"]["ui"]["options_from"]["action"], "list_presets")
+        await self.hub.request("c", "check_preset", {"preset": "p1"})
+        self.assertIn("sets 5.00 V and at most 1.00 A", (await self.hub.response("c", 2))["content"][0]["text"])
+        self.assertEqual(self.driver.v_set, 0.0)
+        await self.hub.request("r", "recall_preset", {"preset": "p1"})
+        self.assertTrue((await self.hub.response("r", 2))["ok"])
+        self.assertEqual((self.driver.v_set, self.driver.i_set, self.driver.enabled), (5.0, 1.0, False))
+        for i, name in enumerate(("check_preset", "recall_preset")):
+            await self.hub.request(f"x{i}", name, {"preset": "p3"})
+            r = await self.hub.response(f"x{i}", 2)
+            self.assertFalse(r["ok"])
+            self.assertIn("above the hard limits", r["error"])
+
     async def test_a_concurrent_wait_holds_up_nothing(self):
         await self.start({})
         spec = {a["name"]: a for a in self.hub.hellos[0]["manifest"]["actions"]}

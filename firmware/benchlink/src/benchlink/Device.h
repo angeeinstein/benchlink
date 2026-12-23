@@ -19,7 +19,7 @@
 namespace benchlink {
 
 /** Who may run an action (PROTOCOL.md 3.1); enforced by the hub. */
-constexpr const char* kLibraryVersion = "benchlink-esp32/0.7.0";
+constexpr const char* kLibraryVersion = "benchlink-esp32/0.8.0";
 
 enum class Access { Normal, Explicit, Dashboard, None };
 /** Event level (PROTOCOL.md 3.9). */
@@ -103,6 +103,7 @@ using StopHandler = std::function<void(Reply&)>;
 
 struct ArgSpec {
   std::string name, type, description, unit, widget, channel;
+  std::string optAction, optItems, optValue, optLabel;  // optionsFrom()
   std::string schema;  // object and array: the JSON schema as given
   double min = 0, max = 0, step = 0;
   bool hasMin = false, hasMax = false, required = false;
@@ -115,7 +116,7 @@ struct ActionSpec {
   bool mutating = false;
   Access access = Access::Normal, accessMin = Access::None;
   bool confirm = false, history = false, hasAccessMin = false, concurrent = false;
-  std::string category;
+  std::string category, checkAction;
   std::vector<std::pair<std::string, std::string>> uses;
   std::string uiGroup, uiWidget, uiUnit, uiLabel;
   double uiOrder = 0;
@@ -147,6 +148,9 @@ class ActionBuilder {
   ActionBuilder& concurrent(bool c = true);
   /** The dashboard asks before running it. */
   ActionBuilder& confirm(bool c = true);
+  /** The dashboard first runs this action, which only reads, with the same arguments: its text is in the
+   *  question ("4 cells, to 16.80 V at 2.50 A"), and when it answers with an error nothing is started. */
+  ActionBuilder& checkAction(const char* name);
   /** Dashboard hints: section, widget ("readout": show the result inside the action), unit, label, order. */
   ActionBuilder& ui(const char* group, const char* widget = nullptr);
   ActionBuilder& unit(const char* u);
@@ -171,6 +175,10 @@ class ActionBuilder {
   /** The telemetry channel with the argument's current value, so a control on a bench shows it; "{relay}"
    *  in the name stands for the action's argument "relay" ("relay{relay}.on"). */
   ActionBuilder& channel(const char* c);
+  /** Text and numbers: the dashboard offers a list instead of a field. It calls `action`, which only reads
+   *  and needs no arguments, and takes the entries from the list `items` in its JSON answer:
+   *  .string("battery").optionsFrom("list_batteries", "batteries") shows "name" and sends "id". */
+  ActionBuilder& optionsFrom(const char* action, const char* items, const char* value = "id", const char* label = "name");
 
   ActionBuilder& handler(Handler h);
   /** Called when the hub cancels a deferred request of this action (timeout). */

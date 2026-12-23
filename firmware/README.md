@@ -43,7 +43,7 @@ dependencies:
   benchlink:
     git: https://github.com/angeeinstein/benchlink.git
     path: firmware/benchlink
-    version: firmware-v0.7.0   # a tag: a newer library never changes your build unnoticed
+    version: firmware-v0.8.0   # a tag: a newer library never changes your build unnoticed
 ```
 
 Then `PRIV_REQUIRES benchlink` in your component's `CMakeLists.txt`, as below. To move to a newer
@@ -182,6 +182,10 @@ What the library does for you:
   rate. `bl.liveValues(1000)` for values that take long to read, `bl.liveValues(0)` for never faster.
 - **Long waits**: `.concurrent()` on an action that answers late (`r.defer()`) lets everything else go on
   meanwhile; without it the hub sends the next request only after its answer. At most two at a time.
+- **A check before an action**: `.checkAction("check_charge")` on `start_charge`: the dashboard runs the
+  check first with the same arguments and shows its text in the question.
+- **Choices from the device**: `.string("battery").optionsFrom("list_batteries", "batteries")`: a list with
+  the names instead of a text field; the action gets the id.
 - **Who asked**: `r.by().name()` ("Claude", or a person's login) for the device's own log. The hub has
   checked the access already; never decide anything on it.
 - **Answers**: `r.text(...)`, `r.json()["key"] = value`, `r.image(data, len)`, `r.largeText(...)`,

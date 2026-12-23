@@ -5,6 +5,13 @@ pin it with that tag (see `../README.md`, "Use it from another repository"). Ver
 semantic versioning; while it is 0.x a new minor version (0.2.0) may change the API, a patch
 (0.1.1) never does.
 
+## 0.8.0
+
+- `.checkAction("check_charge")`: before the action, the dashboard runs that one with the same arguments
+  and shows its text in the question; when it answers with an error, nothing is started.
+- `.optionsFrom("list_batteries", "batteries")` on an argument: the dashboard offers a list from the device.
+- The simulated supply has presets (both of the above), and sends `locked` and `out1.cc`.
+
 ## 0.7.0
 
 - `benchlink::pair(platform, linkOrCode, name, label, address)` (`benchlink/Pair.h`): the device gets its
