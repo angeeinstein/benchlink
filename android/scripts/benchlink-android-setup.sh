@@ -122,7 +122,7 @@ idn_model() {
   # nc would wait as long as the scope keeps the connection open, so it is ended after 2 s
   # shellcheck disable=SC2016 # for the shell that runs it, on the scope or here
   ask='{ echo "*IDN?"; sleep 2; } | $N 127.0.0.1 $P 2>/dev/null & p=$!; sleep 2; kill $p 2>/dev/null'
-  field2() { tr -d '\r' | sed -n 's/^[^,]\{1,\},\([^,]\{1,\}\),[^,]*,[^,]*$/\1/p' | head -n 1; }
+  field2() { tr -d '\r' | sed -n 's/^[^,]\{1,\},\([^,]\{1,\}\),[^,]*,[^,]*$/\1/p' | head -n 1 | tr -cd 'A-Za-z0-9 ._-' | sed 's/^ *//; s/ *$//'; }
   # shellcheck disable=SC2016 # $N and $P are for the shell on the scope
   model=$($ADB shell 'N=nc; P=5555; command -v nc >/dev/null || N="toybox nc"; '"$ask" 2>/dev/null </dev/null | field2)
   if [ -z "$model" ] && command -v nc >/dev/null 2>&1; then

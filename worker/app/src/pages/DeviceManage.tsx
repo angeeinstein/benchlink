@@ -1,5 +1,5 @@
 // Managing one device: read-only mode, who may run what, its keys (new, revoke) and deleting it.
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type Access, type ActionSpec, type DeviceDetail } from "../api";
 import { NewKey, type NewKeyInfo } from "../components/NewKey";
 import { navigate } from "../router";
@@ -16,6 +16,9 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
   const [newKey, setNewKey] = useState<NewKeyInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState(d.device.label);
+  // renamed elsewhere meanwhile: follow it, unless somebody is typing here
+  const shown = useRef(d.device.label);
+  useEffect(() => { setName((n) => (n === shown.current ? d.device.label : n)); shown.current = d.device.label; }, [d.device.label]);
   const done = (r: { ok: boolean; error?: string }, text: string) => {
     setMsg(r.ok ? { text } : { text: r.error ?? "failed", err: true });
     onChange();
@@ -25,8 +28,9 @@ export function Manage({ d, readOnly, onChange }: { d: DeviceDetail; readOnly: b
     setBusy(true);
     try {
       const r = await api.setLabel(id, name);
-      if (r.ok) setName(r.label ?? "");
-      done(r, r.label ? `${id} is now shown as “${r.label}”.` : `${id} is shown with its id.`);
+      const now = ("label" in r && r.label) || "";
+      if (r.ok) setName(now);
+      done(r, now ? `${id} is now shown as “${now}”.` : `${id} is shown with its id.`);
     } finally { setBusy(false); }
   }
   async function toggleRo() {
