@@ -482,7 +482,7 @@ class SeriesDriver(
                 put("every_s", Protocol.num(everyS))
                 put("on_change", onChange)
                 put("camera", shot.name)
-                for (k in listOf("crop", "focus_m", "exposure_ev", "light")) asked[k]?.let { put(k, it) }
+                for (k in listOf("crop", "focus_m", "exposure_ev", "exposure_ms", "iso", "white_balance", "light")) asked[k]?.let { put(k, it) }
                 put("kept", kept)
                 put("pictures", pics.size)
                 if (failed > 0) put("failed", failed)

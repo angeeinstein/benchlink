@@ -70,9 +70,14 @@ shows after each change while debugging.
 Optional arguments of `capture` where the camera offers them (a phone's camera, for watching an
 instrument's display): `crop` `{x, y, w, h}` (part of the picture as shown, fractions 0..1; taken
 at a higher resolution so it stays sharp), `focus_m` (fixed focus), `exposure_ev` (brighter or
-darker than automatic), and `count` (up to 10) with `interval_s` for several pictures in one answer
+darker than automatic), by hand `exposure_ms`, `iso` (only one of them: the other follows, so the
+brightness stays as automatic) and `white_balance` (a fixed one by name, e.g. `daylight`), and `count` (up to 10) with `interval_s` for several pictures in one answer
 (an `image` item each, then `{"pictures": [{"n", "t_s", ...}]}`). Reading the display is Claude's
 part: the device only delivers small, sharp pictures and says when something changed.
+What can be set by hand differs from camera to camera: `get_info` lists each one's `exposure_ms` and
+`iso` range and its `white_balance` names, and a camera refuses what it cannot do. Where the camera
+reports it, the result says how the picture was exposed: `exposure_ms`, `iso`, `focus_m`, and
+`brightness_ev` when it had to get brighter (+) or darker (-) than automatic.
 
 - **AI agents**: `capture` declares `explicit` with `access_min: "normal"`, so it is free by default
   and the owner can choose *Ask first* or *No* (the camera card's switch, or device page → *Manage* →

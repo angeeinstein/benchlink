@@ -37,9 +37,14 @@ PICTURES = [png(64, 36, i * 5) for i in range(45)]
 SERIES_FILES = {"pictures.mjpeg": b"".join(PICTURES), "series.json": b"{}", "pictures.csv": ("t_s,offset,bytes,width,height,changed_percent\n" + "".join(
     f"{i * 10},{sum(map(len, PICTURES[:i]))},{len(p)},64,36,\n" for i, p in enumerate(PICTURES))).encode()}
 TEXT, FLAG, INT = {"type": "string"}, {"type": "boolean"}, {"type": "integer"}
+BY_HAND = {
+    "exposure_ev": {"type": "number", "minimum": -4, "maximum": 4}, "exposure_ms": {"type": "number", "minimum": 0.01, "maximum": 100},
+    "iso": {"type": "integer", "minimum": 50, "maximum": 3200}, "focus_m": {"type": "number", "minimum": 0.02, "maximum": 100},
+    "white_balance": {"type": "string", "enum": ["daylight", "warm_fluorescent"]},
+}
 MANIFEST = {
     "vendor": "benchlink", "model": "Session stand-in", "kind": "phone", "description": "", "supports_scpi": False,
-    "traits": ["session/1", "series/1"], "outputs": False,
+    "traits": ["session/1", "series/1", "camera/1"], "outputs": False,
     "actions": [
         act("session_start", {"name": TEXT, "sensors": FLAG, "audio": FLAG}, mutating=True, uses={"sensors": "sensors", "audio": "microphone"}),
         act("session_mark", {"text": TEXT}, mutating=True), act("session_stop", mutating=True), act("session_list"),
@@ -47,8 +52,8 @@ MANIFEST = {
         act("session_keep", {"session": TEXT, "keep": FLAG}, mutating=True),
         act("session_delete", {"session": TEXT}, mutating=True, access="dashboard", confirm=True),
         act("session_read", {"session": TEXT, "file": TEXT, "offset": INT, "length": INT}, access="dashboard"),
-        act("capture", category="camera"),
-        act("series_start", {"name": TEXT, "every_s": {"type": "number", "minimum": 0.5}, "on_change": FLAG, "light": FLAG, "crop": {"type": "object"}}, mutating=True, category="camera"),
+        act("capture", BY_HAND, category="camera"),
+        act("series_start", {"name": TEXT, "every_s": {"type": "number", "minimum": 0.5}, "on_change": FLAG, "light": FLAG, "crop": {"type": "object"}, **BY_HAND}, mutating=True, category="camera"),
         act("series_stop", mutating=True, category="camera"), act("series_list", category="camera"), act("series_info", {"series": TEXT}, category="camera"),
         act("series_sheet", {"series": TEXT, "from_n": INT, "to_n": INT, "count": INT}, category="camera"),
         act("series_picture", {"series": TEXT, "n": INT}, category="camera"),
@@ -114,7 +119,7 @@ class Phone:
 
     def run(self, action: str, a: dict) -> list:
         if action == "capture":
-            return [image(PICTURES[0])]
+            return [image(PICTURES[0]), {"type": "json", "data": {"width": 64, "height": 36, "exposure_ms": a.get("exposure_ms", 10), "iso": a.get("iso", 400)}}]
         if action.startswith("series_"):
             return self.run_series(action, a)
         sid = a.get("session") or self.recording or max(self.sessions, default="")

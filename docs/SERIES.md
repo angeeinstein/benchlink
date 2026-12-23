@@ -15,7 +15,7 @@ camera count for them.
 
 | Action | Access | What it does |
 |---|---|---|
-| `series_start` | explicit, free allowed, mutating | Starts one and answers with its first picture. `every_s` (default 10), `max_hours` (default 12, most 72), `max_pictures` (default and most 10000), `name`, and the picture itself as in `capture`: `camera`, `width`, `height`, `quality`, `light`, `crop`, `focus_m`, `exposure_ev`. |
+| `series_start` | explicit, free allowed, mutating | Starts one and answers with its first picture. `every_s` (default 10), `max_hours` (default 12, most 72), `max_pictures` (default and most 10000), `name`, and the picture itself as in `capture`: `camera`, `width`, `height`, `quality`, `light`, `crop`, `focus_m`, `exposure_ev`, `exposure_ms`, `iso`, `white_balance`. |
 | `series_stop` | normal, mutating | Ends it. |
 | `series_list` | normal | The series, newest first, and the space they take. |
 | `series_info` | normal | One series: how it was taken, when each picture was, problems. |

@@ -15,6 +15,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.media.ExifInterface
 import android.media.ImageReader
 import android.os.Build
@@ -22,8 +23,10 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
 import android.view.Surface
+import io.github.angeeinstein.benchlink.core.ByHand
 import io.github.angeeinstein.benchlink.core.CamFrame
 import io.github.angeeinstein.benchlink.core.CameraInfo
+import io.github.angeeinstein.benchlink.core.CameraManual
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Crop
 import io.github.angeeinstein.benchlink.core.SheetLayout
@@ -157,6 +160,9 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         }
     }
 
+    @Volatile private var lastExposed: JsonObject? = null
+    override val exposed: JsonObject? get() = lastExposed
+
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean, shot: Shot): ByteArray = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
         if (!ctx.hasPermission(Manifest.permission.CAMERA)) {
             throw IOException(
@@ -164,6 +170,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     "or over ADB: adb shell pm grant ${ctx.packageName} android.permission.CAMERA",
             )
         }
+        lastExposed = null
         // a camera that reports an error while the picture is set up, or whose camera service restarted
         // (Android restarts it when a camera driver crashes), gets a second try once the service is back
         // a light switched on with set_light stays on for the picture; Android switches the torch off while
@@ -305,6 +312,40 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             val range = ch.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: return@let
             if (step > 0) b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, Math.round(ev / step).toInt().coerceIn(range.lower, range.upper))
         }
+        shot.whiteBalance?.let { w -> BALANCES[w]?.let { b.set(CaptureRequest.CONTROL_AWB_MODE, it) } }
+    }
+
+    /** The exposure set by hand: after [applyShot] and [torchOn], which leave it to the camera. */
+    private fun expose(b: CaptureRequest.Builder, h: ByHand) {
+        val ns = (h.ms * 1e6).toLong()
+        b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+        b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
+        b.set(CaptureRequest.SENSOR_SENSITIVITY, h.iso)
+        // no shorter than the frame rate asked for; a longer exposure makes the frames as long
+        val fps = b.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)?.upper ?: 30
+        b.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(ns, 1_000_000_000L / fps))
+    }
+
+    /** What the camera chose or did for its newest frame. */
+    private class Newest : CameraCaptureSession.CaptureCallback() {
+        @Volatile var result: TotalCaptureResult? = null
+        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, t: TotalCaptureResult) { result = t }
+    }
+
+    /** [shot]'s exposure by hand (null: none asked for); [seen] is a frame the camera exposed by itself. */
+    private fun byHand(shot: Shot, camera: CameraInfo, seen: CaptureResult?): ByHand? {
+        // brightness the camera adds after the sensor (percent) counts as sensitivity
+        val boost = if (Build.VERSION.SDK_INT >= 24) seen?.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100 else 100
+        return ByHand.of(shot, camera.manual, seen?.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { it / 1e6 }, seen?.get(CaptureResult.SENSOR_SENSITIVITY)?.let { it * boost / 100.0 })
+    }
+
+    /** How a picture was exposed, as the camera reports it (older phones report nothing). */
+    private fun exposedAs(t: CaptureResult, h: ByHand?): JsonObject = buildJsonObject {
+        t.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { put("exposure_ms", Math.round(it / 1e3) / 1e3) }
+        t.get(CaptureResult.SENSOR_SENSITIVITY)?.let { put("iso", it) }
+        // dioptres; 0: far away
+        t.get(CaptureResult.LENS_FOCUS_DISTANCE)?.takeIf { it > 0f }?.let { put("focus_m", Math.round(1000.0 / it) / 1000.0) }
+        h?.offEv?.takeIf { kotlin.math.abs(it) > 0.3 }?.let { put("brightness_ev", Math.round(it * 10) / 10.0) }
     }
 
     /** The flash LED steadily on for this request (exposure set automatically, without the flash's own flash). */
@@ -374,8 +415,11 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         applyShot(this, ch, shot)
                         if (light) torchOn(this)
                     }.build()
-                    session.setRepeatingRequest(warm, null, handler)
-                    delay((maxOf(0.3, warmupS) * 1000).toLong())
+                    val newest = Newest()
+                    session.setRepeatingRequest(warm, newest, handler)
+                    // an exposure half by hand follows the automatic one, which needs its time
+                    delay((maxOf(if (shot.byHand) 0.7 else 0.3, warmupS) * 1000).toLong())
+                    val hand = byHand(shot, camera, newest.result)
                     val picture = CompletableDeferred<ByteArray>()
                     jpegReader.setOnImageAvailableListener({ r ->
                         try {
@@ -396,15 +440,25 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         set(CaptureRequest.JPEG_ORIENTATION, (sensor + rotation) % 360)
                         applyShot(this, ch, shot)
                         if (light) torchOn(this)
+                        hand?.let { expose(this, it) }
                     }.build()
+                    val report = CompletableDeferred<JsonObject>()
                     session.stopRepeating()
                     session.capture(still, object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, t: TotalCaptureResult) {
+                            report.complete(exposedAs(t, hand))
+                        }
+
                         override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
                             picture.completeExceptionally(IOException("the camera could not take the picture (reason ${f.reason})"))
                         }
                     }, handler)
-                    withTimeoutOrNull(15_000) { picture.await() }
-                        ?: throw state.error?.let { CameraFailed(it) } ?: IOException("the camera gave no picture within 15 s")
+                    val limit = 15_000 + (2 * (hand?.ms ?: 0.0)).toLong()
+                    val jpeg = withTimeoutOrNull(limit) { picture.await() }
+                        ?: throw state.error?.let { CameraFailed(it) } ?: IOException("the camera gave no picture within ${limit / 1000} s")
+                    // usually there before the picture
+                    lastExposed = withTimeoutOrNull(500) { report.await() }
+                    jpeg
                 } finally {
                     session.close()
                 }
@@ -504,17 +558,16 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 val session = withTimeoutOrNull(10_000) { session(device, listOf(reader.surface), handler) }
                     ?: throw IOException(state.error ?: "the camera did not get ready within 10 s")
                 try {
-                    fun request(lock: Boolean) = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    fun request(lock: Boolean, hand: ByHand?) = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(reader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                         applyShot(this, ch, shot)
                         // a light switched on with set_light stays on while watching (the camera switches the torch off when opened)
                         if (light || torch[camera.id] == true) torchOn(this)
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
+                        hand?.let { expose(this, it) }
                     }.build()
-                    session.setRepeatingRequest(request(false), null, handler)
-                    delay(1000)
-                    session.setRepeatingRequest(request(true), null, handler)
+                    settle(session, handler, shot, camera) { lock, hand -> request(lock, hand) }
                     locked.set(true)
                     wait { state.error }
                 } finally {
@@ -588,17 +641,16 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                 val session = withTimeoutOrNull(10_000) { session(device, listOf(reader.surface), handler) }
                     ?: throw IOException(state.error ?: "the camera did not get ready within 10 s")
                 try {
-                    fun request(lock: Boolean) = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    fun request(lock: Boolean, hand: ByHand?) = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         addTarget(reader.surface)
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                         if (fps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fps)
                         applyShot(this, ch, shot)
                         if (light || torch[camera.id] == true) torchOn(this)
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
+                        hand?.let { expose(this, it) }
                     }.build()
-                    session.setRepeatingRequest(request(false), null, handler)
-                    delay(1000)
-                    session.setRepeatingRequest(request(true), null, handler)
+                    settle(session, handler, shot, camera) { lock, hand -> request(lock, hand) }
                     while (!shouldStop()) {
                         if (failed.isCompleted) throw IOException("reading the frames failed: ${failed.getCompleted().message}")
                         state.error?.let { throw IOException(it) }
@@ -622,6 +674,19 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             }
         }
     } }
+
+    /** A second for exposure and white balance to settle, then they are held, or set by hand; the frames go on. */
+    private suspend fun settle(session: CameraCaptureSession, handler: Handler, shot: Shot, camera: CameraInfo, request: (lock: Boolean, hand: ByHand?) -> CaptureRequest) {
+        val newest = Newest()
+        // all of it by hand: from the first frame on
+        val given = if (shot.exposureMs != null && shot.iso != null) byHand(shot, camera, null) else null
+        session.setRepeatingRequest(request(false, given), newest, handler)
+        // the frames already on their way when an exposure by hand is set still have the old one
+        val after = if (shot.byHand && given == null) 300L else 0L
+        delay(1000 - after)
+        session.setRepeatingRequest(request(true, given ?: byHand(shot, camera, newest.result)), null, handler)
+        delay(after)
+    }
 
     /** The brightness grid of [area] (sensor frame) and its mean colour (U, V around 0) from a YUV frame. */
     private fun gridOf(img: android.media.Image, area: Crop): Triple<FloatArray, Float, Float> {
@@ -732,6 +797,26 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         /** REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO (its constant came with Android 6). */
         private const val REQUEST_HIGH_SPEED = 9
 
+        /** Android's fixed white balances, by the names capture has for them. */
+        private val BALANCES = linkedMapOf(
+            "incandescent" to CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT,
+            "warm_fluorescent" to CaptureRequest.CONTROL_AWB_MODE_WARM_FLUORESCENT,
+            "fluorescent" to CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT,
+            "daylight" to CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT,
+            "cloudy" to CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
+            "shade" to CaptureRequest.CONTROL_AWB_MODE_SHADE,
+            "twilight" to CaptureRequest.CONTROL_AWB_MODE_TWILIGHT,
+        )
+
+        /** What this camera lets one set by hand, as it reports itself. */
+        private fun manual(ch: CameraCharacteristics): CameraManual {
+            val sensor = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
+            val times = ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE).takeIf { sensor }
+            val isos = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE).takeIf { sensor }
+            val modes = ch.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toSet().orEmpty()
+            return CameraManual(times?.let { it.lower / 1e6..it.upper / 1e6 }, isos?.let { it.lower..it.upper }, BALANCES.filterValues { it in modes }.keys.toList())
+        }
+
         fun list(ctx: Context): List<CameraInfo> {
             val mgr = ctx.service<CameraManager>(Context.CAMERA_SERVICE) ?: return emptyList()
             val ids = try {
@@ -762,7 +847,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     biggest?.let { put("max_size", JsonArray(listOf(JsonPrimitive(it.width), JsonPrimitive(it.height)))) }
                     if (focal.isNotEmpty()) put("focal_length_mm", JsonArray(focal.map { JsonPrimitive(it) }))
                     put("light", ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true)
-                })
+                }, manual(ch))
             }
         }
 

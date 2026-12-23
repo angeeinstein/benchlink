@@ -333,7 +333,7 @@ debugs. A camera is a device whose `capture` returns a picture (`docs/traits/REA
 - In progress (owner, December 2026): what the first field tests asked for, on any phone and with what
   its hardware offers. Done: the hardware report (`get_hardware`), motion sensors at the phone's fastest
   rate, **session recordings** ([docs/SESSIONS.md](SESSIONS.md)), and **picture series** of a display over hours,
-  read as contact sheets ([docs/SERIES.md](SERIES.md)). Next, in this order: the camera by hand (exposure, ISO, focus, white balance); the
+  read as contact sheets ([docs/SERIES.md](SERIES.md)). The camera by hand (exposure time, ISO, focus, white balance; later maybe RAW). Next, in this order: the
   frequency of a flickering LED; stereo sound and high-speed video where a phone has them; the signal
   strength of one radio device over time.
 - Later, not needed now (owner, December 2026):
