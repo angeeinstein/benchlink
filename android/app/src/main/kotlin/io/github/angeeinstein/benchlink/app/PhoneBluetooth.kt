@@ -157,6 +157,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         }
         val filter = listOf(ScanFilter.Builder().setDeviceAddress(address).build())
         val fast = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+        var asked: Gatt? = null
         var since = 0L // when the running scan began; 0: none runs
         fun stop() {
             if (since != 0L) try { adapter?.bluetoothLeScanner?.stopScan(cb) } catch (e: Exception) {}
@@ -168,8 +169,12 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
                 val now = SystemClock.elapsedRealtime()
                 if (g != null) {
                     stop()
-                    g.signal = sink
-                    try { g.g.readRemoteRssi() } catch (e: Exception) {} // disconnected this moment: scanned for next
+                    if (g !== asked) { asked?.signals?.remove(sink); asked = g; g.signals += sink }
+                    // the answer goes to everyone: with several of them, one asks
+                    if (now - g.signalAsked >= SIGNAL_EVERY_MS * 4 / 5) {
+                        g.signalAsked = now
+                        try { g.g.readRemoteRssi() } catch (e: Exception) {} // disconnected this moment: scanned for next
+                    }
                 } else if (since == 0L || now - since > SCAN_FOR_MS) {
                     // Android slows down a scan that runs for long: a new one now and then
                     stop()
@@ -186,7 +191,7 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
             }
         } finally {
             stop()
-            gatts[address]?.signal = null
+            asked?.signals?.remove(sink)
         }
     }
 
@@ -214,11 +219,12 @@ class PhoneBluetooth(private val ctx: Context) : BluetoothSource {
         @Volatile var sinkUuid: UUID? = null
         @Volatile var sink: ((ByteArray) -> Unit)? = null
 
-        /** Where the signal strength asked for goes (trackSignal). */
-        @Volatile var signal: ((Int) -> Unit)? = null
+        /** Everyone who wants this connection's signal strength (trackSignal), and when it was last asked for. */
+        val signals: MutableSet<(Int) -> Unit> = java.util.concurrent.CopyOnWriteArraySet()
+        @Volatile var signalAsked = 0L
 
         override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
-            if (status == BluetoothGatt.GATT_SUCCESS) signal?.invoke(rssi)
+            if (status == BluetoothGatt.GATT_SUCCESS) signals.forEach { it(rssi) }
         }
 
         /** Closed or disconnected: never used again (the next call connects anew). */

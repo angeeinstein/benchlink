@@ -225,10 +225,11 @@ class SeriesDriverTest {
         var asked: VideoMode? = null
         var broken = false
         var hang = false
+        var size = 1000
         val read = mutableListOf<Triple<List<Int>, Crop?, Int>>()
         override suspend fun video(camera: CameraInfo, rotation: Int, shot: Shot, mode: VideoMode, seconds: Double, light: Boolean, file: File, shouldStop: () -> Boolean): VideoTaken {
             asked = mode
-            file.writeBytes(ByteArray(1000))
+            file.writeBytes(ByteArray(size))
             if (hang) delay(60_000)
             if (broken) throw java.io.IOException("the camera refused this high-speed video")
             // every frame but one
@@ -238,6 +239,32 @@ class SeriesDriverTest {
             read += Triple(n, crop, maxSide)
             return n.map { Png.rgb(9, 16, ByteArray(9 * 16 * 3)) }
         }
+    }
+
+    @Test fun aNewClipIsNeverWhatMakesRoom() = runBlocking<Unit> {
+        val src = Film()
+        val opts = buildJsonObject { put("options", buildJsonObject { put("width", 64); put("height", 48) }) }
+        val cam = CameraDriver("p", DeviceConfig("p", "k", "camera", opts), src)
+        val st = SessionStore(dir, maxBytes = 10_000_000, what = "series")
+        val d = SeriesDriver("p", DeviceConfig("p", "k", "series", opts), st, cam)
+        suspend fun clip(args: String = """{"seconds": 1}""") = d.handle("clip_record", Json.parseToJsonElement(args)).first { it.s("type") == "json" }["data"]!!.jsonObject.s("series")
+        src.size = 5_000_000
+        val kept = clip()
+        d.handle("series_keep", Json.parseToJsonElement("""{"series": "$kept"}"""))
+        src.size = 3_000_000
+        val old = clip()
+        // larger than expected: the older one goes, the new one stays, also when it does not fit beside the kept one
+        src.size = 6_000_000
+        val new = clip()
+        assertEquals(listOf(kept, new), st.ids())
+        assertTrue(old !in st.ids())
+        // no room beside the kept one: said before filming, and nothing is deleted for it
+        src.asked = null
+        src.size = 1000
+        assertTrue("leave too little" in assertFailsWith<ActionException> { clip("""{"seconds": 10}""") }.message!!)
+        assertEquals(null, src.asked)
+        assertTrue(kept in st.ids())
+        d.close(); cam.close()
     }
 
     @Test fun aVideoClipIsReadLikeASeries() = runBlocking<Unit> {

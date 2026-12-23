@@ -336,7 +336,7 @@ class SeriesDriver(
     // -- filming -----------------------------------------------------------------------------------
     /** Room for [bytes] more, or why not. */
     private fun room(bytes: Long = 0) {
-        if (!store.makeRoom()) throw ActionException("the kept series already take all the space series may have: download and delete some, or let some go (series_keep keep: false)")
+        if (!store.makeRoom() || !store.fits(bytes)) throw ActionException("the kept series ${if (bytes > 0) "leave too little of" else "already take all"} the space series may have: download and delete some, or let some go (series_keep keep: false)${if (bytes > 0) ", or film for a shorter time" else ""}")
         if (store.free() < SessionDriver.MIN_FREE + bytes) throw ActionException("the phone has less than ${(SessionDriver.MIN_FREE + bytes) shr 20} MB of free storage")
     }
 
@@ -375,12 +375,12 @@ class SeriesDriver(
                 put("pictures", t.size)
             })
             ok = true
+            store.makeRoom() // while this one counts as running: the older ones go
             JsonObject(short(id) + store.meta(id).filterKeys { it in setOf("fps_asked", "missed_frames", "camera", "width", "height") })
         } finally {
             store.ended(id)
             if (!ok) runCatching { store.delete(id) }
         }
-        store.makeRoom()
         return try {
             val s = sheet(buildJsonObject { put("series", id); put("count", CLIP_OVERVIEW) })
             listOf(s[0], Protocol.jsonContent(JsonObject(info + ("shown" to (s[1]["data"] as JsonObject).getValue("shown")))))
