@@ -214,6 +214,26 @@ class TelemetryLinkTest(unittest.IsolatedAsyncioTestCase):
         out = next(a for a in self.hub.hellos[1]["manifest"]["actions"] if a["name"] == "set_output")
         self.assertEqual(out["input_schema"]["properties"]["voltage_v"]["maximum"], 12)
 
+    async def test_with_an_older_hub_the_running_action_is_answered_first(self):
+        await self.start({}, stop_latch=True)
+        change = self.driver.set_limits
+
+        async def slow(**kwargs):  # the range has changed, the action is not over yet
+            res = await change(**kwargs)
+            await asyncio.sleep(0.4)
+            return res
+
+        self.driver.set_limits = slow
+        await self.hub.request("r1", "set_limits", {"v_max": 12})
+        await self.hub.request("r2", "get_limits", {})  # waits in the queue
+        self.assertEqual((await self.hub.response("r1", 3))["content"][0]["data"]["v_max"], 12)
+        self.assertTrue((await self.hub.response("r2", 3))["ok"])
+        for _ in range(60):
+            if len(self.hub.hellos) == 2:
+                break
+            await asyncio.sleep(0.1)
+        self.assertEqual(len(self.hub.hellos), 2)
+
     async def test_a_concurrent_wait_holds_up_nothing(self):
         await self.start({})
         spec = {a["name"]: a for a in self.hub.hellos[0]["manifest"]["actions"]}

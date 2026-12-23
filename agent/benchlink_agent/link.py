@@ -271,6 +271,9 @@ class DeviceLink:
                 await signal.wait()
                 signal.clear()
                 if "manifest" not in self.features:  # an older hub reads it only when a device connects
+                    # first the answers: the running action may be the one that changed it
+                    while state["current"] or side_tasks or not queue.empty():
+                        await asyncio.sleep(0.05)
                     self.log.info("the manifest changed; reconnecting")
                     await ws.close(code=protocol.CLOSE_NORMAL, reason="the manifest changed")
                     return

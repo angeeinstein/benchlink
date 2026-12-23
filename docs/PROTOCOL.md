@@ -596,7 +596,8 @@ away and comes back; a category they set covers new actions too.
 
 - A manifest the hub cannot take is answered with `error` (`bad_message`, `too_large`); the old one stays.
 - At most about one per second. An unchanged manifest is ignored.
-- Without `"manifest"` in `features` the hub reads it only in `hello`: such a device reconnects, as before.
+- Without `"manifest"` in `features` the hub reads it only in `hello`: such a device reconnects, as before,
+  after it has answered the requests it is working on.
 
 ## 4. The reserved action `scpi`
 
