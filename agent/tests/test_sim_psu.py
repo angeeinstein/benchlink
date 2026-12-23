@@ -35,6 +35,21 @@ class SimPsuDriverTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(d.take_events()[-1]["clears"], ["stop_active"])
         self.assertTrue((await d.handle("set_output", {"enabled": True}))[0]["data"]["outputs"][0]["enabled"])
 
+    async def test_a_stop_that_is_not_confirmed_cannot_be_released(self):
+        d = psu(stop_latch=True)
+        await d.set_output(voltage_v=5, enabled=True)
+        await d.set_link(False)
+        with self.assertRaisesRegex(ActionError, "does not answer"):
+            await d.emergency_stop()
+        d.take_events()
+        with self.assertRaisesRegex(ActionError, "STOP stays active"):
+            await d.release_stop()
+        self.assertEqual(d.take_events(), [])  # the warning stays too
+        await d.set_link(True)  # the "off" gets through
+        out = await d.release_stop()
+        self.assertTrue(out["released"])
+        self.assertFalse(out["enabled"])
+
     async def test_a_supply_that_does_not_answer_is_unknown_and_its_stop_is_an_error(self):
         d = psu()
         await d.set_output(voltage_v=5, enabled=True)

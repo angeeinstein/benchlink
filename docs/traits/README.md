@@ -41,6 +41,8 @@ Optional actions, for a device that keeps the output off after a protection trip
   action does it on the way; `set_output` with `enabled: true` is refused meanwhile and says why.
   Without them, `dashboard` (only a person).
 - **A reset or a release never switches the output on.** That is always a second action.
+- **A STOP is not released while it is not known whether the output is off** (the supply does not answer):
+  `release_stop` is an error then.
 - Report both as events, with `clears` for the alarm they end.
 
 ## `limits/1`

@@ -271,6 +271,8 @@ class SimPsuDriver(Driver):
         ui={"group": "Protection"},
     )
     async def release_stop(self):
+        if not self.link:
+            raise ActionError("the supply does not answer: whether its output is off is not known, so the STOP stays active")
         was, self.stopped = self.stopped, False
         msg = "STOP released; the output stays off" if was else "no STOP was active"
         self.emit_event("stop_released", {"message": msg}, clears=["stop_active"])
