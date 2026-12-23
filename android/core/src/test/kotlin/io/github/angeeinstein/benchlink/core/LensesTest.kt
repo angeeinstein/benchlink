@@ -126,6 +126,26 @@ class LensesTest {
         assertEquals(3.1, p.take(10_000))
     }
 
+    @Test fun aLensThatIsNotUsedLeavesTheZoomAndIsTriedAgainLater() {
+        val p = Phone(null)
+        assertEquals(2.8, p.take())
+        assertEquals(listOf(2.8, 3.1, 3.4, 3.8, 2.8), p.asked)
+        p.take(5_000)
+        assertEquals(listOf(2.8), p.asked)
+        p.take(10_000)
+        assertEquals(5, p.asked.size)
+        // no further than the camera's zoom goes
+        val q = Phone(null)
+        q.take(most = 3.0)
+        assertEquals(listOf(2.8), q.asked)
+    }
+
+    @Test fun aPhoneThatDoesNotTellItsLensKeepsTheZoom() {
+        val p = Phone(null, tells = false)
+        assertEquals(2.8, p.take())
+        assertEquals(listOf(2.8), p.asked)
+    }
+
     @Test fun aHigherZoomIsGivenUpAgainWhereALowerOneWillDo() {
         val p = Phone(3.3)
         assertEquals(3.4, p.take())
