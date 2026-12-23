@@ -12,6 +12,9 @@
     <!-- app_update (dashboard only): hands a newer release of this app to Android's installer,
          which asks on the screen. Needed from Android 8 on; Android 7 asks "unknown sources" instead. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Settings, App: saving a newer version's APK in Downloads (from Android 10 on no permission is needed) -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <!-- Camera devices (driver "camera", e.g. an old phone as a bench camera): asked for only when the
          configuration has one, or to scan a pairing code; never on an instrument such as the scope. -->
     <uses-permission android:name="android.permission.CAMERA" />

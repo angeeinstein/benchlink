@@ -720,9 +720,20 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == ASK_STORAGE) {
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) AppUpdate.save(this) else AppUpdate.storageRefused()
+            page?.refresh()
+            return
+        }
         if (requestCode != ASK_CAMERA && requestCode != ASK_LOCATION && requestCode != ASK_MICROPHONE && requestCode != ASK_BLUETOOTH) return
         rebuild()
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) ensureCameraAccess()
+    }
+
+    /** Settings, Download: saves the newer version's APK in Downloads (before Android 10 that needs a permission). */
+    internal fun saveUpdate() {
+        if (Build.VERSION.SDK_INT >= 23 && AppUpdate.needsStoragePermission(this)) requestPermissions(AppUpdate.STORAGE, ASK_STORAGE)
+        else AppUpdate.save(this)
     }
 
     internal fun askForLocation() {
@@ -849,5 +860,6 @@ class MainActivity : Activity() {
         private const val ASK_LOCATION = 3
         private const val ASK_MICROPHONE = 5
         private const val ASK_BLUETOOTH = 6
+        private const val ASK_STORAGE = 7
     }
 }

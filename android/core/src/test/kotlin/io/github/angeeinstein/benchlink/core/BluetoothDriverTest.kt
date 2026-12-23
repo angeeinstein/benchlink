@@ -97,6 +97,14 @@ class BluetoothDriverTest {
         assertFailsWith<ActionException> { own.handle("signal_strength", args("""{"device": "wifi"}""")) }
     }
 
+    @Test fun readingsJustAfterTheEndMakeNoExtraStretch() {
+        val d = BluetoothDriver("bt", cfg(), SimBluetooth())
+        val all = (0..250).map { it * 0.02 + 0.01 to -60 } // 5.01 s of a 5 s measurement
+        val points = d.stretches(all, 5.0)
+        assertEquals(200, points.size)
+        assertEquals(-60.0, points.last().second)
+    }
+
     @Test fun writingIsExplicitAndEverythingIsCategoryBluetooth() {
         val acts = BluetoothDriver("bt", cfg(), SimBluetooth()).manifest()["actions"]!!.jsonArray.associate { it.jsonObject["name"]!!.jsonPrimitive.content to it.jsonObject }
         for (w in listOf("ble_write", "serial")) assertEquals("explicit", acts[w]!!["access"]!!.jsonPrimitive.content, w)

@@ -17,6 +17,7 @@ import io.github.angeeinstein.benchlink.core.Log
 import io.github.angeeinstein.benchlink.core.Protocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
@@ -40,6 +41,9 @@ import java.util.concurrent.TimeUnit
  * asks on the instrument's screen; only after a tap on Install does it replace the app (and only with
  * an APK signed with the same key and a higher version code). BootReceiver restarts the agent after
  * the update (MY_PACKAGE_REPLACED).
+ *
+ * The app's own Settings check the same release ([check]) and save its APK, checked in the same way,
+ * to the Downloads folder ([save]): that installs nothing, the owner opens the file.
  */
 object AppUpdate {
     const val ACTION = "app_update"
@@ -92,19 +96,31 @@ object AppUpdate {
 
     private val client by lazy { DeviceLink.defaultClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).callTimeout(170, TimeUnit.SECONDS).build() }
 
-    private fun get(url: String, key: String) = client.newCall(Request.Builder().url(url).header("Authorization", "Bearer $key").build()).execute()
+    /** Where the release's files come from: the hub (with a device's key), or the public release while not paired. */
+    private class Source(val name: String, val json: String, val apk: String, val key: String?) {
+        fun get(url: String) = client.newCall(Request.Builder().url(url).apply { if (key != null) header("Authorization", "Bearer $key") }.build()).execute()
+    }
 
-    private data class Release(val code: Int, val name: String, val sha256: String, val size: Long)
+    private const val RELEASE = "https://github.com/angeeinstein/benchlink/releases/download/android-latest/benchlink-agent"
 
-    private fun latest(cfg: Config, dev: DeviceConfig): Release {
-        val url = releaseUrl(cfg.hubUrl, "android.json")
+    private fun hub(cfg: Config, dev: DeviceConfig) = Source("the hub", releaseUrl(cfg.hubUrl, "android.json"), releaseUrl(cfg.hubUrl, "android.apk"), dev.key)
+
+    private fun source(ctx: Context): Source {
+        val cfg = if (Settings.hasConfig(ctx)) try { Settings.loadFile(ctx) } catch (e: io.github.angeeinstein.benchlink.core.ConfigException) { null } else null
+        val dev = cfg?.devices?.firstOrNull() ?: return Source("GitHub", "$RELEASE.json", "$RELEASE.apk", null)
+        return hub(cfg, dev)
+    }
+
+    class Release(val code: Int, val name: String, val sha256: String, val size: Long)
+
+    private fun latest(src: Source): Release {
         val body = try {
-            get(url, dev.key).use { r ->
-                if (!r.isSuccessful) throw ActionException("the hub has no release information (HTTP ${r.code}: ${r.body?.string()?.take(200)})")
+            src.get(src.json).use { r ->
+                if (!r.isSuccessful) throw ActionException("${src.name} has no release information (HTTP ${r.code}: ${r.body?.string()?.take(200)})")
                 r.body?.string() ?: ""
             }
         } catch (e: java.io.IOException) {
-            throw ActionException("cannot reach the hub for release information: ${e.message}")
+            throw ActionException("cannot reach ${src.name} for release information: ${e.message}")
         }
         return try {
             val o = Json.parseToJsonElement(body).jsonObject
@@ -112,12 +128,13 @@ object AppUpdate {
                 o.getValue("sha256").jsonPrimitive.content.lowercase(), o.getValue("size").jsonPrimitive.long)
                 .also { require(HEX64.matches(it.sha256) && it.size in 1..MAX_APK_BYTES && it.code > 0) }
         } catch (e: Exception) {
-            throw ActionException("invalid release information from the hub: ${e.message}")
+            throw ActionException("invalid release information from ${src.name}: ${e.message}")
         }
     }
 
     private suspend fun run(ctx: Context, cfg: Config, dev: DeviceConfig, install: Boolean): JsonObject = withContext(Dispatchers.IO) {
-        val rel = latest(cfg, dev)
+        val src = hub(cfg, dev)
+        val rel = latest(src)
         val installed = BuildConfig.VERSION_CODE
         val newer = rel.code > installed
         val info = buildJsonObject {
@@ -149,7 +166,7 @@ object AppUpdate {
         // one update at a time for the whole app: its devices share the download and the installer
         if (!busy.tryLock()) throw ActionException("an update of the app is already in progress (from another of its devices or page)")
         val status = try {
-            installApk(ctx, download(ctx, cfg, dev, rel))
+            installApk(ctx, download(ctx, src, rel))
         } finally {
             busy.unlock()
         }
@@ -162,13 +179,13 @@ object AppUpdate {
         }))
     }
 
-    private fun download(ctx: Context, cfg: Config, dev: DeviceConfig, rel: Release): File {
+    private fun download(ctx: Context, src: Source, rel: Release): File {
         val dir = File(ctx.cacheDir, "update").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() } // older downloads
         val f = File(dir, "benchlink-${rel.code}.apk")
         val digest = MessageDigest.getInstance("SHA-256")
         try {
-            get(releaseUrl(cfg.hubUrl, "android.apk"), dev.key).use { r ->
+            src.get(src.apk).use { r ->
                 if (!r.isSuccessful) throw ActionException("download failed: HTTP ${r.code}")
                 var n = 0L
                 r.body!!.byteStream().use { inp ->
@@ -201,6 +218,116 @@ object AppUpdate {
             f.delete()
             if (e is ActionException) throw e
             throw ActionException("download failed: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    // ---- the app's own Settings: check, and save the APK to Downloads ----
+
+    /** What Settings shows: a line, and what its button does next. */
+    enum class Step { CHECK, BUSY, DOWNLOAD, OPEN }
+    class Shown(val text: String, val step: Step, val release: Release? = null)
+
+    @Volatile var shown = Shown("not checked for updates yet", Step.CHECK)
+        private set
+    private var checkedAt = 0L
+
+    /** Settings opened: checks by itself, at most every few hours, also after a version was found or saved. */
+    fun checkNowAndThen(ctx: Context) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (checkedAt == 0L || now - checkedAt > 6 * 3600_000L) check(ctx)
+    }
+
+    /** Compares the installed version with the newest release. Call from the main thread. */
+    fun check(ctx: Context) {
+        val before = shown
+        if (before.step == Step.BUSY) return
+        checkedAt = android.os.SystemClock.elapsedRealtime()
+        shown = Shown("checking for updates\u2026", Step.BUSY)
+        val app = ctx.applicationContext
+        AppScope.io.launch {
+            shown = try {
+                val rel = latest(source(app))
+                if (rel.code > BuildConfig.VERSION_CODE) Shown("version ${rel.name} is available", Step.DOWNLOAD, rel)
+                else Shown("up to date", Step.CHECK)
+            } catch (e: Exception) {
+                Log.w("benchlink.update", "update check: ${e.message}")
+                // a version that was found or saved stays on offer
+                if (before.release != null) before else Shown("could not check for updates: ${e.message}", Step.CHECK)
+            }
+        }
+    }
+
+    /** Below Android 10 the Downloads folder needs these, and writing works only with both; Android asks one question for them. */
+    val STORAGE = arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE, android.Manifest.permission.READ_EXTERNAL_STORAGE)
+
+    fun needsStoragePermission(ctx: Context): Boolean = Build.VERSION.SDK_INT in 23..28 &&
+        STORAGE.any { ctx.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+
+    fun storageRefused() {
+        shown = Shown("Android has to allow storage to save the file in Downloads", Step.DOWNLOAD, shown.release)
+    }
+
+    /** Downloads the release found by [check], checks it, and saves it in Downloads. Call from the main thread. */
+    fun save(ctx: Context) {
+        val rel = shown.release ?: return check(ctx)
+        if (shown.step != Step.DOWNLOAD) return
+        shown = Shown("downloading version ${rel.name}\u2026", Step.BUSY, rel)
+        val app = ctx.applicationContext
+        AppScope.io.launch {
+            shown = try {
+                if (!busy.tryLock()) throw ActionException("an update of the app is already in progress (from the dashboard)")
+                val name = "benchlink-${rel.name}.apk"
+                try {
+                    // a newer release may have replaced the one found earlier: its files belong together
+                    val src = source(app)
+                    val now = latest(src)
+                    if (now.code != rel.code) {
+                        Shown("version ${now.name} is available", Step.DOWNLOAD, now)
+                    } else {
+                        val apk = download(app, src, rel)
+                        try { toDownloads(app, apk, name) } finally { apk.delete() }
+                        Log.i("benchlink.update", "$name saved in Downloads")
+                        Shown("saved in Downloads as $name: open it there to install it", Step.OPEN, rel)
+                    }
+                } finally {
+                    busy.unlock()
+                }
+            } catch (e: Exception) {
+                Log.w("benchlink.update", "saving the update: ${e.message}")
+                Shown("not saved: ${e.message}", Step.DOWNLOAD, rel)
+            }
+        }
+    }
+
+    private fun toDownloads(ctx: Context, apk: File, name: String) {
+        if (Build.VERSION.SDK_INT >= 29) return toMediaStore(ctx, apk, name)
+        @Suppress("DEPRECATION")
+        val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
+        apk.copyTo(File(dir, name), overwrite = true) // the same version: the same file
+        android.media.MediaScannerConnection.scanFile(ctx, arrayOf(File(dir, name).path), arrayOf(APK_TYPE), null)
+    }
+
+    private const val APK_TYPE = "application/vnd.android.package-archive"
+
+    @android.annotation.TargetApi(29)
+    private fun toMediaStore(ctx: Context, apk: File, name: String) {
+        val cols = android.provider.MediaStore.MediaColumns.DISPLAY_NAME
+        val pending = android.provider.MediaStore.MediaColumns.IS_PENDING
+        val all = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val cr = ctx.contentResolver
+        // this app sees only its own files there: the same version saved before is replaced, not kept twice
+        cr.delete(all, "$cols = ?", arrayOf(name))
+        val uri = cr.insert(all, android.content.ContentValues().apply {
+            put(cols, name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, APK_TYPE)
+            put(pending, 1)
+        }) ?: throw ActionException("Android did not create the file in Downloads")
+        try {
+            (cr.openOutputStream(uri) ?: throw ActionException("Android did not open the file in Downloads")).use { out -> apk.inputStream().use { it.copyTo(out) } }
+            cr.update(uri, android.content.ContentValues().apply { put(pending, 0) }, null, null)
+        } catch (e: Exception) {
+            runCatching { cr.delete(uri, null, null) }
+            throw e
         }
     }
 

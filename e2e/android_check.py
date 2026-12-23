@@ -726,6 +726,28 @@ try:
         res = call("app_update", timeout_ms=180_000)
         check("app_update: a damaged download (SHA-256) is refused", res.get("ok") is False and "SHA-256" in json.dumps(res), json.dumps(res)[:300])
         release(hashlib.sha256(apk).hexdigest())
+
+        # the app's own Settings: it checks by itself, and Download puts the checked APK into Downloads
+        def in_settings() -> bool:
+            adb("shell", "input", "keyevent", "224")
+            adb("shell", "am", "start", "-n", "io.github.angeeinstein.benchlink/.app.MainActivity")
+            time.sleep(2)
+            wait_for(lambda: ui_has(r'content-desc="Settings"', tap=True), 20)
+            return wait_for(lambda: ui_has(r'content-desc="Download the update"'), 60)
+        found = in_settings()
+        check("app: Settings says that a newer version is available", found and f"version {UPDATE_NAME} is available" in app_ui[0],
+              " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+        if 23 <= api <= 28:  # the storage permission of these versions (asked for by the app; its dialog is Android's own)
+            for p in ("READ", "WRITE"):  # writing works only with both; the dialog grants them together
+                adb("shell", "pm", "grant", "io.github.angeeinstein.benchlink", f"android.permission.{p}_EXTERNAL_STORAGE")
+        wait_for(lambda: ui_has(r'content-desc="Download the update"', tap=True), 30)
+        saved = wait_for(lambda: ui_has(r'content-desc="Open Downloads"', unless="downloading|saved|not saved"), 90)
+        name = f"/sdcard/Download/benchlink-{UPDATE_NAME}.apk"
+        size = adb("shell", f"wc -c < '{name}'").strip()
+        check("app: Download saves the release's APK in Downloads, whole", saved and size == str(len(apk)),
+              f"{size!r} of {len(apk)}; " + " | ".join(re.findall(r'text="([^"]+)"', app_ui[0]))[:600])
+        adb("shell", "rm", "-f", name)
+        adb("shell", "input", "keyevent", "3")
         adb("shell", "svc", "power", "stayon", "true")  # keep the screen on: the installer shows there
         adb("shell", "input", "keyevent", "224")
         adb("shell", "input", "keyevent", "82")
