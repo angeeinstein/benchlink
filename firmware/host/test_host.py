@@ -90,6 +90,7 @@ class Hub:
         self.n = 0
         self.handshake_delay = 0.0
         self.chunk_bytes = 49152
+        self.features = ["telemetry", "event_levels"]
 
     async def process_request(self, connection, request):
         if self.handshake_delay:
@@ -101,7 +102,7 @@ class Hub:
         assert hello["type"] == "hello", hello
         self.hello = hello
         await ws.send(json.dumps({"type": "welcome", "protocol": 1, "device_id": hello["device_id"], "server_time": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
-                                  "ping_interval_s": 1, "offline_after_s": 60, "max_frame_bytes": 262144, "chunk_bytes": self.chunk_bytes, "features": ["telemetry", "event_levels"], "telemetry_interval_s": 1}))
+                                  "ping_interval_s": 1, "offline_after_s": 60, "max_frame_bytes": 262144, "chunk_bytes": self.chunk_bytes, "features": self.features, "telemetry_interval_s": 1}))
         self.ws = ws
         self.welcomes += 1
         self.connected.set()
@@ -187,6 +188,17 @@ class SensorTest(unittest.IsolatedAsyncioTestCase):
             ws.protocol.send_text(json.dumps({"type": "request", "id": rid, "action": action, "args": {}, "timeout_ms": 10000}).encode())
         ws.transport.write(b"".join(ws.protocol.data_to_send()))
         return [await self.hub.wait_for(lambda m, rid=rid: m.get("type") == "response" and m.get("id") == rid) for rid, _ in requests]
+
+    async def test_a_file_has_a_name_when_the_hub_knows_files(self):
+        head = (await self.together(("big", "get_log")))[0]
+        self.assertEqual(head["content"], [{"type": "text", "chunked": True}])  # an older hub: a text as before
+        self.hub.features = [*self.hub.features, "files"]
+        self.hub.msgs.clear()
+        self.hub.connected.clear()
+        await self.hub.ws.close()
+        await asyncio.wait_for(self.hub.connected.wait(), 10)
+        head = (await self.together(("big", "get_log")))[0]
+        self.assertEqual(head["content"], [{"type": "file", "mime_type": "text/csv", "name": "sensor log.csv", "chunked": True}])
 
     async def test_a_request_during_a_large_answer_runs_after_it(self):
         _, a, b = await self.together(("big", "get_log"), ("r1", "read"), ("r2", "read"))

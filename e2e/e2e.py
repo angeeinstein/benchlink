@@ -321,19 +321,19 @@ class PsuAgent(AgentProc):
     """Agent with a simulated power supply (driver sim_psu) and, with latch_key, a second one that lets
     AI agents release a STOP (psu-latch)."""
 
-    def __init__(self, key: str, latch_key: str = ""):
+    def __init__(self, key: str, latch_key: str = "", charger_key: str = ""):
         super().__init__(key, 0)
         ws = HUB.replace("http://", "ws://").replace("https://", "wss://")
         with open(self.cfg, "w") as f:
             f.write(f'[hub]\nurl = "{ws}"\n[logging]\nfile = "{self.dir}/agent.log"\nlevel = "INFO"\n'
                     f'[[device]]\nid = "psu-sim"\ndriver = "sim_psu"\nkey = "{key}"\n'
                     f'[device.options]\nv_limit = 25\ni_limit = 5\nload_ohm = 10\nnoise = 0\ntelemetry_period_s = 0.5\n'
-                    + (f'[[device]]\nid = "psu-latch"\ndriver = "sim_psu"\nkey = "{latch_key}"\n[device.options]\nstop_latch = true\n' if latch_key else ''))
+                    + (f'[[device]]\nid = "psu-latch"\ndriver = "sim_psu"\nkey = "{latch_key}"\n[device.options]\nstop_latch = true\n[[device]]\nid = "charger-sim"\ndriver = "sim_charger"\nkey = "{charger_key}"\n' if latch_key else ''))
 
 
 def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
     key = add_device(admin, csrf, "psu-sim", "simulated supply")
-    agent = PsuAgent(key, add_device(admin, csrf, "psu-latch", "supply with a latched STOP"))
+    agent = PsuAgent(key, add_device(admin, csrf, "psu-latch", "supply with a latched STOP"), add_device(admin, csrf, "charger-sim"))
     agent.start()
     try:
         check("psu: simulated supply connects", wait_for(lambda: (device(mcp, "psu-sim") or {}).get("online"), 20) is not None, agent.log()[-500:])
@@ -551,6 +551,17 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         check("psu: release_stop (explicit) needs confirm: true", r.get("isError") and "confirm: true" in text_of(r), text_of(r)[:200])
         r = latch("release_stop", confirm=True)
         check("psu: ...with it an AI agent releases the STOP, and the output is still off", not r.get("isError") and json.loads(text_of(r)).get("enabled") is False, text_of(r)[:200])
+        # a file as a result: an AI agent gets its first lines and is told that there is more
+        job = lambda action, args=None, **kw: mcp.tool("call", device_id="charger-sim", action=action, args=args or {}, **kw)  # noqa: E731
+        job("start_recording", {"name": "e2e"})
+        time.sleep(4)
+        job("stop_recording")
+        r = job("get_recording_csv", {"recording_id": "r1"})
+        t = text_of(r)
+        check("files: an AI agent gets name, size and first lines, and is told that it is only a part",
+              t.startswith('File "e2e.csv" (text/csv, ') and "Only its beginning follows" in t and "t_s,voltage_v,current_a" in t and t.count("\n") < 40, t[:300])
+        r = job("start_charge", {"battery_id": "b1"})
+        check("charger: start_charge (explicit) needs confirm: true", r.get("isError") and "confirm: true" in text_of(r), text_of(r)[:200])
         latch("set_load", {"ohms": 0.1})
         latch("set_output", {"voltage_v": 5, "enabled": True})
         r = latch("reset_protection", confirm=True)
@@ -559,6 +570,7 @@ def psu_check(admin: "Browser", csrf: str, mcp: "Mcp") -> None:
         agent.stop()
         delete_device(admin, csrf, "psu-sim")
         delete_device(admin, csrf, "psu-latch")
+        delete_device(admin, csrf, "charger-sim")
 
 
 # -- main --------------------------------------------------------------------------------------------

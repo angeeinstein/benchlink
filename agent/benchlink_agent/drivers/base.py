@@ -298,7 +298,7 @@ def normalize_content(result: Any) -> list[dict]:
         return [protocol.text("OK")]
     if isinstance(result, str):
         return [protocol.text(result)]
-    if isinstance(result, dict) and result.get("type") in ("text", "json", "image", "audio"):
+    if isinstance(result, dict) and result.get("type") in ("text", "json", "image", "audio", "file"):
         return [result]
     if isinstance(result, list) and all(isinstance(i, dict) and "type" in i for i in result):
         return result

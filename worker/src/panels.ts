@@ -23,6 +23,11 @@ export const PANELS_CSS = `
 .panel .ph{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .panel .ph h3{font-size:15px;margin:0}.panel .ph .grow{flex:1}
 .panel .ph .prot:has([data-locked]){order:1;flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px}.panel .guard{margin-top:8px}
+.panel.job .jobtext{margin:0 0 10px}.panel.job .jobtext:empty,.panel.job .jobfacts:empty{display:none}.panel.job .jobfacts{margin-bottom:12px;flex-wrap:wrap}.panel.job .badge.run{border-color:var(--ok);color:var(--ok)}
+.jobbar{height:10px;border-radius:5px;background:var(--line);overflow:hidden;margin:0 0 12px}.jobbar i{display:block;height:100%;background:var(--accent);transition:width .5s}
+.panel.job .fields{margin-bottom:10px}.panel.job details{margin:8px 0}.panel.job h4{margin:14px 0 6px;font-size:14px}
+.jobrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 0;border-top:1px solid var(--line)}.jobrow button{margin-left:auto}
+.tablebox{overflow:auto;max-height:320px;margin:8px 0}.tablebox table{border-collapse:collapse;font-size:13px}.tablebox th,.tablebox td{padding:3px 12px 3px 0;text-align:right;white-space:nowrap}
 .panel .pmsg{font-size:12px;min-height:1.2em}
 .panel .pmsg.bad{color:var(--bad)}
 .panel.off .sp,.panel.off .sw{opacity:.5}
@@ -222,7 +227,9 @@ const BLP = (() => {
   // Runs an action the way a person in the dashboard does, who may use everything the device offers:
   // asks first only when the device wants it (ask).
   async function run(dev, action, args, opts = {}) {
-    const no = await ask(dev, byName(dev)[action], args, "Run " + (opts.what || action));
+    const spec = byName(dev)[action];
+    // a trait's own check is run first, also when the action does not name it
+    const no = await ask(dev, spec && opts.check && !spec.check_action && byName(dev)[opts.check] ? { ...spec, check_action: opts.check } : spec, args, opts.label || "Run " + (opts.what || action));
     if (no) return no;
     return call(dev, action, args, { history: opts.history, timeout_ms: opts.timeout_ms });
   }
@@ -1343,10 +1350,240 @@ const BLP = (() => {
     for (const c of res.content || []) {
       if (c.type === "text") box.append(el("pre", { class: "mono" }, c.text.slice(0, 2000)));
       else if (c.type === "image") box.append(el("img", { src: "data:" + c.mime_type + ";base64," + c.data, alt: "image from device" }));
+      else if (c.type === "file") box.append(el("button", { type: "button", class: "small", onclick: () => saveFile(fileBytes(c), c.name, c.mime_type) }, "Download " + c.name));
       else if (c.type === "json") box.append(el("pre", { class: "mono" }, JSON.stringify(c.data, null, 1).slice(0, 2000)));
     }
     return box;
   }
+  // -- jobs: something the device does by itself for a while (docs/traits/README.md): charge a battery,
+  // run a program, record. One panel for all three: choose, check, start, follow, stop, results.
+  const JOBS = [
+    { type: "battery_charger", trait: "battery_charger/1", title: "Battery charger", start: "start_charge", check: "check_charge", stop: "stop_charge", status: "get_charge_status",
+      pick: ["battery_id", "battery"], from: { action: "list_batteries", items: "batteries" }, go: "Start charging", halt: "Stop charging", part: "soc",
+      history: { action: "get_charge_history", items: "charges", title: "Last charges" } },
+    { type: "sequencer", trait: "sequencer/1", title: "Programs", start: "run_sequence", check: "check_sequence", stop: "stop_sequence", status: "get_sequence_status",
+      pick: ["sequence_id", "sequence"], from: { action: "list_sequences", items: "sequences" }, go: "Run", halt: "Stop program", part: "progress",
+      results: "get_sequence_results" },
+    { type: "recorder", trait: "recorder/1", title: "Recordings", start: "start_recording", stop: "stop_recording", list: "list_recordings", items: "recordings",
+      go: "Start recording", halt: "Stop recording", file: "get_recording_csv", pick: [] },
+  ];
+  const usable = (dev, name) => { const a = name && byName(dev)[name]; return a && (a.access || "normal") !== "none" ? a : null; };
+  const duration = (x) => { const t = Math.max(0, Math.round(x)), h = Math.floor(t / 3600), p2 = (n) => String(n).padStart(2, "0"); return h ? h + ":" + p2(Math.floor((t % 3600) / 60)) + ":" + p2(t % 60) : Math.floor(t / 60) + ":" + p2(t % 60); };
+  const sizeText = (n) => (n < 1000 ? n + " B" : n < 1e6 ? (n / 1000).toFixed(1) + " kB" : (n / 1e6).toFixed(1) + " MB");
+  const whenShort = (iso) => { const t = Date.parse(iso || ""); return isNaN(t) ? "" : new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); };
+  function saveFile(data, name, type) {
+    const url = URL.createObjectURL(new Blob([data], { type })), a = el("a", { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  const fileBytes = (c) => Uint8Array.from(atob(c.data), (x) => x.charCodeAt(0));
+
+  /** Results as columns and rows: a curve of one column over another, the table and a CSV. */
+  function resultsNode(d) {
+    const cols = (d && Array.isArray(d.columns) ? d.columns : []).map((c) => (c && typeof c === "object" ? { name: String(c.name || ""), unit: c.unit ? String(c.unit) : "" } : { name: String(c), unit: "" }));
+    const rows = d && Array.isArray(d.rows) ? d.rows.filter(Array.isArray) : [];
+    if (!cols.length || !rows.length) return el("p", { class: "mut small" }, "No readings yet.");
+    const head = (c) => c.name + (c.unit ? " (" + c.unit + ")" : ""), box = el("div", { "data-results": "" });
+    const numeric = cols.map((_, i) => rows.filter((r) => typeof r[i] === "number").length > 1);
+    const able = cols.map((_, i) => i).filter((i) => numeric[i]);
+    if (able.length > 1) {
+      // over the setpoint rather than over the step number, where there is one
+      let x = able.length > 2 && /^(step|row|n|#|index)$/i.test(cols[able[0]].name) ? able[1] : able[0], y = able[able.length - 1];
+      const plot = el("div", {});
+      const choose = (label, get, set) => el("label", { class: "small mut" }, label + " ", el("select", { onchange: (ev) => { set(Number(ev.target.value)); draw(); } }, ...able.map((i) => el("option", { value: i, selected: i === get() }, head(cols[i])))));
+      const draw = () => {
+        const pts = rows.filter((r) => typeof r[x] === "number" && typeof r[y] === "number").map((r) => [r[x], r[y]]);
+        const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]), W = 600, H = 200, P = 40;
+        const lim = (v) => { let lo = Infinity, hi = -Infinity; for (const q of v) { if (q < lo) lo = q; if (q > hi) hi = q; } return lo === hi ? [lo - 1, hi + 1] : [lo, hi]; };
+        const [x0, x1] = lim(xs), [y0, y1] = lim(ys), f = (n) => String(Number(n.toPrecision(3)));
+        const X = (v) => (P + ((v - x0) / (x1 - x0)) * (W - 2 * P)).toFixed(1), Y = (v) => (H - P - ((v - y0) / (y1 - y0)) * (H - 2 * P)).toFixed(1);
+        plot.innerHTML = '<svg class="plot" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="curve"><line x1="' + P + '" y1="' + (H - P) + '" x2="' + (W - P) + '" y2="' + (H - P) + '" stroke="currentColor" stroke-opacity=".3"/><line x1="' + P + '" y1="' + P + '" x2="' + P + '" y2="' + (H - P) + '" stroke="currentColor" stroke-opacity=".3"/><polyline points="' + pts.map((q) => X(q[0]) + "," + Y(q[1])).join(" ") + '" fill="none" stroke="var(--accent)" stroke-width="1.6"/>' +
+          (pts.length <= 60 ? pts.map((q) => '<circle cx="' + X(q[0]) + '" cy="' + Y(q[1]) + '" r="2.5" fill="var(--accent)"/>').join("") : "") +
+          '<g font-size="12" fill="currentColor"><text x="2" y="' + (P + 4) + '">' + f(y1) + '</text><text x="2" y="' + (H - P) + '">' + f(y0) + '</text><text x="' + P + '" y="' + (H - 14) + '">' + f(x0) + '</text><text x="' + (W - P) + '" y="' + (H - 14) + '" text-anchor="end">' + f(x1) + "</text></g></svg>";
+      };
+      draw();
+      box.append(plot, el("div", { class: "row" }, choose("Curve", () => y, (i) => (y = i)), choose("over", () => x, (i) => (x = i))));
+    }
+    const cell = (v) => (v == null ? "–" : typeof v === "number" ? String(Number(v.toPrecision(6))) : String(v));
+    const SHOW = 100;
+    const csvCell = (v) => { const t = v == null ? "" : String(v), q = typeof v === "string" && /^[=+\-@\t]/.test(t) ? "'" + t : t; return /[",\r\n]/.test(q) ? '"' + q.replace(/"/g, '""') + '"' : q; };
+    box.append(el("div", { class: "tablebox" }, el("table", { class: "res" }, el("thead", {}, el("tr", {}, ...cols.map((c) => el("th", {}, head(c))))), el("tbody", {}, ...rows.slice(0, SHOW).map((r) => el("tr", {}, ...cols.map((_, i) => el("td", {}, cell(r[i])))))))));
+    if (rows.length > SHOW) box.append(el("p", { class: "mut small" }, "The first " + SHOW + " of " + rows.length + " rows; all are in the CSV."));
+    box.append(el("button", { type: "button", class: "small", onclick: () => saveFile([cols.map((c) => csvCell(head(c))).join(","), ...rows.map((r) => cols.map((_, i) => csvCell(r[i])).join(","))].join("\r\n") + "\r\n", String(d.name || "results").replace(/[\\/:*?"<>|]/g, "_") + ".csv", "text/csv") }, "Download CSV"));
+    return box;
+  }
+
+  function jobPanel(J, dev, ctx) {
+    const A = byName(dev), start = A[J.start], props = (start.input_schema && start.input_schema.properties) || {};
+    const need = new Set((start.input_schema && start.input_schema.required) || []);
+    const badge = el("span", { class: "badge" }, "–"), text = el("p", { class: "jobtext", role: "status" }), facts = el("div", { class: "pw-meas jobfacts" });
+    const bar = el("div", { class: "jobbar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", hidden: true }, el("i", {}));
+    const msg = el("div", { class: "pmsg" }), more = el("div", {});
+    // the form: what is meant (the battery, the program) and what is required; the rest is folded away
+    const fields = Object.entries(props).map(([n, spec]) => {
+      const list = J.from && J.pick.includes(n) && !(spec.ui && spec.ui.options_from) ? { ...spec, ui: { ...spec.ui, options_from: J.from } } : spec;
+      return field(n, list, need.has(n), dev);
+    });
+    const names = Object.keys(props), first = fields.filter((_, i) => need.has(names[i]) || J.pick.includes(names[i]) || names.length <= 2), rest = fields.filter((f) => !first.includes(f));
+    const read = () => { const args = {}; for (const f of fields) { const v = f.input.read(); if (v !== undefined) args[f.input.dataset.name] = v; } return args; };
+    const go = el("button", { type: "button", class: "primary" }, J.go), check = J.check && usable(dev, J.check) ? el("button", { type: "button" }, "Check") : null;
+    const halt = el("button", { type: "button", class: "jobstop" }, J.halt);
+    const form = el("div", { class: "jobform" }, first.length ? el("div", { class: "fields" }, ...first.map((f) => f.label)) : null,
+      rest.length ? el("details", { class: "small" }, el("summary", { class: "mut" }, "More options"), el("div", { class: "fields" }, ...rest.map((f) => f.label))) : null,
+      el("div", { class: "row" }, check, go));
+    const box = el("div", { class: "panel job", "data-panel": J.type },
+      el("div", { class: "ph" }, el("h3", {}, J.title), badge, el("span", { class: "grow" })), text, bar, facts, halt, form, msg, more);
+    let active = null, busy = false, err = "", lastAsk = 0, asking = false, endedBefore = null;
+    const say = (t, bad) => { msg.textContent = t || ""; msg.className = "pmsg " + (bad ? "bad" : "mut"); };
+    const lock = () => {
+      const why = !dev.online ? "the device is offline" : dev.read_only ? "the device is read-only" : "";
+      for (const b of [go, halt]) { b.disabled = busy || !!why; b.title = why; }
+      if (check) { check.disabled = busy || !dev.online; check.title = dev.online ? "" : "the device is offline"; }
+      box.classList.toggle("off", !dev.online);
+    };
+    async function act(fn) {
+      if (busy) return;
+      busy = true; lock();
+      try { await fn(); } catch { say("a field does not hold valid JSON", true); } finally { busy = false; lock(); }
+    }
+    const missing = () => { const i = names.findIndex((n, k) => need.has(n) && fields[k].input.read() === undefined); if (i >= 0) { say("Choose: " + human(names[i].replace(/_id$/, "")), true); fields[i].input.focus(); } return i >= 0; };
+    go.addEventListener("click", () => act(async () => {
+      if (missing()) return;
+      const args = read();
+      say("");
+      const res = await run(dev, J.start, args, { label: J.go + (J.check ? "" : " on " + dev.id), check: J.check });
+      if (res.cancelled) return;
+      if (!res.ok) { say(res.error, true); if (ctx.log && !res.refused) ctx.log(J.start, args, res); }
+      endedBefore = null;
+      await refresh();
+    }));
+    if (check) check.addEventListener("click", () => act(async () => {
+      if (missing()) return;
+      const known = (A[J.check].input_schema && A[J.check].input_schema.properties) || {};
+      const res = await call(dev, J.check, Object.fromEntries(Object.entries(read()).filter(([k]) => k in known)), { history: false });
+      const d = jsonOf(res), no = !res.ok || (d && d.ok === false);
+      say(res.ok ? checkText(res) || "OK" : res.error, no);
+    }));
+    halt.addEventListener("click", () => act(async () => {
+      const res = await run(dev, J.stop, {}, { label: J.halt });
+      if (res.cancelled) return;
+      say(res.ok ? "" : res.error, !res.ok);
+      if (!res.ok && ctx.log) ctx.log(J.stop, {}, res);
+      await refresh();
+    }));
+
+    const num = (v, unit, d) => (typeof v === "number" ? v.toFixed(d) + " " + unit : null);
+    function show(st) {
+      const was = active;
+      active = typeof st.active === "boolean" ? st.active : st.outcome === "running" || st.state === "running";
+      box.dataset.active = String(active);
+      const ended = st.outcome || st.state;
+      badge.textContent = active ? human(String(st.phase_name || st.phase || "running")) : ended === "done" ? "Done" : ended === "aborted" ? "Ended early" : "Ready";
+      badge.className = "badge" + (active ? " run" : ended === "aborted" ? " warn" : "");
+      text.textContent = st.text || "";
+      const part = typeof st[J.part] === "number" ? Math.max(0, Math.min(1, st[J.part])) : null;
+      bar.hidden = !(active && part != null);
+      if (part != null) { bar.firstChild.style.width = (part * 100).toFixed(1) + "%"; bar.setAttribute("aria-valuenow", String(Math.round(part * 100))); }
+      facts.textContent = "";
+      const list = [
+        ["Battery charge", typeof st.soc === "number" ? Math.round(st.soc * 100) + " %" : null],
+        ["Step", active && st.step != null && typeof st.step !== "object" ? st.step + (st.steps ? " of " + st.steps : "") : null],
+        ["Voltage", num(st.v, "V", 2)], ["Current", num(st.i, "A", 2)], ["Charged", num(st.ah, "Ah", 2)], ["Energy", num(st.wh, "Wh", 1)],
+        ["Running for", active && typeof st.elapsed_s === "number" ? duration(st.elapsed_s) : null], ["Left", active && typeof st.remaining_s === "number" ? "about " + duration(st.remaining_s) : null],
+      ];
+      for (const [k, v] of list) if (v != null) facts.append(el("div", { class: "ro" }, el("b", {}, v), el("span", { class: "k" }, k)));
+      halt.hidden = !active; form.hidden = !!active;
+      if (was && !active) later(); // just ended
+    }
+    // -- what follows: results, the last charges, the recordings
+    async function later() {
+      if (J.results && usable(dev, J.results)) {
+        const res = await call(dev, J.results, {}, { history: false }), d = jsonOf(res);
+        more.textContent = "";
+        if (res.ok && d && Array.isArray(d.rows) && d.rows.length) more.append(el("h4", {}, "Results" + (d.name ? ": " + d.name : "")), resultsNode(d));
+      }
+      if (hist && hist.open) loadHistory();
+    }
+    let hist = null, histList = null;
+    async function loadHistory() {
+      const arg = J.pick.map((n) => fields[names.indexOf(n)]).find(Boolean), v = arg && arg.input.read();
+      if (v === undefined) { histList.textContent = "Choose a battery first."; return; }
+      const res = await call(dev, J.history.action, { [arg.input.dataset.name]: v }, { history: false }), d = jsonOf(res);
+      const items = d && Array.isArray(d[J.history.items]) ? d[J.history.items] : null;
+      histList.textContent = "";
+      if (!items) { histList.textContent = res.ok ? "" : res.error; return; }
+      if (!items.length) histList.textContent = "None yet.";
+      for (const it of items.slice(0, 20)) histList.append(el("div", { class: "jobrow" }, el("span", { class: "mut small" }, whenShort(it.started_utc)), el("span", {}, it.text || [it.outcome, num(it.ah, "Ah", 2), num(it.wh, "Wh", 1)].filter(Boolean).join(" · "))));
+    }
+    if (J.history && usable(dev, J.history.action)) {
+      histList = el("div", {});
+      hist = el("details", { class: "small", ontoggle: () => { if (hist.open) loadHistory(); } }, el("summary", { class: "mut" }, J.history.title), histList);
+      box.append(hist);
+    }
+    let rowsSig = "";
+    function showList(items) {
+      const sig = JSON.stringify(items);
+      if (sig === rowsSig) return;
+      rowsSig = sig;
+      more.textContent = "";
+      for (const it of items.filter((r) => !r.active).slice(0, 50)) {
+        const meta = [whenShort(it.started_utc), typeof it.duration_s === "number" ? duration(it.duration_s) : "", typeof it.bytes === "number" ? sizeText(it.bytes) : ""].filter(Boolean).join(" · ");
+        const b = usable(dev, J.file) ? el("button", { type: "button", class: "small", "data-download": it.id, onclick: async () => {
+          b.disabled = true; b.textContent = "Loading…";
+          const idArg = Object.keys((A[J.file].input_schema && A[J.file].input_schema.properties) || {})[0] || "recording_id";
+          const res = await call(dev, J.file, { [idArg]: it.id }, { history: false, timeout_ms: 60000 });
+          b.disabled = false; b.textContent = "Download";
+          const f = (res.content || []).find((c) => c.type === "file"), t = (res.content || []).find((c) => c.type === "text");
+          if (!res.ok || !(f || t)) return say(res.error || "the device sent no file", true);
+          say("");
+          if (f) saveFile(fileBytes(f), f.name, f.mime_type); else saveFile(t.text, (it.name || it.id) + ".csv", "text/csv");
+        } }, "Download") : null;
+        more.append(el("div", { class: "jobrow" }, el("span", {}, it.name || it.id), el("span", { class: "mut small" }, meta), b));
+      }
+    }
+    async function refresh() {
+      if (asking || !dev.online) return;
+      asking = true; lastAsk = Date.now();
+      try {
+        const res = await call(dev, J.status || J.list, {}, { history: false }), d = jsonOf(res);
+        if (!res.ok || !d) { err = res.error || "no status"; say(err, true); return; }
+        if (err) { err = ""; say(""); }
+        if (J.list) {
+          const items = Array.isArray(d[J.items]) ? d[J.items] : [], on = items.find((r) => r.active);
+          show(on ? { active: true, text: on.name || on.id, elapsed_s: on.duration_s } : { active: false, text: items.length ? "" : "No recordings yet." });
+          showList(items);
+        } else {
+          show(d);
+          if (endedBefore === null) { endedBefore = true; if (!active) later(); }
+        }
+      } finally { asking = false; lock(); }
+    }
+    // the status is read again every 4 s while something runs, else every 30 s, and only while the page
+    // shows it; a new event (it ended, STOP) asks at once
+    let alertKey, wasOn = dev.online, seen = false;
+    live(dev.id, (d) => {
+      dev.online = d.online; if (typeof d.read_only === "boolean") dev.read_only = d.read_only;
+      const k = keyOf(d.last_alert);
+      if ((d.online && !wasOn) || (alertKey !== undefined && k !== alertKey)) refresh();
+      alertKey = k; wasOn = d.online; lock();
+    }, box);
+    const born = Date.now(), timer = setInterval(() => {
+      if (box.isConnected) seen = true;
+      else if (seen || Date.now() - born > 10000) { clearInterval(timer); return; }
+      if (!document.hidden && box.isConnected && Date.now() - lastAsk >= (active ? 4000 : 30000)) refresh();
+    }, 1000);
+    lock(); refresh();
+    return box;
+  }
+  for (const J of JOBS) register({
+    type: J.type,
+    title: J.title,
+    covers: [J.start, J.check, J.stop, J.status, J.list, J.from && J.from.action, J.results, J.history && J.history.action, J.file].filter(Boolean),
+    match(dev) { return (dev.traits || []).includes(J.trait) && usable(dev, J.start) && usable(dev, J.stop) && usable(dev, J.status || J.list) ? [{ key: J.type }] : []; },
+    preview: () => pv.button(J.go),
+    render: (dev, p, ctx = {}) => jobPanel(J, { ...dev }, ctx),
+  });
+
   register({
     type: "action",
     title: "Action",

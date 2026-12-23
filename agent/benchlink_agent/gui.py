@@ -95,6 +95,16 @@ DRIVER_FORMS: dict[str, dict] = {
             ("telemetry_period_s", "Telemetry every (s)", "float", 1.0),
         ],
     },
+    "sim_charger": {
+        "title": "Simulated charger with programs and recorder (nothing real connected)",
+        "fields": [],
+        "options": [
+            ("charge_s", "A charge takes (s)", "float", 20.0),
+            ("step_s", "A program's step takes (s)", "float", 0.5),
+            ("v_limit", "Voltage limit (V)", "float", 25.0),
+            ("i_limit", "Current limit (A)", "float", 5.0),
+        ],
+    },
     "camera": {
         "title": "Camera (webcam, Raspberry Pi camera, …)",
         "fields": [],
@@ -109,11 +119,11 @@ DRIVER_FORMS: dict[str, dict] = {
     },
 }
 KEY_SOURCES = (("key", "Key"), ("key_env", "Environment variable"), ("key_file", "Key file"))
-TEST_ACTIONS = {"rigol_mho": "identify", "scpi_raw": "identify", "sim_psu": "get_status", "camera": "capture"}  # read-only
+TEST_ACTIONS = {"rigol_mho": "identify", "scpi_raw": "identify", "sim_psu": "get_status", "sim_charger": "get_status", "camera": "capture"}  # read-only
 
 
 def device_target(dev: dict) -> str:
-    if dev.get("driver") == "sim_psu":
+    if dev.get("driver") in ("sim_psu", "sim_charger"):
         return "simulated"
     if dev.get("driver") == "camera":
         o = dev.get("options") if isinstance(dev.get("options"), dict) else {}

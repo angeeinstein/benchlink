@@ -42,7 +42,7 @@ class SensorExample {
             snprintf(line, sizeof line, "%d,%.2f,%.1f\n", -i, temperatureAt(t), humidityAt(t));
             log_ += line;
           }
-          r.largeText(log_.data(), log_.size());
+          r.file("sensor log.csv", "text/csv", log_.data(), log_.size());
         });
 
     bl.action("get_info", "Firmware and sensor details.").handler([](benchlink::Args&, benchlink::Reply& r) {

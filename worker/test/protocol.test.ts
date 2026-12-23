@@ -140,6 +140,9 @@ describe("chunk reassembly", () => {
     const items = a.content();
     expect(items).toEqual([{ type: "audio", mime_type: "audio/wav", data: btoa("RIFF") }]);
     expect(toMcpContent(items)).toEqual([{ type: "audio", data: btoa("RIFF"), mimeType: "audio/wav" }]);
+    const f = new ChunkAssembler({ chunks: 1, content: [{ type: "file", name: "a.csv", mime_type: "text/csv", chunked: true }] });
+    f.add({ seq: 0, data_b64: b64("a,b") });
+    expect(f.content()).toEqual([{ type: "file", name: "a.csv", mime_type: "text/csv", data: btoa("a,b") }]);
     expect(normalizeContent([{ type: "audio", data: "AAAA" }])).toEqual([{ type: "audio", mime_type: "audio/wav", data: "AAAA" }]);
     expect(normalizeContent([{ type: "audio", mime_type: "application/x-sh", data: "AAAA" }])).toEqual([]);
   });
@@ -159,6 +162,26 @@ describe("MCP content", () => {
       { type: "text", text: '{"a":1}' },
       { type: "image", data: "AAAA", mimeType: "image/png" },
     ]);
+  });
+  it("gives an AI agent the first lines of a file, and says that it is only a part", () => {
+    const f = (name: string, mime_type: string, text: string) => (toMcpContent([{ type: "file", name, mime_type, data: b64(text) }])[0] as { text: string }).text;
+    expect(f("a.csv", "text/csv", "t,v\n0,1\n")).toBe('File "a.csv" (text/csv, 8 bytes), complete:\nt,v\n0,1\n');
+    const long = f("a.csv", "text/csv", Array.from({ length: 5000 }, (_, i) => `${i},1.234`).join("\n"));
+    expect(long).toContain("Only its beginning follows; a person can download the whole file in the dashboard");
+    expect(long).toContain("\n29,1.234\n");
+    expect(long).not.toContain("\n30,1.234");
+    expect(f("a.csv", "text/csv", "x".repeat(100_000)).length).toBeLessThan(4300);
+    expect(f("a.zip", "application/zip", "PK")).toBe('[File "a.zip" (application/zip, 2 bytes): a person can download the whole file in the dashboard]');
+  });
+  it("keeps a file's name harmless, and its type a type", () => {
+    const n = (name: unknown, mime_type: unknown = "text/csv") => normalizeContent([{ type: "file", name, mime_type, data: "YQ==" }])[0] as { name: string; mime_type: string };
+    expect(n("run 12.csv").name).toBe("run 12.csv");
+    expect(n("../../etc/passwd").name).toBe("_.._etc_passwd");
+    expect(n("a\u202evsc.exe").name).toBe("avsc.exe");
+    expect(n(5).name).toBe("file");
+    expect(n("x".repeat(300)).name.length).toBe(100);
+    expect(n("a", "text/html; charset=x").mime_type).toBe("application/octet-stream");
+    expect(normalizeContent([{ type: "file", name: "a" }])).toEqual([]);
   });
   it("truncates very long text", () => {
     const [t] = toMcpContent([{ type: "text", text: "x".repeat(300_000) }]);

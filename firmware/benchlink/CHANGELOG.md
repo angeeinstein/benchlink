@@ -5,6 +5,11 @@ pin it with that tag (see `../README.md`, "Use it from another repository"). Ver
 semantic versioning; while it is 0.x a new minor version (0.2.0) may change the API, a patch
 (0.1.1) never does.
 
+## 0.9.0
+
+- `r.file(name, mime, data, len)`: a result that is a file, e.g. a recording as CSV. The dashboard offers it
+  as a download, an AI agent gets its size and first lines. A hub that does not know files gets a text as before.
+
 ## 0.8.0
 
 - `.checkAction("check_charge")`: before the action, the dashboard runs that one with the same arguments

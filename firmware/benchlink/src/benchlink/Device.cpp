@@ -77,12 +77,22 @@ JsonVariant Reply::jsonValue() {
 JsonObject Reply::json() { return jsonValue().to<JsonObject>(); }
 
 Reply& Reply::image(const uint8_t* data, size_t len, const char* mime) {
-  if (Slot* s = d_ ? d_->slotOf(*this) : nullptr) s->blob = data, s->blobLen = len, s->blobType = "image", s->blobMime = mime ? mime : "image/png";
+  if (Slot* s = d_ ? d_->slotOf(*this) : nullptr) s->blob = data, s->blobLen = len, s->blobType = "image", s->blobMime = mime ? mime : "image/png", s->blobName.clear();
   return *this;
 }
 
 Reply& Reply::largeText(const char* data, size_t len) {
-  if (Slot* s = d_ ? d_->slotOf(*this) : nullptr) s->blob = (const uint8_t*)data, s->blobLen = len, s->blobType = "text", s->blobMime.clear();
+  if (Slot* s = d_ ? d_->slotOf(*this) : nullptr) s->blob = (const uint8_t*)data, s->blobLen = len, s->blobType = "text", s->blobMime.clear(), s->blobName.clear();
+  return *this;
+}
+
+Reply& Reply::file(const char* name, const char* mime, const void* data, size_t len) {
+  Slot* s = d_ ? d_->slotOf(*this) : nullptr;
+  if (!s) return *this;
+  std::string m = mime ? mime : "application/octet-stream";
+  // a hub that does not know files yet: a text still arrives as a text
+  if (!d_->filesOk_ && m.compare(0, 5, "text/") == 0) return largeText((const char*)data, len);
+  s->blob = (const uint8_t*)data, s->blobLen = len, s->blobType = "file", s->blobMime = m, s->blobName = name ? name : "file";
   return *this;
 }
 
@@ -655,8 +665,12 @@ void Device::handleWelcome(JsonObjectConst w) {
   maxFrameBytes_ = w["max_frame_bytes"].is<uint32_t>() && w["max_frame_bytes"].as<uint32_t>() >= 4096 ? w["max_frame_bytes"].as<uint32_t>() : 262144;
   telemetryOn_ = false;
   live_ = false;  // a new connection starts at the normal rate
-  for (JsonVariantConst f : w["features"].as<JsonArrayConst>())
-    if (f.is<const char*>() && !strcmp(f.as<const char*>(), "telemetry")) telemetryOn_ = true;
+  filesOk_ = false;
+  for (JsonVariantConst f : w["features"].as<JsonArrayConst>()) {
+    if (!f.is<const char*>()) continue;
+    if (!strcmp(f.as<const char*>(), "telemetry")) telemetryOn_ = true;
+    if (!strcmp(f.as<const char*>(), "files")) filesOk_ = true;
+  }
   telemetryIntervalMs_ = secondsToMs(w["telemetry_interval_s"], 5000, 500);
   double t;
   serverTime_ = parseIsoTime(w["server_time"] | "", t) ? t : 0;
@@ -941,8 +955,9 @@ void Device::finish(Slot& s, bool ok, const std::string& error) {
     JsonObject item = content.add<JsonObject>();
     item["type"] = s.blobType;
     if (!s.blobMime.empty()) item["mime_type"] = s.blobMime;
+    if (!s.blobName.empty()) item["name"] = s.blobName;
     if (s.blobLen <= kInlineBlob) {
-      if (s.blobType == "image") {
+      if (s.blobType != "text") {
         Bytes b64(p_);
         size_t len = base64Length(s.blobLen);
         noBase64 = !b64.reserve(len + 1);

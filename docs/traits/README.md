@@ -55,6 +55,69 @@ Optional actions, for a device that keeps the output off after a protection trip
   `release_stop` is an error then.
 - Report both as events, with `clears` for the alarm they end.
 
+## Jobs: `battery_charger/1`, `sequencer/1`, `recorder/1`
+
+Three things a device does **by itself** for a while. It supervises them itself, and they go on when the
+connection to benchlink is lost; benchlink starts them, follows them and can end them. The reference is
+the agent driver `sim_charger` (`agent/benchlink_agent/drivers/sim_charger.py`). In the dashboard all
+three have the same panel: choose, check, start, then text, progress and stop.
+
+Common rules:
+
+- **Whoever runs the job controls the output**: `set_output` is refused meanwhile and `get_status` says so
+  in `locked`. The end of a job, by itself or by its stop action, leaves the output off and nothing to
+  release; `emergency_stop` ends the job too.
+- The status is an object with `active` (true or false) and `text`, one sentence for a person that also says
+  why something ended. After the end it stays, with how it ended. Leave out or send `null` for what does
+  not apply. Shares (`soc`, `progress`) are 0 to 1, times are seconds.
+- A **check** action changes nothing. It answers with a text (what would happen), or an object with
+  `message` and `ok`; what may not start is an error, or `"ok": false` with the reason in `message`. Name it in the
+  start action's `check_action` (`docs/PROTOCOL.md` section 3.1): the dashboard then shows it in its question.
+- The panel builds its form from the start action's own arguments; name the list an id comes from in
+  `ui.options_from`.
+- Send events for start and end (`warning` when it ended early): an open panel then asks at once.
+
+### `battery_charger/1`
+
+| Action | Access | Arguments | Result |
+|---|---|---|---|
+| `list_batteries` | normal | none | `{"batteries": [{"id", "name", ...}]}` |
+| `check_charge` | normal, not mutating | as `start_charge` | the check, see above |
+| `start_charge` | **explicit**, mutating, confirm | `battery_id`, and the device's own (`current_a`?, ...) | the status |
+| `stop_charge` | normal, mutating | none | the status |
+| `get_charge_status` | normal | none | `{"active", "phase", "phase_name"?, "text", "v", "i", "ah", "wh", "soc", "elapsed_s"?, "remaining_s", "outcome"}` |
+| `get_charge_history` (optional) | normal | `battery_id` | `{"charges": [{"started_utc", "outcome", "text"?, "ah", "wh"}]}`, newest first |
+
+`outcome`: `"running"`, `"done"`, `"aborted"` or `null`. `phase` is the device's own word (`cc`, `cv`, `rest`, ...).
+
+### `sequencer/1`
+
+| Action | Access | Arguments | Result |
+|---|---|---|---|
+| `list_sequences` | normal | none | `{"sequences": [{"id", "name", ...}]}` |
+| `get_sequence` (optional) | normal | `sequence_id` | the program; **its format is the device's own** |
+| `save_sequence` (optional) | normal, mutating | the device's own, described by its `input_schema` | |
+| `check_sequence` | normal, not mutating | as `run_sequence` | the check, see above |
+| `run_sequence` | normal, mutating | `sequence_id`, and the device's own | the status |
+| `stop_sequence` | normal, mutating | none | the status |
+| `get_sequence_status` | normal | none | `{"active", "state", "name", "step", "steps", "progress", "elapsed_s", "remaining_s", "text"}` |
+| `get_sequence_results` (optional) | normal | none, or all optional | `{"name"?, "columns": [{"name", "unit"?}], "rows": [[...]]}` |
+
+`state`: `"idle"`, `"running"`, `"done"` or `"aborted"`. The dashboard shows the results as a table and a curve,
+and offers them as CSV.
+
+### `recorder/1`
+
+| Action | Access | Arguments | Result |
+|---|---|---|---|
+| `list_recordings` | normal | none | `{"recordings": [{"id", "name", "active", "started_utc"?, "duration_s"?, "bytes"?}]}`, newest first |
+| `start_recording` | normal, mutating | `name`? and the device's own | the recording's entry |
+| `stop_recording` | normal, mutating | none | the recording's entry |
+| `get_recording_csv` | normal, not mutating | `recording_id` | a `file` item (`docs/PROTOCOL.md` section 3.5) |
+
+A recording only measures: it does not lock the output, and it can run beside a charge or a program. The
+dashboard downloads it under its name; an AI agent gets its size and first lines, and is told so.
+
 ## `limits/1`
 
 | Action | Access | Arguments | Result |

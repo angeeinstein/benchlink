@@ -85,6 +85,11 @@ def audio(data: bytes, mime_type: str = "audio/wav") -> dict:
     return {"type": "audio", "mime_type": mime_type, "data": base64.b64encode(data).decode("ascii")}
 
 
+def file(name: str, data: bytes, mime_type: str = "application/octet-stream") -> dict:
+    """A whole file with its name, e.g. a CSV (PROTOCOL.md section 3.5)."""
+    return {"type": "file", "name": name, "mime_type": mime_type, "data": base64.b64encode(data).decode("ascii")}
+
+
 def sniff_image_mime(data: bytes) -> str | None:
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
@@ -163,7 +168,7 @@ def error(code: str, message: str, id: str | None = None) -> dict:
 
 def _item_payload(item: dict) -> bytes:
     t = item.get("type")
-    if t in ("image", "audio"):
+    if t in ("image", "audio", "file"):
         return base64.b64decode(item["data"])
     if t == "text":
         return item["text"].encode("utf-8")
@@ -221,7 +226,7 @@ def reassemble(head: dict, chunks: list[dict]) -> dict:
     for item in head["content"]:
         if item.get("chunked"):
             item = {k: v for k, v in item.items() if k != "chunked"}
-            if item["type"] in ("image", "audio"):
+            if item["type"] in ("image", "audio", "file"):
                 item["data"] = base64.b64encode(payload).decode("ascii")
             elif item["type"] == "text":
                 item["text"] = payload.decode("utf-8")

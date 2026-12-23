@@ -203,6 +203,31 @@ class ConformRunTest(unittest.IsolatedAsyncioTestCase):
         for name in ("connect: manifest", "emergency stop", "telemetry", "reconnect", "telemetry: older hub", "keepalive: device pings", "cancel"):
             self.assertIn(name, st["pass"], name)
 
+    async def test_simulated_charger_follows_the_job_traits(self):
+        tool = self.tool()
+        report = await self.run_with_agent(tool, {"id": "charger-sim", "driver": "sim_charger", "options": {"charge_s": 1, "step_s": 0.05}})
+        st = statuses(report)
+        self.assertFalse(report.failed, "\n".join(tool.lines))
+        self.assertNotIn("note", st, "\n".join(tool.lines))
+        for name in ("trait battery_charger/1", "trait sequencer/1", "trait recorder/1"):
+            self.assertIn(name, st["pass"], name)
+
+    def test_what_a_job_trait_misses_is_named(self):
+        m = create_driver("sim_charger", "c", {"options": {}}).manifest()
+        m, _ = rules.validate_manifest(m)
+        tool = self.tool()
+        self.assertEqual(tool._job_findings("battery_charger/1", m), [])
+        m["actions"] = [a for a in m["actions"] if a["name"] != "check_charge"]
+        start = next(a for a in m["actions"] if a["name"] == "start_charge")
+        start.pop("check_action")
+        start.pop("access")
+        answer = Pending("r1", "get_charge_status", 49152)
+        answer.on_response(0, {"ok": True, "content": [{"type": "json", "data": {"active": True, "text": "", "soc": 45}}]})
+        tool._answers = {"get_charge_status": answer}
+        said = " / ".join(f"{k}: {t}" for k, t in tool._job_findings("battery_charger/1", m))
+        for part in ("fail: battery_charger/1 needs the action 'check_charge'", "note: 'start_charge' does not name", "note: start_charge has access", "share from 0 to 1, not 45"):
+            self.assertIn(part, said)
+
     async def test_simulated_scope_passes_with_chunks(self):
         sim = FakeRigol(seed=3)
         port = await sim.start()

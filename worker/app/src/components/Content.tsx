@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { CallResult, ContentItem } from "../api";
 import { human, valueText } from "../labels";
+import { fmtBytes } from "../download";
 import { seriesTable, tableCsv } from "../../../src/csv";
 
 /** A result object as label/value rows (one nested level, e.g. "Out1 · voltage"); null where a table
@@ -96,8 +97,20 @@ export function Zoomable({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-/** Saves text as a file (a CSV of a result). */
-function download(text: string, name: string, type: string) {
+/** A file that a device returned: its name, size and a button that saves it. */
+function FileItem({ c }: { c: ContentItem }) {
+  const bytes = useMemo(() => { try { return Uint8Array.from(atob(String(c.data)), (x) => x.charCodeAt(0)); } catch { return null; } }, [c.data]);
+  if (!bytes) return <div class="bad">The file {c.name} did not arrive completely.</div>;
+  return (
+    <div class="row file" data-file={c.name}>
+      <span class="mono">{c.name}</span> <span class="mut small">{fmtBytes(bytes.length)}</span>
+      <button type="button" class="small" onClick={() => download(bytes, c.name ?? "file", c.mime_type ?? "application/octet-stream")}>Download</button>
+    </div>
+  );
+}
+
+/** Saves text or bytes as a file (a CSV of a result). */
+function download(text: string | Uint8Array<ArrayBuffer>, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement("a");
   a.href = url; a.download = name;
@@ -119,6 +132,7 @@ export function ContentItems({ items }: { items: ContentItem[] }) {
         if (c.type === "text") return <pre class="mono">{c.text}</pre>;
         if (c.type === "image") return <Zoomable src={`data:${c.mime_type};base64,${c.data}`} alt="image from the device" />;
         if (c.type === "audio") return <audio class="rec" controls preload="metadata" src={`data:${c.mime_type};base64,${c.data}`} data-audio />;
+        if (c.type === "file") return <FileItem c={c} />;
         const series = findSeries(c.data);
         const txt = JSON.stringify(c.data, null, 2);
         const rows = tableRows(c.data);

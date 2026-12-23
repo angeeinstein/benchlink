@@ -120,6 +120,7 @@ run the agent with it. All checks and options: [`docs/DEVICE_SDK.md`](../docs/DE
 | `scpi_raw` | `scpi` (reserved), `identify`, `emergency_stop` (configurable command list) |
 | `rigol_mho` | the above plus `screenshot`, `get_settings`, `get_waveform`, `measure`, `run`, `stop`, `single`; `upload_arb` when switched on (`arb_upload = true`) |
 | `sim_psu` | simulated power supply, nothing real connected: `get_status`, `set_output`, `get_limits`, `set_limits` (access `explicit`), `reset_protection` (`dashboard`), `calibrate` (`none`), `set_load`, `emergency_stop`; telemetry and events |
+| `sim_charger` | the simulated supply that also charges batteries, runs stored programs and records (traits `battery_charger/1`, `sequencer/1`, `recorder/1`, `docs/traits/README.md`); options `charge_s`, `step_s` |
 | `sim_relay` | simulated relay box with a fan, nothing real connected: `set_relay`, `set_fan`, `set_buzzer`, `set_dimmer`, `get_state`, `emergency_stop`; shows how any device gets switches, sliders and knobs on a bench |
 | `computer` | this PC itself, the gateway for its instruments (written by `pair`): `get_info` (host, operating system, agent version), `emergency_stop` (nothing to switch off on the PC) |
 | `camera` | trait `camera/1`: `capture` (a picture; free for AI agents unless you choose otherwise in the dashboard), `get_info`. Backends: `ffmpeg` (webcams on Windows, Linux, macOS), `rpicam` (Raspberry Pi camera), `command` (any program that prints a JPEG or PNG), `sim` (test picture) |

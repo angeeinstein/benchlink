@@ -19,7 +19,7 @@
 namespace benchlink {
 
 /** Who may run an action (PROTOCOL.md 3.1); enforced by the hub. */
-constexpr const char* kLibraryVersion = "benchlink-esp32/0.8.0";
+constexpr const char* kLibraryVersion = "benchlink-esp32/0.9.0";
 
 enum class Access { Normal, Explicit, Dashboard, None };
 /** Event level (PROTOCOL.md 3.9). */
@@ -76,6 +76,9 @@ class Reply {
   Reply& image(const uint8_t* data, size_t len, const char* mime = "image/png");
   /** Large text sent in chunks without copying (e.g. a CSV buffer). Same rules as image(). */
   Reply& largeText(const char* data, size_t len);
+  /** A file with its name, e.g. a recording: r.file("run 12.csv", "text/csv", data, len). The dashboard
+   *  offers it as a download, an AI agent gets its size and first lines. Same rules as image(). */
+  Reply& file(const char* name, const char* mime, const void* data, size_t len);
   void send();
   void error(const std::string& message);
   /** Keep the request open after the handler returns; finish it later with send()/error(). */
@@ -232,7 +235,7 @@ struct Slot {
   JsonDocument content;
   const uint8_t* blob = nullptr;
   size_t blobLen = 0;
-  std::string blobType, blobMime;
+  std::string blobType, blobMime, blobName;
 };
 
 /** Drops the oldest samples of a {"type":"telemetry","samples":[...]} message until it fits
@@ -369,6 +372,7 @@ class Device : private WebSocket::Listener {
   JsonDocument samples_;  // pending telemetry samples [{t, values}]
   size_t sampleCount_ = 0;
   std::vector<std::string> events_;  // serialized, waiting to be sent
+  bool filesOk_ = false;             // the hub knows results that are files
   bool inTransfer_ = false;          // sending the chunks of a large answer
   std::vector<JsonDocument> waiting_;  // requests that came in meanwhile, handled after it
 };

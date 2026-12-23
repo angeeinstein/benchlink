@@ -462,7 +462,7 @@ export class DeviceHub extends DurableObject<Env> {
       max_frame_bytes: MAX_FRAME_BYTES,
       chunk_bytes: CHUNK_BYTES,
       // Optional features this hub understands (PROTOCOL.md section 3.2).
-      features: ["telemetry", "event_levels", "remote_screen", "telemetry_live"],
+      features: ["telemetry", "event_levels", "remote_screen", "telemetry_live", "files"],
       telemetry_interval_s: this.telemetryIntervalS(),
     });
     // a page watches already (e.g. the device reconnected): live rate from the start
@@ -957,8 +957,9 @@ export class DeviceHub extends DurableObject<Env> {
     const data = jsonItem?.data as Record<string, unknown> | undefined;
     const audio = content.some((c) => c.type === "audio");
     const kind = image ? "image" : audio ? "audio" : data && (data.summary || data.decimated) ? "waveform" : jsonItem ? "json" : "text";
+    const file = content.find((c) => c.type === "file") as { name: string } | undefined;
     const firstText = content.find((c) => c.type === "text") as { text: string } | undefined;
-    const preview = image ? "" : (jsonItem ? JSON.stringify(jsonItem.data) : (firstText?.text ?? "")).slice(0, 300);
+    const preview = image ? "" : (jsonItem ? JSON.stringify(jsonItem.data) : (firstText?.text ?? file?.name ?? "")).slice(0, 300);
     this.ensureHistory();
     this.ctx.storage.sql.exec(
       "INSERT INTO history (ts, action, args, caller, kind, size, preview, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
