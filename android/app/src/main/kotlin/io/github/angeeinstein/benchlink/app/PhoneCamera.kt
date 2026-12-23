@@ -372,12 +372,16 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         return (all.firstOrNull { it.lensId == id } ?: all.firstOrNull { it.id == camera.id && it.zoom == null })?.name
     }
 
-    /** Once the camera delivers frames ([newest]): the zoom that brings [camera]'s own lens, if it is a telephoto one. */
-    private suspend fun reachLens(camera: CameraInfo, newest: Newest, again: () -> Unit) {
-        val base = camera.zoom ?: return
-        if (Build.VERSION.SDK_INT < 30) return
-        val most = mgr.getCameraCharacteristics(camera.id).get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper?.toDouble() ?: return
-        lenses.search(camera.key, base, most, System.nanoTime() / 1_000_000, again) { ms ->
+    /**
+     * Once the camera delivers frames ([newest]): the zoom that brings [camera]'s own lens, if it is a telephoto one.
+     * Whether the zoom was changed for it, so that exposure and white balance start anew.
+     */
+    private suspend fun reachLens(camera: CameraInfo, newest: Newest, again: () -> Unit): Boolean {
+        val base = camera.zoom ?: return false
+        if (Build.VERSION.SDK_INT < 30) return false
+        val most = mgr.getCameraCharacteristics(camera.id).get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper?.toDouble() ?: return false
+        var changed = false
+        lenses.search(camera.key, base, most, System.nanoTime() / 1_000_000, { changed = true; again() }) { ms ->
             val until = System.nanoTime() + ms * 1_000_000
             while (newest.result?.lens != camera.lensId && System.nanoTime() < until) delay(50)
             // no frame yet: not in use; a frame without a lens: this phone does not tell
@@ -385,6 +389,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             if (r == null) false else r.lens?.let { it == camera.lensId }
         }
         Log.i("benchlink.$deviceId", "camera ${camera.name}: zoom ${lenses.zoom(camera.key, base)}, lens ${newest.result?.lens} (its own: ${camera.lensId})")
+        return changed
     }
 
     /** Until focus and lens have come to rest, [leastMs] after [start] (nanoTime) at the earliest. */
@@ -404,8 +409,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
 
     /**
      * How a picture was exposed when the camera's report does not come in time (phones that make one picture
-     * of several): what the picture itself says (EXIF), its lens by the focal length; where that fits none,
-     * the lens the frame before it ([before]) came from.
+     * of several): what the picture itself says (EXIF), and the lens of the frame before it ([before]);
+     * where that is not told, the lens with the picture's focal length.
      */
     private fun exposedAs(jpeg: ByteArray, before: CaptureResult?, camera: CameraInfo): JsonObject? = buildJsonObject {
         var lens: String? = null
@@ -419,7 +424,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         } catch (e: Exception) {
             Log.w("benchlink.$deviceId", "the picture does not say how it was exposed: $e")
         }
-        (lens ?: before?.let { lensUsed(it, camera) })?.let { put("lens", it) }
+        (before?.let { lensUsed(it, camera) } ?: lens)?.let { put("lens", it) }
         camera.zoom?.let { put("zoom", lenses.zoom(camera.key, it)) }
     }.takeIf { it.isNotEmpty() }
 
@@ -510,8 +515,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     val least = (maxOf(0.3, warmupS) * 1000).toLong()
                     if (camera.zoom == null) delay(least)
                     else {
-                        reachLens(camera, newest) { session.setRepeatingRequest(warm(), newest, handler) }
-                        rest(newest, start, least)
+                        val changed = reachLens(camera, newest) { session.setRepeatingRequest(warm(), newest, handler) }
+                        rest(newest, if (changed) System.nanoTime() else start, least)
                     }
                     val picture = CompletableDeferred<ByteArray>()
                     jpegReader.setOnImageAvailableListener({ r ->
@@ -651,8 +656,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                     val newest = Newest()
                     val start = System.nanoTime()
                     session.setRepeatingRequest(request(null), newest, handler)
-                    reachLens(camera, newest) { session.setRepeatingRequest(request(null), newest, handler) }
-                    rest(newest, start, (maxOf(0.7, warmupS) * 1000).toLong())
+                    val changed = reachLens(camera, newest) { session.setRepeatingRequest(request(null), newest, handler) }
+                    rest(newest, if (changed) System.nanoTime() else start, (maxOf(0.7, warmupS) * 1000).toLong())
                     val hand = byHand(shot, camera, newest.result) ?: throw IOException("camera ${camera.name} has no exposure by hand")
                     // within the driver's own limit (30 s and three times the exposure)
                     val waitMs = 3000 + (2 * hand.ms).toLong()
@@ -827,11 +832,13 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         val handler = Handler(thread.looper)
         val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 3)
         val failed = CompletableDeferred<Throwable>()
+        // frames count from when the lens is chosen: the second the exposure takes (MeasureDriver) starts then
+        val chosen = java.util.concurrent.atomic.AtomicBoolean(false)
         reader.setOnImageAvailableListener({ r ->
             try {
                 val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
                 try {
-                    if (!shouldStop()) {
+                    if (chosen.get() && !shouldStop()) {
                         val (grid, u, v) = gridOf(img, area)
                         frame(CamFrame(img.timestamp, grid, u, v))
                     }
@@ -861,7 +868,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
                         if (lock) { set(CaptureRequest.CONTROL_AE_LOCK, true); set(CaptureRequest.CONTROL_AWB_LOCK, true) }
                         hand?.let { expose(this, it) }
                     }.build()
-                    settle(session, handler, shot, camera) { lock, hand -> request(lock, hand) }
+                    settle(session, handler, shot, camera, { chosen.set(true) }) { lock, hand -> request(lock, hand) }
                     while (!shouldStop()) {
                         if (failed.isCompleted) throw IOException("reading the frames failed: ${failed.getCompleted().message}")
                         state.error?.let { throw IOException(it) }
@@ -1161,13 +1168,14 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
     }
 
     /** A second for exposure and white balance to settle, then they are held, or set by hand; the frames go on. */
-    private suspend fun settle(session: CameraCaptureSession, handler: Handler, shot: Shot, camera: CameraInfo, request: (lock: Boolean, hand: ByHand?) -> CaptureRequest) {
+    private suspend fun settle(session: CameraCaptureSession, handler: Handler, shot: Shot, camera: CameraInfo, onLens: () -> Unit = {}, request: (lock: Boolean, hand: ByHand?) -> CaptureRequest) {
         lastExposed = null
         val newest = Newest()
         // all of it by hand: from the first frame on
         val given = if (shot.exposureMs != null && shot.iso != null) byHand(shot, camera, null) else null
         session.setRepeatingRequest(request(false, given), newest, handler)
         reachLens(camera, newest) { session.setRepeatingRequest(request(false, given), newest, handler) }
+        onLens()
         // the frames already on their way when an exposure by hand is set still have the old one
         val after = if (shot.byHand && given == null) 300L else 0L
         delay(1000 - after)

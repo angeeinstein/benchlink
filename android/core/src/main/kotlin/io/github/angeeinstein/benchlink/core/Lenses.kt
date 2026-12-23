@@ -27,7 +27,7 @@ data class Telephoto(val lens: Lens, val zoom: Double, val label: String) {
                 val zoom = Math.ceil(r * 10 - 1e-6) / 10
                 if (r < LEAST || zoom > maxZoom) return@mapNotNull null
                 // as phone makers name them: a half only where the lens is close to one (2.7 times is the "3x" one)
-                val half = (Math.floor(r) + 0.5).takeIf { Math.abs(r - it) <= 0.15 } ?: Math.round(r).toDouble()
+                val half = (Math.floor(r) + 0.5).takeIf { Math.abs(r - it) <= 0.15 } ?: Math.round(r).toDouble().coerceAtLeast(1.5)
                 Telephoto(l, zoom, (if (half % 1.0 == 0.0) half.toInt().toString() else half.toString()) + "x")
             }
             .sortedBy { it.zoom }
@@ -81,9 +81,10 @@ class LensSearch {
     suspend fun search(name: String, base: Double, most: Double, nowMs: Long, again: () -> Unit, used: suspend (Long) -> Boolean?) {
         if (reached.containsKey(name) || missed[name]?.let { nowMs - it < PAUSE_MS } == true) return
         try {
-            for (z in STEPS.map { Math.ceil(base * it * 10 - 1e-6) / 10 }.filter { it <= maxOf(most, base) }.distinct()) {
+            val steps = STEPS.map { Math.ceil(base * it * 10 - 1e-6) / 10 }.filter { it <= maxOf(most, base) }.distinct()
+            for (z in steps) {
                 if (z != base) { trying[name] = z; again() }
-                when (used(if (z == base) FIRST_MS else STEP_MS)) {
+                when (used(if (z == base || z == steps.last()) LONG_MS else STEP_MS)) {
                     true -> { reached[name] = z; return }
                     null -> break
                     false -> {}
@@ -97,8 +98,9 @@ class LensSearch {
 
     companion object {
         private val STEPS = listOf(1.0, 1.08, 1.2, 1.35)
-        private const val FIRST_MS = 1000L
+        /** For the first frames of all, and for a change that comes late. */
+        private const val LONG_MS = 1000L
         private const val STEP_MS = 700L
-        const val PAUSE_MS = 60_000L
+        const val PAUSE_MS = 10_000L
     }
 }
