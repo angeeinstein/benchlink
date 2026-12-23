@@ -120,6 +120,8 @@ class PhonePage(a: MainActivity, private val detail: String? = null) : TabPage(a
         // in tens after the first ones: a screen changed all the time never looks idle to Android
         val n = if (s.pictures < 10) "${s.pictures}" else "${s.pictures / 10 * 10}+"
         val every = io.github.angeeinstein.benchlink.core.Protocol.num(s.everyS)
+        val long = s.longS?.let { "long exposure of ${if (it >= 120) "${Math.round(it / 60)} min" else "${Math.round(it)} s"}" }
+        if (long != null) return listOf(s.name, long).filter { it.isNotEmpty() }.joinToString(" \u00b7 ")
         return listOf(s.name, if (s.onChange) "when the area changes" else "every $every s", "$n picture${if (s.pictures == 1) "" else "s"}").filter { it.isNotEmpty() }.joinToString(" \u00b7 ")
     }
 

@@ -168,6 +168,8 @@ darker than automatic), by hand `exposure_ms`, `iso` (only one of them: the othe
 brightness stays as automatic) and `white_balance` (a fixed one by name, e.g. `daylight`), and `count` (up to 10) with `interval_s` for several pictures in one answer
 (an `image` item each, then `{"pictures": [{"n", "t_s", ...}]}`). Reading the display is Claude's
 part: the device only delivers small, sharp pictures and says when something changed.
+Up to 30 s may be asked for with `exposure_ms`, also where the camera states less: many do more, and the result
+says what it was. For more light than that see `long_exposure` in [SERIES.md](../SERIES.md).
 What can be set by hand differs from camera to camera: `get_info` lists each one's `exposure_ms` and
 `iso` range and its `white_balance` names, and a camera refuses what it cannot do. Where the camera
 reports it, the result says how the picture was exposed: `exposure_ms`, `iso`, `focus_m`, and

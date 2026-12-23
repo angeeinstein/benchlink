@@ -473,9 +473,24 @@ try:
         ok = 0.5 < m["duration_s"] < 1.5 and len(m["shown"]) == min(12, n) and has_jpeg(sheet) and [p["n"] for p in data_of(sheet)["shown"]] == [2, 3, 4] and jpeg_ok(last, 1920, 1920)
         return ok, json.dumps([m, data_of(sheet), data_of(last)])[:1200] + size_of(last) + str(sheet.get("error")) + str(last.get("error"))
 
+    def expose_long() -> tuple[bool, str]:
+        asked = data_of(call("long_exposure", {"seconds": 600}, device=CAM, confirmed=True, timeout_ms=60_000))
+        if asked.get("started") is not False or asked.get("would_take") != "10 min":
+            return False, "asked back: " + json.dumps(asked)
+        res = call("long_exposure", {"seconds": 5, "width": 640, "height": 480, "name": "light"}, device=CAM, confirmed=True, timeout_ms=60_000)
+        if not has_jpeg(res) or "until" not in data_of(res):
+            return False, "start: " + json.dumps(res)[-500:]
+        wait_for(lambda: data_of(call("series_info", device=CAM)).get("state") == "done", 60)
+        m = data_of(call("series_info", device=CAM))
+        last = call("series_picture", device=CAM, confirmed=True)
+        long = m.get("long", {})
+        return m.get("ended_by") == "complete" and long.get("frames", 0) >= 2 and 0 < long.get("light_s", 0) <= 6 and jpeg_ok(last, 640, 640), json.dumps(m)[:900] + size_of(last) + str(last.get("error"))
+
     films = "clip_record" in actions
+    exposes = "long_exposure" in actions
+    check("long exposure: offered where a camera has exposure by hand", exposes == any(c.get("manual_exposure") for c in lenses.values()), json.dumps(lenses)[:600])
     check("clips: offered where a camera has video sizes", films, json.dumps(lenses)[:600])
-    for label, fn in ((("clips: a short video, read frame by frame", film_clip),) if films else ()) + (("series: pictures by themselves, read as a contact sheet and one by one", take_series),
+    for label, fn in ((("clips: a short video, read frame by frame", film_clip),) if films else ()) + ((("long exposure: light of many frames in one picture", expose_long),) if exposes else ()) + (("series: pictures by themselves, read as a contact sheet and one by one", take_series),
                       ("series: watching for changes, with the camera free for others in between", watch_series)):
         good, said = fn()
         if not good:

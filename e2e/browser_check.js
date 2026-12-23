@@ -1072,7 +1072,7 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     await sc.locator('input[aria-label="Name of the series"]').fill("display");
     await sc.locator("[data-by-hand] summary").click();
     await sc.locator('[data-by-hand] input[name="iso"]').fill("100");
-    const [begun] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/dashboard/api/call") && /"series_start"/.test(r.postData() ?? "")), sc.locator('form:not([data-film]) button[type="submit"]').click()]);
+    const [begun] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/dashboard/api/call") && /"series_start"/.test(r.postData() ?? "")), sc.locator('form:not([data-film]):not([data-long]) button[type="submit"]').click()]);
     check("browser: a series is taken by hand too", JSON.parse(begun.postData()).args.iso === 100, begun.postData());
     const taking = sc.locator("[data-running]");
     check("browser: Start takes pictures, and the new series is open", await wait(async () => /Taking pictures.*display.*when it changes.*1 picture/.test(await taking.textContent({ timeout: 1000 })))
@@ -1090,6 +1090,22 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     if (process.env.BENCHLINK_SCREENSHOTS) await sc.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/clip.png` });
     const [mp4] = await Promise.all([page.waitForEvent("download"), clip.locator("button", { hasText: "Download video" }).click()]);
     check("browser: the video downloads as one file", mp4.suggestedFilename() === "20261201-140000.mp4", mp4.suggestedFilename());
+    // light collected for an hour: asked back first, shown while it runs
+    const long = sc.locator("[data-long]");
+    await long.locator('input[aria-label="Length of the long exposure"]').fill("1");
+    await long.locator('select[aria-label="Unit of the length"]').selectOption("3600");
+    await long.locator('select[aria-label="How the light is put together"]').selectOption("brightest");
+    await long.locator('input[name="far"]').check();
+    let askedBack = "";
+    page.once("dialog", (d) => { askedBack = d.message(); d.accept(); });
+    const [exposing] = await Promise.all([page.waitForRequest((r) => r.url().endsWith("/dashboard/api/call") && /"long_exposure"/.test(r.postData() ?? "")), long.locator("button", { hasText: "Expose" }).click()]);
+    const longArgs = JSON.parse(exposing.postData()).args;
+    check("browser: a long exposure is asked back first, then runs", /1:00:00/.test(askedBack) && longArgs.seconds === 3600 && longArgs.confirm_seconds === 3600 && longArgs.combine === "brightest" && longArgs.focus_m === 100
+      && await wait(async () => /Long exposure.*1:30 of 1:00:00 of light/.test(await taking.textContent({ timeout: 1000 }))), askedBack + JSON.stringify(longArgs) + await sc.textContent());
+    if (process.env.BENCHLINK_SCREENSHOTS) await sc.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/long.png` });
+    check("browser: its newest picture shows by itself", await wait(async () => (await sc.locator('[data-series="20261201-150000"] [data-picture="2"] img').count()) === 1));
+    await taking.locator("button", { hasText: "Stop" }).click();
+    await wait(async () => (await taking.count()) === 0);
   }
   // a relay box (sim_relay): switches, a slider, a knob and a chart on a bench, built from what the device declares
   const relay = process.env.BENCHLINK_RELAY_DEVICE;
