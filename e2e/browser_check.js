@@ -693,6 +693,12 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: the end is shown without a reload", await until(async () => (await ch.locator(".badge").textContent()) === "Done" && (await ch.textContent()).includes("Charged Drone pack 1") && await start.isVisible(), 20000), await ch.textContent());
     await ch.locator("summary", { hasText: "Last charges" }).click();
     check("browser: ...and in the battery's last charges", await until(async () => (await ch.locator(".jobrow").count()) === 1 && (await ch.locator(".jobrow").textContent()).includes("Charged Drone pack 1")), await ch.textContent());
+    await battery.selectOption({ label: "Car battery" });
+    check("browser: ...which follow the chosen battery", await until(async () => (await ch.locator(".jobrow").count()) === 0 && (await ch.textContent()).includes("None yet.")), await ch.textContent());
+    await battery.selectOption({ label: "—" });
+    check("browser: ...and without one ask for it", await until(async () => (await ch.textContent()).includes("Choose a battery first.")), await ch.textContent());
+    await battery.selectOption({ label: "Drone pack 1" });
+    check("browser: ...and come back", await until(async () => (await ch.locator(".jobrow").count()) === 1), await ch.textContent());
     // a program
     const program = sq.locator('.jobform select[data-name="sequence_id"]');
     await until(async () => (await program.count()) === 1);

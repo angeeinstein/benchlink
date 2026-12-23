@@ -72,6 +72,22 @@ class SimChargerTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.data(d, "stop_charge"))["active"])
         await d.handle("set_output", {"voltage_v": 1, "enabled": True})
 
+    async def test_lower_limits_end_what_needs_more(self):
+        d = charger(charge_s=30, step_s=0.2)
+        await d.handle("run_sequence", {"sequence_id": "p1"})  # up to 10 V, 1 A
+        await d.handle("set_limits", {"v_max": 10})
+        self.assertTrue((await self.data(d, "get_sequence_status"))["active"])  # still within them
+        await d.handle("set_limits", {"v_max": 1})
+        st = await self.data(d, "get_sequence_status")
+        self.assertEqual((st["active"], st["state"], d.enabled), (False, "aborted", False))
+        self.assertIn("more than the new hard limits of 1 V", st["text"])
+        await asyncio.sleep(0.5)
+        self.assertLessEqual(d.v_set, 1)
+        await d.handle("set_limits", {"v_max": 30})
+        await d.handle("start_charge", {"battery_id": "b1"})  # 2.5 A
+        await d.handle("set_limits", {"i_max": 2})
+        self.assertEqual(((await self.data(d, "get_charge_status"))["outcome"], d.enabled), ("aborted", False))
+
     async def test_a_program_leaves_its_results_as_columns_and_rows(self):
         d = charger()
         await d.handle("run_sequence", {"sequence_id": "p1"})

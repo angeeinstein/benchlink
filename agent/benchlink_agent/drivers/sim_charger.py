@@ -80,6 +80,7 @@ class SimChargerDriver(SimPsuDriver):
         self.charge_s = float(self.options.get("charge_s", 20))
         self.step_s = float(self.options.get("step_s", 0.5))
         self.job: asyncio.Task | None = None  # the charge or the program that controls the output
+        self.needs = (0.0, 0.0)  # the highest voltage and current it sets
         self.charge: dict = {"active": False, "phase": None, "text": "No charge yet.", "outcome": None}
         self.charges: dict[str, list[dict]] = {}
         self.run: dict = {"active": False, "state": "idle", "text": "No program has run yet."}
@@ -108,6 +109,13 @@ class SimChargerDriver(SimPsuDriver):
         if self.busy:
             raise ActionError(f"{self.busy} Stop it first; nothing was changed.")
         return await super().recall_preset(preset)
+
+    async def set_limits(self, v_max=None, i_max=None):
+        """Lower limits always take effect; a charge or a program that needs more than them ends."""
+        res = await super().set_limits(v_max, i_max)
+        if self.busy and (self.needs[0] > self.v_max or self.needs[1] > self.i_max):
+            await self._end_job(f"it needs more than the new hard limits of {self.v_max:g} V, {self.i_max:g} A")
+        return res
 
     async def emergency_stop(self):
         try:
@@ -178,6 +186,7 @@ class SimChargerDriver(SimPsuDriver):
             "text": f"Charging {b['name']}: {text}", "started_utc": _now(), "elapsed_s": 0, "remaining_s": self.charge_s,
             "v": None, "i": None, "ah": 0.0, "wh": 0.0, "soc": 0.3,
         }  # fmt: skip
+        self.needs = (b["v_full"], amps)
         self.job = asyncio.create_task(self._charge(b, amps, 0.6 if storage else 1.0))
         await asyncio.sleep(0)  # started: a stop right after this ends it properly
         self.emit_event("charge_started", {"message": self.charge["text"]})
@@ -268,6 +277,7 @@ class SimChargerDriver(SimPsuDriver):
         s = self._sequence(sequence_id)
         self.results = []
         self.run = {"active": True, "state": "running", "name": s["name"], "step": 1, "steps": len(s["volts"]), "progress": 0.0, "elapsed_s": 0, "remaining_s": len(s["volts"]) * self.step_s, "text": ""}
+        self.needs = (max(s["volts"]), s["current_a"])
         self.job = asyncio.create_task(self._program(s))
         await asyncio.sleep(0)  # started: a stop right after this ends it properly
         self.emit_event("program_started", {"message": f"{s['name']} started"})

@@ -127,7 +127,8 @@ dashboard downloads it under its name; an AI agent gets its size and first lines
 
 - The limits are enforced **in the device** on every setpoint, whatever its source, and survive a
   restart (ESP32: NVS).
-- Setpoints above new, lower limits are lowered to them.
+- Setpoints above new, lower limits are lowered to them. A running job (a charge, a program) that needs
+  more than the new limits ends, with the output off; lowering a limit is never refused because of it.
 - A change is reported as a `warning` event named `limits_changed` with the old and new values.
 
 ## `telemetry/1`

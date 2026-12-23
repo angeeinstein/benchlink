@@ -1504,11 +1504,13 @@ const BLP = (() => {
       }
       if (hist && hist.open) loadHistory();
     }
-    let hist = null, histList = null;
+    let hist = null, histList = null, histAsk = 0;
+    const picked = J.pick.map((n) => fields[names.indexOf(n)]).find(Boolean);
     async function loadHistory() {
-      const arg = J.pick.map((n) => fields[names.indexOf(n)]).find(Boolean), v = arg && arg.input.read();
+      const arg = picked, v = arg && arg.input.read(), ask = ++histAsk;
       if (v === undefined) { histList.textContent = "Choose a battery first."; return; }
       const res = await call(dev, J.history.action, { [arg.input.dataset.name]: v }, { history: false }), d = jsonOf(res);
+      if (ask !== histAsk) return; // another battery was chosen meanwhile
       const items = d && Array.isArray(d[J.history.items]) ? d[J.history.items] : null;
       histList.textContent = "";
       if (!items) { histList.textContent = res.ok ? "" : res.error; return; }
@@ -1519,6 +1521,8 @@ const BLP = (() => {
       histList = el("div", {});
       hist = el("details", { class: "small", ontoggle: () => { if (hist.open) loadHistory(); } }, el("summary", { class: "mut" }, J.history.title), histList);
       box.append(hist);
+      // the list belongs to the chosen battery: never show another one's
+      if (picked) picked.label.addEventListener("change", () => { histAsk++; histList.textContent = ""; if (hist.open) loadHistory(); });
     }
     let rowsSig = "";
     function showList(items) {
