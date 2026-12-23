@@ -371,7 +371,7 @@ class SessionDriver(
                     files = kinds.associateWith { k ->
                         val s = SENSORS.getValue(k)
                         val slow = k == SensorKind.LIGHT || k == SensorKind.PRESSURE
-                        SensorFile(k, File(folder, s.name + ".csv").bufferedWriter().apply { write("t_s," + s.columns.joinToString(",") + "\n") }, if (fastest || slow) null else 1 / sensorRate, t0)
+                        SensorFile(k, File(folder, s.name + ".csv").bufferedWriter().apply { write("t_s," + s.columns.joinToString(",") + "\n") }, if (slow) 1 / SLOW_HZ else if (fastest) null else 1 / sensorRate, t0)
                     }
                 }
                 tap = sensors.tap(sensorRate) { kind, t, v -> onSensor(kind, t, v) }
@@ -783,6 +783,8 @@ class SessionDriver(
         /** One piece of a download: a second or two over a phone's connection, so others get their turn. */
         const val MAX_PIECE = 1 shl 20
         const val MIN_FREE = 300L shl 20
+        /** Light and air pressure change slowly: at most this many readings a second, however many come. */
+        const val SLOW_HZ = 10.0
         /** How often the sound is placed on the session's clock. */
         const val SYNC_S = 10
 

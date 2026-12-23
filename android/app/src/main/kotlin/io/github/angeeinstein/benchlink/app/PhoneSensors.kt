@@ -89,10 +89,13 @@ class PhoneSensors(private val ctx: Context, dev: DeviceConfig) : SensorSource {
         // wants the high sampling rate permission, which the manifest has) and the driver keeps one reading per period on schedule
         val ask = if (rateHz > SensorsDriver.IDLE_RATE_HZ) minOf(rateHz * 2, maxRateHz) else rateHz
         val periodUs = (1_000_000 / ask.coerceIn(1.0, maxRateHz)).toInt()
-        for ((k, type) in TYPES) {
+        // light and air pressure change slowly: 5 readings a second are plenty. They come first: some sensor
+        // drivers have one rate for all sensors, the one asked for last (Android 7.1's emulator), and that must
+        // be the motion sensors'
+        val slow = setOf(SensorKind.LIGHT, SensorKind.PRESSURE)
+        for ((k, type) in TYPES.entries.sortedByDescending { it.key in slow }) {
             val s = m.getDefaultSensor(type) ?: continue
-            // light and air pressure change slowly: 5 readings a second are plenty
-            m.registerListener(l, s, if (k == SensorKind.LIGHT || k == SensorKind.PRESSURE) 200_000 else periodUs, Handler(t.looper))
+            m.registerListener(l, s, if (k in slow) 200_000 else periodUs, Handler(t.looper))
         }
         listener = l
     }

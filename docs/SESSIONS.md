@@ -39,7 +39,7 @@ manifest, docs/PROTOCOL.md section 3.1). Reading them back follows the same choi
 | File | Content |
 |---|---|
 | `session.json` | name, start, length, why it ended, marks, rates, problems |
-| `acceleration.csv`, `rotation.csv`, `magnetic.csv`, `light.csv`, `pressure.csv` | `t_s` and the readings; the unit is in the column's name |
+| `acceleration.csv`, `rotation.csv`, `magnetic.csv`, `light.csv`, `pressure.csv` | `t_s` and the readings; the unit is in the column's name. Light and air pressure at most 10 times a second |
 | `location.csv` | `t_s,lat,lon,accuracy_m,altitude_m,speed_m_s,provider`, about once a second |
 | `audio.wav` | mono, 16 bit, without voice processing |
 
