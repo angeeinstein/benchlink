@@ -57,6 +57,7 @@ MANIFEST = {
         act("record_audio", {"seconds": {"type": "number"}, "channels": {"type": "integer", "enum": [1, 2]}}, category="microphone"),
         act("series_start", {"name": TEXT, "every_s": {"type": "number", "minimum": 0.5}, "on_change": FLAG, "light": FLAG, "crop": {"type": "object"}, **BY_HAND}, mutating=True, category="camera"),
         act("clip_record", {"name": TEXT, "seconds": {"type": "number"}, "fps": {"type": "integer", "enum": [30, 240]}, "light": FLAG}, mutating=True, category="camera"),
+        act("long_exposure", {"name": TEXT, "seconds": {"type": "number", "maximum": 43200}, "confirm_seconds": {"type": "number"}, "combine": {"type": "string", "enum": ["sum", "brightest"]}, "focus_m": BY_HAND["focus_m"]}, mutating=True, category="camera"),
         act("series_stop", mutating=True, category="camera"), act("series_list", category="camera"), act("series_info", {"series": TEXT}, category="camera"),
         act("series_sheet", {"series": TEXT, "from_n": INT, "to_n": INT, "count": INT}, category="camera"),
         act("series_picture", {"series": TEXT, "n": INT}, category="camera"),
@@ -91,6 +92,13 @@ class Phone:
         if action == "clip_record":
             sid = "20261201-140000"
             self.series[sid] = dict(name=a.get("name", ""), state="done", video=True, fps=239.8, every_s=None, kept=False, pictures=45, started="2026-12-01T14:00:00Z", duration_s=0.19, bytes=5000)
+            return [image(PICTURES[0]), {"type": "json", "data": dict(self.series[sid], series=sid)}]
+        if action == "long_exposure":
+            if a["seconds"] > 60 and a.get("confirm_seconds") != a["seconds"]:
+                return [{"type": "json", "data": {"started": False}}]
+            self.taking = sid = "20261201-150000"
+            self.series[sid] = dict(name=a.get("name", ""), state="recording", every_s=10, on_change=False, long={"seconds": a["seconds"], "combine": a["combine"], "frames": 9, "light_s": 90}, kept=False,
+                                    pictures=2, started="2026-12-01T15:00:00Z", duration_s=95, bytes=len(PICTURES[0]))
             return [image(PICTURES[0]), {"type": "json", "data": dict(self.series[sid], series=sid)}]
         if action == "series_stop":
             self.series[sid].update(state="done", ended_by="stopped")
@@ -133,7 +141,7 @@ class Phone:
             return [{"type": "json", "data": {"rms_dbfs": -20, "peak_dbfs": -10, **({"channels": 2, "stereo": {"verdict": "two different channels"}} if two else {})}}]
         if action == "capture":
             return [image(PICTURES[0]), {"type": "json", "data": {"width": 64, "height": 36, "exposure_ms": a.get("exposure_ms", 10), "iso": a.get("iso", 400)}}]
-        if action.startswith("series_") or action == "clip_record":
+        if action.startswith("series_") or action in ("clip_record", "long_exposure"):
             return self.run_series(action, a)
         sid = a.get("session") or self.recording or max(self.sessions, default="")
         if action == "session_list":

@@ -134,6 +134,14 @@ interface CameraSource {
     fun videoFrames(file: java.io.File, timesS: DoubleArray, n: List<Int>, crop: Crop?, maxSide: Int): List<ByteArray> =
         throw UnsupportedOperationException("this camera cannot film")
 
+    /**
+     * An exposure of [ask]'s length made of many frames (feature "long", cameras with [CameraManual.exposure]; [LongLight]), each as
+     * [shot] says or as long as is good: the picture so far goes to [picture] now and then, the last one when all the light is
+     * there or [shouldStop] says so. A camera that is lost meanwhile is tried again ([note] says so).
+     */
+    suspend fun longExposure(camera: CameraInfo, rotation: Int, shot: Shot, maxW: Int, maxH: Int, ask: LongAsk, shouldStop: () -> Boolean, note: (String) -> Unit, picture: (LongPicture) -> Unit): Unit =
+        throw UnsupportedOperationException("this camera cannot do long exposures")
+
     /** Runs the camera as [plan] says (feature "lab"; for testing, see [CameraPlan]). */
     suspend fun lab(camera: CameraInfo, rotation: Int, plan: CameraPlan): LabResult = throw UnsupportedOperationException("no camera tests here")
 
@@ -193,8 +201,18 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     /** How many wait for the camera: a series that watches it lets them in between. */
     private val waiting = java.util.concurrent.atomic.AtomicInteger()
 
+    /** What everybody else is told while something has the camera that must not be interrupted (a long exposure); null: it is just ending, wait for it. */
+    @Volatile private var taken: (() -> String?)? = null
+
     /** Runs [block] with the camera to itself. */
     private suspend fun <T> use(block: suspend () -> T): T {
+        val patience = System.nanoTime() + ENDING_MS * 1_000_000
+        while (true) {
+            val by = taken ?: break
+            by()?.let { throw ActionException(it) }
+            if (System.nanoTime() > patience) throw ActionException("the camera is just finishing a long exposure: try again in some seconds")
+            delay(50)
+        }
         waiting.incrementAndGet()
         try { lock.lock() } finally { waiting.decrementAndGet() }
         try { return block() } finally { lock.unlock() }
@@ -253,7 +271,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
                         }
                     }
                     if (lit.isNotEmpty()) putJsonObject("light") { put("type", "boolean"); put("description", "the camera's light (flash LED) on while the picture is taken") }
-                    shotProperties(this)
+                    shotProperties(this, long = true)
                     if ("series" in source.features) {
                         putJsonObject("count") { put("type", "integer"); put("minimum", 1); put("maximum", MAX_SERIES); put("description", "several pictures in one answer (a display over time)") }
                         putJsonObject("interval_s") { put("type", "number"); put("minimum", 0); put("maximum", 60); put("description", "seconds between them (default 2); count × interval_s plus about 2 s each (up to 5 s with the exposure by hand, up to 25 s with a telephoto lens that finds no focus: give focus_m) must fit timeout_ms") }
@@ -571,14 +589,57 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     val hasLights: Boolean get() = lit.isNotEmpty()
 
     /** Which picture a series takes, checked: as capture's arguments. */
-    class SeriesShot(val name: String, val camera: CameraInfo, val w: Int, val h: Int, val quality: Int, val light: Boolean, val shot: Shot)
+    class SeriesShot(val name: String, val camera: CameraInfo, val w: Int, val h: Int, val quality: Int, val light: Boolean, val shot: Shot) {
+        /** The same without an exposure by hand. */
+        fun ordinary() = SeriesShot(name, camera, w, h, quality, light, shot.copy(exposureMs = null, iso = null))
+    }
+
+    /** The cameras that do long exposures ([CameraSource.longExposure]). */
+    private val longs = if ("long" in source.features && canSeries) cameras.filterValues { it.manual.exposure }.keys.toList() else emptyList()
+    val canLong: Boolean get() = longs.isNotEmpty()
+
+    /** The arguments of a long exposure, but for its length. */
+    fun longProperties(b: kotlinx.serialization.json.JsonObjectBuilder) {
+        val all = (actionSpecs().getValue("capture").inputSchema["properties"] as JsonObject)
+        fun other(k: String, text: String) = all[k]?.let { b.put(k, JsonObject((it as JsonObject) + ("description" to JsonPrimitive(text)))) }
+        for (k in listOf("camera", "width", "height", "quality", "crop")) all[k]?.let { b.put(k, it) }
+        other("focus_m", "fixed focus at this distance in metres; in the dark better than the autofocus, which finds nothing there (100: stars, anything far away)")
+        other("exposure_ms", "how long each single frame is exposed (default: chosen from the brightness, up to ${(LongPlan.FRAME_MS / 1000).toInt()} s; stars become lines after some 15 s, with a 5x lens after 4)")
+        other("iso", "sensitivity of the frames (default: chosen)")
+        all["white_balance"]?.let { b.put("white_balance", it) }
+    }
+
+    fun longShot(a: JsonObject): SeriesShot {
+        val s = seriesShot(JsonObject(a - "light" + if ("width" in a || "height" in a) emptyMap() else mapOf("width" to JsonPrimitive(maxOf(width, 1920)), "height" to JsonPrimitive(maxOf(height, 1080)))))
+        if (s.name !in longs) throw ActionException("camera '${s.name}' cannot do long exposures (cameras that can: ${longs.joinToString(", ")})")
+        if (lightsOn().isNotEmpty()) throw ActionException("the camera's light is on: switch it off first (set_light)")
+        return s
+    }
+
+    /** The camera does [ask] for a series until [shouldStop]; everybody else is told [others] meanwhile. */
+    suspend fun longExposure(s: SeriesShot, ask: LongAsk, others: () -> String?, shouldStop: () -> Boolean, note: (String) -> Unit, picture: (LongPicture) -> Unit) {
+        taken = others
+        try {
+            lock.withLock {
+                // switched on while the first picture was taken: nobody could switch it off again
+                if (lightsOn().isNotEmpty()) throw ActionException("the camera's light was switched on")
+                source.longExposure(s.camera, source.chosenRotation ?: rotation, s.shot, s.w, s.h, ask, shouldStop, note, picture)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: ActionException) {
+            throw e
+        } catch (e: Exception) {
+            throw ActionException("camera '${s.name}': ${e.message ?: e.javaClass.simpleName}")
+        } finally { taken = null }
+    }
 
     fun seriesShot(a: JsonObject): SeriesShot {
         val (name, cam) = cameraOf(a)
         val (w, h) = sizeOf(a)
         val light = (a["light"] as? JsonPrimitive)?.booleanOrNull == true
         if (light && name !in lit) throw ActionException("camera '$name' has no light that may be used")
-        return SeriesShot(name, cam, w, h, a.num("quality")?.toInt() ?: quality, light, shotOf(a, name))
+        return SeriesShot(name, cam, w, h, a.num("quality")?.toInt() ?: quality, light, shotOf(a, name, long = true))
     }
 
     /** The arguments that say which picture (camera, size, light, crop, focus, exposure, white balance), as capture has them. */
@@ -625,7 +686,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         b.putJsonObject("fps") { put("type", "integer"); put("enum", each { it.fps }); put("description", "frames per second (default: the camera's fastest). $per") }
         b.putJsonObject("height") { put("type", "integer"); put("enum", each { it.lines }); put("description", "lines of the picture, e.g. 720 (default: the largest up to 1080 at this fps)") }
         val all = (actionSpecs().getValue("capture").inputSchema["properties"] as JsonObject)
-        for (k in listOf("light", "exposure_ev", "white_balance", "focus_m", "exposure_ms", "iso")) all[k]?.let { b.put(k, it) }
+        for (k in listOf("light", "exposure_ev", "white_balance", "focus_m", "iso")) all[k]?.let { b.put(k, it) }
+        exposureTime(b)
     }
 
     /** How a clip is taken, checked. */
@@ -686,17 +748,27 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         return cameras.keys.first()
     }
 
-    /** crop, focus and exposure, for the sources (and cameras) that have them (a phone's camera). */
-    private fun shotProperties(b: kotlinx.serialization.json.JsonObjectBuilder) {
+    /** exposure_ms; [long]: also longer than the cameras say they can. */
+    private fun exposureTime(b: kotlinx.serialization.json.JsonObjectBuilder, long: Boolean = false) {
+        if (byHand.isEmpty()) return
+        val stated = byHand.values.maxOf { it.exposureMs!!.endInclusive }
+        val most = if (long) byHand.values.maxOf { it.longestMs } else stated
+        b.putJsonObject("exposure_ms") {
+            put("type", "number"); put("minimum", Protocol.num(byHand.values.minOf { it.exposureMs!!.start })); put("maximum", Protocol.num(most))
+            put("description", "exposure time in ms by hand; without iso the ISO follows, so the brightness stays as automatic (e.g. 20 or 40 ms against a display's or lamp's flicker at 50 Hz, short to freeze a movement" +
+                (if (byHand.size < cameras.size) "; only ${byHand.keys.joinToString(", ")}" else "") + "); above 1000 pass timeout_ms of at least 35000 + 3 × it" +
+                if (most > stated) ". The camera states at most ${Protocol.num(stated)}; longer is tried, and the result says how long it really was" else "")
+        }
+    }
+
+    /** crop, focus and exposure, for the sources (and cameras) that have them (a phone's camera); [long]: exposure times as [exposureTime]. */
+    private fun shotProperties(b: kotlinx.serialization.json.JsonObjectBuilder, long: Boolean = false) {
         if ("crop" in source.features) b.put("crop", cropSchema("only this part of the picture as shown, fractions 0..1 (e.g. a display: {x: 0.3, y: 0.4, w: 0.4, h: 0.2}); taken at a higher resolution, so it stays sharp"))
         if ("focus" in source.features) b.putJsonObject("focus_m") { put("type", "number"); put("minimum", 0.02); put("maximum", 100); put("description", "fixed focus at this distance in metres (default: autofocus); where the camera has manual focus") }
         if ("exposure" in source.features) b.putJsonObject("exposure_ev") { put("type", "number"); put("minimum", -4); put("maximum", 4); put("description", "brighter (+) or darker (-) than automatic, in EV steps (e.g. -1 for a bright display)") }
         if (byHand.isNotEmpty()) {
             val some = if (byHand.size < cameras.size) "; only ${byHand.keys.joinToString(", ")}" else ""
-            b.putJsonObject("exposure_ms") {
-                put("type", "number"); put("minimum", Protocol.num(byHand.values.minOf { it.exposureMs!!.start })); put("maximum", Protocol.num(byHand.values.maxOf { it.exposureMs!!.endInclusive }))
-                put("description", "exposure time in ms by hand; without iso the ISO follows, so the brightness stays as automatic (e.g. 20 or 40 ms against a display's or lamp's flicker at 50 Hz, short to freeze a movement$some); above 1000 pass timeout_ms of at least 35000 + 3 × it")
-            }
+            exposureTime(b, long)
             b.putJsonObject("iso") {
                 put("type", "integer"); put("minimum", byHand.values.minOf { it.iso!!.first }); put("maximum", byHand.values.maxOf { it.iso!!.last })
                 put("description", "sensitivity by hand: low for little noise; without exposure_ms the exposure time follows (keep the phone still$some)")
@@ -768,13 +840,14 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     }
 
     /** The picture asked for, checked against what the camera [name] can do. */
-    private fun shotOf(a: JsonObject, name: String): Shot {
+    private fun shotOf(a: JsonObject, name: String, long: Boolean = false): Shot {
         val ms = a.num("exposure_ms")
         val iso = a.num("iso")?.toInt()
         val balance = a.strOrNull("white_balance")
         if (ms != null || iso != null) {
             val m = byHand[name] ?: throw ActionException("camera '$name' has no exposure by hand" + if (byHand.isEmpty()) "" else " (cameras with it: ${byHand.keys.joinToString(", ")})")
-            if (ms != null && ms !in m.exposureMs!!) throw ActionException("camera '$name' exposes ${Protocol.num(m.exposureMs.start)} to ${Protocol.num(m.exposureMs.endInclusive)} ms, not ${Protocol.num(ms)}")
+            val most = if (long) m.longestMs else m.exposureMs!!.endInclusive
+            if (ms != null && ms !in m.exposureMs!!.start..most) throw ActionException("camera '$name' exposes ${Protocol.num(m.exposureMs.start)} to ${Protocol.num(most)} ms, not ${Protocol.num(ms)}")
             if (iso != null && iso !in m.iso!!) throw ActionException("camera '$name' has ISO ${m.iso.first} to ${m.iso.last}, not $iso")
         }
         if (balance != null && balance !in balances[name].orEmpty()) {
@@ -809,7 +882,7 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
         val light = (a["light"] as? JsonPrimitive)?.booleanOrNull == true
         if (light && name !in lit) throw ActionException("camera '$name' has no light" + if (lit.isEmpty()) "" else " (cameras with one: ${lit.joinToString(", ")})")
         val delayMs = a.num("delay_s")?.takeIf { it > 0 }?.let { (it * 1000).toLong() } ?: 0L
-        val shot = shotOf(a, name)
+        val shot = shotOf(a, name, long = true)
         val count = if ("series" in source.features) (a.num("count")?.toInt() ?: 1).coerceIn(1, MAX_SERIES) else 1
         val intervalMs = ((a.num("interval_s") ?: 2.0).coerceIn(0.0, 60.0) * 1000).toLong()
         if (count == 1) return picture(name, takeOne(name, cam, w, h, q, light, shot, delayMs))
@@ -954,6 +1027,8 @@ class CameraDriver(deviceId: String, config: DeviceConfig, private val source: C
     }
 
     companion object {
+        /** A camera that exposes a last frame of up to 10 s closes only after it. */
+        private const val ENDING_MS = 20_000L
         const val MAX_SIDE = 4096
         const val MAX_SERIES = 10
         const val MAX_WATCH_S = 250.0 // and 50 s for the camera's start and the last picture: the hub waits 300 s at most

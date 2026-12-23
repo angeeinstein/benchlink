@@ -38,6 +38,9 @@ import kotlin.math.min
  * A video clip (clip_record) is kept and read the same way: its pictures are the frames of its video,
  * at the highest rate the camera offers, each with its exact time.
  *
+ * A long exposure (long_exposure, [LongLight]) is kept the same way too: its pictures are how it looked now and then
+ * while the light came together, the last one is the result.
+ *
  * Everything here is the camera's: its choice for AI agents and its switch in the app count.
  */
 class SeriesDriver(
@@ -110,6 +113,31 @@ class SeriesDriver(
             accessMin = "normal",
             ui = group(),
         )) { a -> recordClip(a) }
+        if (camera.canLong) action(ActionSpec(
+            "long_exposure",
+            "Collect light for seconds to hours, for what is far too faint or slow for one picture (stars, a faint point of light, light trails): " +
+                "the phone takes one long frame after the other and puts them together, in the background. combine sum: the light adds up as in one " +
+                "exposure of that length, but nothing bright spoils it; brightest: every point as bright as it ever was (star trails, a moving light). " +
+                "Answers at once with an ordinary picture, to check the aim. series_picture shows the result so far (renewed every 10 s, in long ones every sixtieth of the time), series_stop ends it early " +
+                "and keeps it, series_info tells how far it is. The phone must stand still, for long ones with a charger; nobody else can use the camera meanwhile. " +
+                "Longer than ${CONFIRM_S.toInt()} s it does not start at once, but answers how long it will take: ask again with confirm_seconds if that is meant.",
+            buildJsonObject {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("seconds") { put("type", "number"); put("minimum", 1); put("maximum", MAX_LONG_S); put("description", "how long light is collected, in seconds (3600: an hour)") }
+                    putJsonObject("combine") { put("type", "string"); put("enum", kotlinx.serialization.json.JsonArray(Combine.entries.map { JsonPrimitive(it.key) })); put("description", "sum (default) or brightest") }
+                    putJsonObject("confirm_seconds") { put("type", "number"); put("description", "above ${CONFIRM_S.toInt()} s: the same number as seconds, once it is sure that so long is meant") }
+                    putJsonObject("name") { put("type", "string"); put("maxLength", MAX_NAME); put("description", "what it shows, e.g. \"stars over the garage\"") }
+                    camera.longProperties(this)
+                }
+                putJsonArray("required") { add("seconds") }
+                put("additionalProperties", false)
+            },
+            mutating = true,
+            access = "explicit",
+            accessMin = "normal",
+            ui = group(),
+        )) { a -> startLong(a) }
         action(ActionSpec("series_stop", "End the running picture series; its pictures stay on the phone.", mutating = true, ui = group())) {
             val r = current ?: throw ActionException("no picture series is running")
             r.finish("stopped")
@@ -199,6 +227,7 @@ class SeriesDriver(
             buildJsonObject {
                 put("on_change", camera.canWatchSeries)
                 put("video", camera.canVideo)
+                put("long_exposure", camera.canLong)
                 put("max_hours", MAX_HOURS)
                 put("max_pictures", MAX_PICTURES)
                 put("running", current?.id?.let { JsonPrimitive(it) } ?: JsonNull)
@@ -218,7 +247,7 @@ class SeriesDriver(
     }
 
     /** The running series, for the app's own card. */
-    data class Now(val id: String, val name: String, val pictures: Int, val everyS: Double, val onChange: Boolean)
+    data class Now(val id: String, val name: String, val pictures: Int, val everyS: Double, val onChange: Boolean, val longS: Double? = null)
 
     fun running(): Now? = current?.state()
 
@@ -307,7 +336,7 @@ class SeriesDriver(
         val m = meta(id)
         return buildJsonObject {
             put("series", id)
-            for (k in listOf("name", "started", "state", "duration_s", "ended_by", "every_s", "on_change", "video", "fps", "kept")) m[k]?.let { put(k, it) }
+            for (k in listOf("name", "started", "state", "duration_s", "ended_by", "every_s", "on_change", "video", "fps", "long", "kept")) m[k]?.let { put(k, it) }
             put("pictures", if (id == cached?.first || current?.id == id || m.str("ended_by").startsWith("interrupted")) pics(id).size else m.num("pictures")?.toInt() ?: 0)
             put("bytes", store.bytes(id))
         }
@@ -395,24 +424,55 @@ class SeriesDriver(
     }
 
     // -- taking ------------------------------------------------------------------------------------
-    private suspend fun startSeries(a: JsonObject): List<JsonObject> {
-        val onChange = camera.canWatchSeries && (a["on_change"] as? JsonPrimitive)?.booleanOrNull == true
-        val shot = camera.seriesShot(a)
+    private suspend fun startLong(a: JsonObject): List<JsonObject> {
+        val s = a.num("seconds") ?: throw ActionException("seconds is missing: how long light is to be collected")
+        if (s !in 1.0..MAX_LONG_S) throw ActionException("seconds must be 1 to ${MAX_LONG_S.toInt()} (${span(MAX_LONG_S)})")
+        val shot = camera.longShot(a)
+        current?.let { throw ActionException("the picture series ${it.id} is running already: series_stop first") }
+        val sure = a.num("confirm_seconds")
+        if (s > CONFIRM_S && (sure == null || Math.abs(sure - s) > 0.5)) return listOf(Protocol.jsonContent(buildJsonObject {
+            put("started", false)
+            put("would_take", span(s))
+            put("until", until(s))
+            put("note", (if (sure == null) "" else "confirm_seconds is not the same as seconds. ") + "Not started yet, as it takes long and the camera is not free meanwhile. " +
+                "If that is meant, call long_exposure again with the same arguments and confirm_seconds: ${Protocol.num(s)}.")
+        }))
+        val combine = a.strOrNull("combine").let { c -> if (c == null) Combine.SUM else Combine.entries.firstOrNull { it.key == c } ?: throw ActionException("combine must be sum or brightest") }
+        return startSeries(a, shot, LongAsk(s, combine, max(10.0, s / LONG_PICTURES), a.num("quality")?.toInt() ?: LONG_QUALITY))
+    }
+
+    /** "1 h 20 min". */
+    private fun span(s: Double): String {
+        val t = Math.round(s)
+        return listOf(t / 3600 to "h", t / 60 % 60 to "min", t % 60 to "s").filter { it.first > 0 }.joinToString(" ") { "${it.first} ${it.second}" }
+    }
+
+    /** The phone's time in [s] seconds. */
+    private fun until(s: Double): String = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT).format(java.util.Date(System.currentTimeMillis() + (s * 1000).toLong()))
+
+    private suspend fun startSeries(a: JsonObject): List<JsonObject> = startSeries(a, camera.seriesShot(a), null)
+
+    private suspend fun startSeries(a: JsonObject, shot: CameraDriver.SeriesShot, long: LongAsk?): List<JsonObject> {
+        val onChange = long == null && camera.canWatchSeries && (a["on_change"] as? JsonPrimitive)?.booleanOrNull == true
+        // watching needs several frames a second
+        if (onChange) shot.shot.exposureMs?.let { ms -> shot.camera.manual.exposureMs?.endInclusive?.let { if (ms > it) throw ActionException("with on_change exposure_ms can be at most ${Protocol.num(it)}") } }
         fun busy() = current?.let { throw ActionException("the picture series ${it.id} is running already: series_stop first") }
         busy()
         room()
         val caller = kotlin.coroutines.coroutineContext[ActivityLog.Caller]
         // the first picture before anything else: a camera that cannot be used says so here
         var warned: String? = null
-        val first = camera.seriesPicture(shot) { warned = it }
+        // of a long exposure an ordinary one, soon there
+        val first = camera.seriesPicture(if (long == null) shot else shot.ordinary()) { warned = it }
         val r = synchronized(startLock) {
             busy()
             Run(
                 id = store.create(), name = a.strOrNull("name")?.trim().orEmpty(), by = caller?.by, shot = shot, asked = a, onChange = onChange,
-                everyS = max(MIN_EVERY_S, a.num("every_s") ?: if (onChange) 1.0 else DEFAULT_EVERY_S),
+                everyS = long?.everyS ?: max(MIN_EVERY_S, a.num("every_s") ?: if (onChange) 1.0 else DEFAULT_EVERY_S),
                 detector = SeriesDetector((a.num("level") ?: 0.12).coerceIn(0.02, 0.8), (a.num("sensitivity_percent") ?: 2.0).coerceIn(0.2, 50.0)),
-                maxS = (a.num("max_hours") ?: DEFAULT_HOURS).coerceIn(0.001, MAX_HOURS) * 3600,
-                maxN = (a.num("max_pictures")?.toInt() ?: MAX_PICTURES).coerceIn(1, MAX_PICTURES),
+                // a long exposure ends when it has its light; the camera's start and gaps between its frames come on top
+                maxS = if (long != null) long.totalS * 1.5 + 300 else (a.num("max_hours") ?: DEFAULT_HOURS).coerceIn(0.001, MAX_HOURS) * 3600,
+                maxN = (a.num("max_pictures")?.toInt() ?: MAX_PICTURES).coerceIn(1, MAX_PICTURES), long = long,
             ).also { store.begun(it.id); current = it }
         }
         try {
@@ -423,7 +483,9 @@ class SeriesDriver(
             runCatching { store.delete(r.id) }
             throw if (e is CancellationException || e is ActionException) e else ActionException("the series did not start: ${e.message ?: e.javaClass.simpleName}")
         }
-        return listOf(Protocol.image(first, mime(first)), Protocol.jsonContent(short(r.id)))
+        val info = short(r.id)
+        return listOf(Protocol.image(first, mime(first)), Protocol.jsonContent(if (long == null) info else JsonObject(info + mapOf("until" to JsonPrimitive(until(long.totalS)),
+            "note" to JsonPrimitive("the picture is an ordinary one, to check the aim; the long exposure runs: series_picture shows it so far (renewed about every ${Math.round(long.everyS)} s), series_stop ends it and keeps it")))))
     }
 
     private fun mime(b: ByteArray) = Protocol.sniffImageMime(b) ?: "image/jpeg"
@@ -439,6 +501,7 @@ class SeriesDriver(
         private val detector: SeriesDetector,
         private val maxS: Double,
         private val maxN: Int,
+        val long: LongAsk?,
     ) {
         private val folder = store.folder(id)
         private val t0 = System.nanoTime()
@@ -460,7 +523,9 @@ class SeriesDriver(
 
         private fun nowS() = (System.nanoTime() - t0) / 1e9
         fun list(): List<Pic> = synchronized(lock) { pics.toList() }
-        fun state() = Now(id, name, synchronized(lock) { pics.size }, everyS, onChange)
+        fun state() = Now(id, name, synchronized(lock) { pics.size }, everyS, onChange, long?.totalS)
+        /** The newest picture of a long exposure. */
+        @Volatile private var light: LongPicture? = null
         fun setKept(k: Boolean) { synchronized(lock) { kept = k }; save() }
         private fun save() = synchronized(out) { store.writeMeta(id, meta()) }
 
@@ -471,7 +536,7 @@ class SeriesDriver(
             began = true
             job = scope.launch(caller ?: EmptyCoroutineContext, CoroutineStart.UNDISPATCHED) {
                 try {
-                    if (onChange) watch() else everySoOften()
+                    if (long != null) expose(long) else if (onChange) watch() else everySoOften()
                 } catch (e: CancellationException) {
                     // finish() says why
                 } catch (e: Exception) {
@@ -509,6 +574,20 @@ class SeriesDriver(
             }
         }
 
+        private suspend fun expose(ask: LongAsk) {
+            camera.longExposure(shot, ask, { if (done.isCompleted) null else "the camera takes a long exposure until about ${until(max(0.0, ask.totalS - nowS()))} (${span(ask.totalS)}): wait, or end it with series_stop, which keeps the picture so far" }, ::over, ::note) { p ->
+                light = p
+                // the result is kept also where something ended it
+                add(p.data, null, last = p.end != null)
+                save()
+                p.end?.let { why ->
+                    if (why == "complete" && reason == null && p.lightS < 0.5 * ask.totalS) note("only ${span(p.lightS)} of light in ${span(ask.totalS)}: the camera left gaps between its frames, or was lost for a while")
+                    ends(why)
+                    complete()
+                }
+            }
+        }
+
         private suspend fun watch() {
             while (!over()) {
                 val until = nowS() + ROUND_S
@@ -540,10 +619,10 @@ class SeriesDriver(
         }
 
         /** Keeps a picture: first its bytes, then its line in the index. */
-        private fun add(b: ByteArray, changed: Double?) {
+        private fun add(b: ByteArray, changed: Double?, last: Boolean = false) {
             try {
                 val n = synchronized(lock) {
-                    if (reason != null || pics.size >= maxN) return
+                    if (!last && reason != null || pics.size >= maxN || done.isCompleted) return
                     val (w, h) = CameraDriver.imageSize(b) ?: (0 to 0)
                     val p = Pic(pics.size + 1, nowS(), end, b.size, w, h)
                     out.write(b)
@@ -567,10 +646,14 @@ class SeriesDriver(
         suspend fun finish(why: String?) = withContext(NonCancellable) {
             ends(why ?: "error")
             val j = job
+            // a long exposure still hands over its picture
+            if (began && long != null && light != null) kotlinx.coroutines.withTimeoutOrNull(LAST_PICTURE_MS) { done.await() }
             if (!began) complete() else { j?.cancel(); done.await() }
         }
 
-        private fun complete() {
+        private fun complete() = synchronized(done) { completeOnce() }
+
+        private fun completeOnce() {
             if (done.isCompleted) return
             synchronized(lock) { duration = nowS() }
             try {
@@ -584,7 +667,7 @@ class SeriesDriver(
                 done.complete(Unit)
             }
             val why = reason ?: return
-            if (began && why != "stopped") emitEvent("series_ended", buildJsonObject { put("series", id); put("reason", why) }, if (why.startsWith("max_")) "info" else "warning")
+            if (began && why != "stopped") emitEvent("series_ended", buildJsonObject { put("series", id); put("reason", why) }, if (why.startsWith("max_") || why == "complete") "info" else "warning")
         }
 
         fun meta(): JsonObject = synchronized(lock) {
@@ -600,6 +683,14 @@ class SeriesDriver(
                 put("every_s", Protocol.num(everyS))
                 put("on_change", onChange)
                 put("camera", shot.name)
+                long?.let { ask -> putJsonObject("long") {
+                    put("seconds", Protocol.num(ask.totalS)); put("combine", ask.combine.key)
+                    light?.let { p ->
+                        put("frames", p.frames); put("light_s", r3(p.lightS)); put("frame_ms", r3(p.frameMs)); put("frame_iso", p.iso)
+                        // how long one exposure would have to be for this brightness
+                        put("bright_as_s", r3(p.likeS))
+                    }
+                } }
                 for (k in listOf("crop", "focus_m", "exposure_ev", "exposure_ms", "iso", "white_balance", "light")) asked[k]?.let { put(k, it) }
                 put("kept", kept)
                 put("pictures", pics.size)
@@ -686,6 +777,15 @@ class SeriesDriver(
         const val DEFAULT_HOURS = 12.0
         const val MAX_HOURS = 72.0
         const val MAX_PICTURES = 10_000
+        /** A long exposure: at most, and what is only started once that length is confirmed. */
+        const val MAX_LONG_S = 12 * 3600.0
+        const val CONFIRM_S = 60.0
+        /** So many pictures show how it comes together. */
+        private const val LONG_PICTURES = 60
+        /** Its pictures are looked at closely. */
+        private const val LONG_QUALITY = 92
+        /** Until the picture so far is there when it is stopped. */
+        private const val LAST_PICTURE_MS = 15_000L
         const val DEFAULT_ON_SHEET = 20
         const val MAX_ON_SHEET = 60
         const val DEFAULT_SIDE = 1600

@@ -17,6 +17,7 @@ camera count for them.
 |---|---|---|
 | `series_start` | explicit, free allowed, mutating | Starts one and answers with its first picture. `every_s` (default 10), `max_hours` (default 12, most 72), `max_pictures` (default and most 10000), `name`, and the picture itself as in `capture`: `camera`, `width`, `height`, `quality`, `light`, `crop`, `focus_m`, `exposure_ev`, `exposure_ms`, `iso`, `white_balance`. |
 | `clip_record` | explicit, free allowed, mutating | Films a short video (phones whose camera can; below) and answers with an overview of its frames. |
+| `long_exposure` | explicit, free allowed, mutating | Collects light for seconds to hours (phones with exposure by hand; below) and answers with an ordinary picture to check the aim. |
 | `series_stop` | normal, mutating | Ends it. |
 | `series_list` | normal | The series, newest first, and the space they take. |
 | `series_info` | normal | One series: how it was taken, when each picture was, problems. |
@@ -63,6 +64,35 @@ frames of its video.
   ms, `crop` only a part of them, larger; `series_picture` gives one frame.
 - The dashboard downloads the video itself (MP4, without sound).
 
+## Long exposures
+
+`long_exposure` is for what is far too faint or slow for one picture: stars, a faint point of light, light
+trails. No phone camera exposes for minutes, and one bright light would spoil an hour of it. So the phone takes
+one long frame after the other in the background and puts them together itself.
+
+- `seconds`: 1 to 43200 (12 hours). Above 60 s it does not start at once: it answers `started: false` with
+  `would_take` ("1 h") and `until` ("00:50", the phone's time), and starts when asked again with the same
+  number as `confirm_seconds`. So a wrong number does not take the camera for hours.
+- `combine`: `sum` (default) adds the light up, as in one exposure of that length; faint things stand out more
+  and more from the noise. The picture is as bright as the whole sum, or less where that would wash it out:
+  `bright_as_s` says how long one exposure would have been for its brightness. `brightest` keeps every point as
+  bright as it ever was: star trails, a moving light, without the background getting brighter.
+- Each frame: `exposure_ms` and `iso` by hand, else chosen from the brightness, up to 10 s each. `exposure_ms` by hand goes up to 30000. Many cameras
+  expose longer than they state (a Galaxy S24 Ultra states 0.1 s and does 30 s), so that is tried; where the
+  camera's report says otherwise, the frames are planned anew with what it really does. `long` in `series_info` tells
+  the `frames`, their `frame_ms` and `frame_iso`, and the light collected (`light_s`).
+- `focus_m`: give it in the dark, where the autofocus finds nothing (100 for stars and everything far away).
+- It is kept and read like a picture series. The first picture is the ordinary one, then come up to 60 with the
+  light so far (at most one every 10 s); the last one is the result (`series_picture` without `n`). `series_stop` ends it early and keeps
+  what is there. Meanwhile nobody else can use the camera, and is told until when.
+- The phone has to stand still, for long ones with a charger. The stars move: they become short lines after some
+  15 s (with a 5x lens after 4), in `sum` as in `brightest`; the frames are not turned to follow them.
+- A lost camera (another app opened it) is tried again and the light goes on being added; `problems` says so.
+  After some 20 tries in a row it ends with what it has, and `ended_by` says why instead of `complete`.
+
+A single picture may be exposed longer than the camera states as well: `capture` with `exposure_ms` up to 30000; the
+result says how long it really was.
+
 ## Files
 
 | File | Content |
@@ -77,7 +107,7 @@ The dashboard's *Download all* cuts them into single files again and saves a ZIP
 
 ## Limits
 
-- One series at a time, next to a session recording if wanted.
+- One series or long exposure at a time, next to a session recording if wanted.
 - A camera needs about 2 s for a picture (up to 5 s exposed by hand or with a telephoto lens, more where its focus is slow), so a regular series faster than that takes as many as it can.
 - All series together take at most 2 GB, and never more than half of the free storage they could have
   (sessions count on their own). When that is full, the oldest are deleted first, except kept ones and

@@ -60,8 +60,13 @@ data class Shot(
     val byHand get() = exposureMs != null || iso != null
 }
 
-/** What a camera lets one set by hand, as its hardware says: its exposure times (ms), its ISO values, its fixed white balances; [rowTime]: whether it tells how long its rows take ([Flicker]). */
-data class CameraManual(val exposureMs: ClosedFloatingPointRange<Double>? = null, val iso: IntRange? = null, val whiteBalance: List<String> = emptyList(), val rowTime: Boolean = false) {
+/**
+ * What a camera lets one set by hand, as its hardware says: its exposure times (ms), its ISO values, its fixed white balances; [rowTime]: whether it tells how long its rows take ([Flicker]).
+ * [tryMs]: longer than it says is worth trying up to this (many cameras do more than they state; the picture's report shows it).
+ */
+data class CameraManual(val exposureMs: ClosedFloatingPointRange<Double>? = null, val iso: IntRange? = null, val whiteBalance: List<String> = emptyList(), val rowTime: Boolean = false, val tryMs: Double? = null) {
+    /** The longest time that may be asked for. */
+    val longestMs get() = maxOf(exposureMs?.endInclusive ?: 0.0, tryMs ?: 0.0)
     val exposure get() = exposureMs != null && iso != null
 }
 
@@ -91,7 +96,8 @@ data class ByHand(val ms: Double, val iso: Int, val offEv: Double?) {
             val isos = can.iso ?: return null
             if (!shot.byHand) return null
             val auto = if (autoMs != null && autoIso != null && autoMs > 0 && autoIso > 0) autoMs * autoIso else null
-            val ms = (shot.exposureMs ?: auto?.let { it / shot.iso!! } ?: 10.0).coerceIn(times)
+            // the ISO alone does not make it longer than the camera says
+            val ms = shot.exposureMs?.coerceIn(times.start, can.longestMs) ?: (auto?.let { it / shot.iso!! } ?: 10.0).coerceIn(times)
             val iso = shot.iso ?: Math.round((auto ?: (ms * 4 * isos.first)) / ms).coerceIn(isos.first.toLong(), isos.last.toLong()).toInt()
             return ByHand(ms, iso.coerceIn(isos), auto?.let { Math.log(ms * iso / it) / Math.log(2.0) })
         }
