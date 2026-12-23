@@ -43,6 +43,7 @@ export const PANELS_CSS = `
 .lv-ros{display:flex;flex-direction:column;gap:8px}
 .lv-btns{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .mic-row{display:flex;gap:8px;align-items:center}
+.mic-row label{display:flex;gap:6px;align-items:center;margin:0}
 .mic-out audio.rec{width:100%;max-width:520px;display:block;margin:8px 0}
 .mic-spec{display:block;max-width:100%;image-rendering:pixelated;border-radius:6px;background:#000}
 .mode{font:600 12px/1 system-ui,sans-serif;padding:4px 8px;border-radius:5px;border:1px solid var(--line);color:var(--mut)}
@@ -956,6 +957,10 @@ const BLP = (() => {
     },
     render(dev, p, ctx = {}) {
       const secs = el("select", { "aria-label": "length" }, ...[2, 5, 10, 30].map((n) => el("option", { value: String(n), ...(n === 5 ? { selected: "" } : {}) }, n + " s")));
+      // two microphones as left and right, on phones that offer it
+      const spec = byName(dev).record_audio;
+      const canStereo = !!(spec.input_schema && spec.input_schema.properties && spec.input_schema.properties.channels);
+      const two = el("input", { type: "checkbox", "data-stereo": "" });
       const msg = el("div", { class: "pmsg" });
       const out = el("div", { class: "mic-out" });
       const btn = el("button", { type: "button", class: "primary" }, "Record");
@@ -963,10 +968,11 @@ const BLP = (() => {
         const n = Number(secs.value);
         btn.disabled = true; msg.classList.remove("bad"); msg.textContent = "Recording " + n + " s…";
         // the recording itself takes n seconds: the request waits that long plus time for the upload
-        const r = await run(dev, "record_audio", { seconds: n }, { what: "a " + n + " s recording", timeout_ms: n * 1000 + 30000 });
+        const args = { seconds: n, ...(canStereo && two.checked ? { channels: 2 } : {}) };
+        const r = await run(dev, "record_audio", args, { what: "a " + n + " s recording", timeout_ms: n * 1000 + 30000 });
         btn.disabled = false;
         if (r.cancelled) { msg.textContent = ""; return; }
-        if (ctx.log) ctx.log("record_audio", { seconds: n }, r);
+        if (ctx.log) ctx.log("record_audio", args, r);
         if (!r.ok) { msg.textContent = r.error || "error"; msg.classList.add("bad"); return; }
         out.textContent = "";
         const a = (r.content || []).find((c) => c.type === "audio");
@@ -980,10 +986,11 @@ const BLP = (() => {
           typeof s.rms_dbfs === "number" ? "level " + s.rms_dbfs + " dBFS (peak " + s.peak_dbfs + ")" : "",
           loud ? "loudest " + loud.hz + " Hz" : "",
           tones.length ? tones.length + " tone" + (tones.length === 1 ? "" : "s") + " (" + [...new Set(tones.map((t) => t.hz + " Hz"))].slice(0, 3).join(", ") + ")" : "",
+          s.stereo ? s.stereo.verdict : "",
           s.warning || "",
         ].filter(Boolean).join(" · ");
       });
-      return el("div", { class: "panel mic", "data-panel": "microphone" }, el("div", { class: "mic-row" }, btn, secs), msg, out);
+      return el("div", { class: "panel mic", "data-panel": "microphone" }, el("div", { class: "mic-row" }, btn, secs, canStereo ? el("label", { class: "chk" }, two, " stereo") : ""), msg, out);
     },
   });
 

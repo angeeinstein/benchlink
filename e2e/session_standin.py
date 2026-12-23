@@ -44,7 +44,7 @@ BY_HAND = {
 }
 MANIFEST = {
     "vendor": "benchlink", "model": "Session stand-in", "kind": "phone", "description": "", "supports_scpi": False,
-    "traits": ["session/1", "series/1", "camera/1"], "outputs": False,
+    "traits": ["session/1", "series/1", "camera/1", "audio/1"], "outputs": False,
     "actions": [
         act("session_start", {"name": TEXT, "sensors": FLAG, "audio": FLAG}, mutating=True, uses={"sensors": "sensors", "audio": "microphone"}),
         act("session_mark", {"text": TEXT}, mutating=True), act("session_stop", mutating=True), act("session_list"),
@@ -53,6 +53,7 @@ MANIFEST = {
         act("session_delete", {"session": TEXT}, mutating=True, access="dashboard", confirm=True),
         act("session_read", {"session": TEXT, "file": TEXT, "offset": INT, "length": INT}, access="dashboard"),
         act("capture", BY_HAND, category="camera"),
+        act("record_audio", {"seconds": {"type": "number"}, "channels": {"type": "integer", "enum": [1, 2]}}, category="microphone"),
         act("series_start", {"name": TEXT, "every_s": {"type": "number", "minimum": 0.5}, "on_change": FLAG, "light": FLAG, "crop": {"type": "object"}, **BY_HAND}, mutating=True, category="camera"),
         act("series_stop", mutating=True, category="camera"), act("series_list", category="camera"), act("series_info", {"series": TEXT}, category="camera"),
         act("series_sheet", {"series": TEXT, "from_n": INT, "to_n": INT, "count": INT}, category="camera"),
@@ -118,6 +119,9 @@ class Phone:
         return s
 
     def run(self, action: str, a: dict) -> list:
+        if action == "record_audio":
+            two = a.get("channels") == 2
+            return [{"type": "json", "data": {"rms_dbfs": -20, "peak_dbfs": -10, **({"channels": 2, "stereo": {"verdict": "two different channels"}} if two else {})}}]
         if action == "capture":
             return [image(PICTURES[0]), {"type": "json", "data": {"width": 64, "height": 36, "exposure_ms": a.get("exposure_ms", 10), "iso": a.get("iso", 400)}}]
         if action.startswith("series_"):

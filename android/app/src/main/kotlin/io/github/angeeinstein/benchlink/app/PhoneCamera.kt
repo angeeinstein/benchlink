@@ -29,6 +29,9 @@ import io.github.angeeinstein.benchlink.core.CameraInfo
 import io.github.angeeinstein.benchlink.core.CameraManual
 import io.github.angeeinstein.benchlink.core.CameraSource
 import io.github.angeeinstein.benchlink.core.Crop
+import io.github.angeeinstein.benchlink.core.Flicker
+import io.github.angeeinstein.benchlink.core.RowFrame
+import io.github.angeeinstein.benchlink.core.RowFrames
 import io.github.angeeinstein.benchlink.core.SheetLayout
 import io.github.angeeinstein.benchlink.core.Shot
 import io.github.angeeinstein.benchlink.core.Watched
@@ -134,7 +137,7 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         take(camera, maxW, maxH, quality, warmupS, rotation, false)
 
     /** For watching a display: part of the picture, fixed focus and exposure, several pictures, noticing a change. */
-    override val features = setOf("crop", "focus", "exposure", "series", "watch", "frames", "sheet", "watch_series")
+    override val features = setOf("crop", "focus", "exposure", "series", "watch", "frames", "sheet", "watch_series", "rows")
 
     override suspend fun take(camera: CameraInfo, maxW: Int, maxH: Int, quality: Int, warmupS: Double, rotation: Int, light: Boolean): ByteArray =
         take(camera, maxW, maxH, quality, warmupS, rotation, light, Shot())
@@ -675,6 +678,158 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         }
     } }
 
+    /**
+     * Frames for measuring a flickering light: the whole height of the sensor (its rows are the clock),
+     * a brief exposure by hand, brightness as it is where the camera can (a straight tone curve), every
+     * frame of another length. The light is looked at first, and the exposure halved while parts of it
+     * are at full brightness (a pulsed LED is much brighter than its mean).
+     */
+    @SuppressLint("MissingPermission") // checked first
+    override suspend fun rows(camera: CameraInfo, rotation: Int, shot: Shot, count: Int): RowFrames = io.github.angeeinstein.benchlink.core.ActivityLog.shared.track("camera") { lock.withLock {
+        if (!ctx.hasPermission(Manifest.permission.CAMERA)) throw IOException("no permission to use the camera: allow it in the benchlink app")
+        val times = camera.manual.exposureMs ?: throw IOException("camera ${camera.name} has no exposure by hand")
+        val isos = camera.manual.iso ?: throw IOException("camera ${camera.name} has no exposure by hand")
+        val ch = mgr.getCameraCharacteristics(camera.id)
+        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: throw IOException("camera ${camera.id} has no sizes")
+        val sensor = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: throw IOException("camera ${camera.id} does not tell its sensor's size")
+        val sizes = map.getOutputSizes(ImageFormat.YUV_420_888).filter { it.width <= 2100 && it.height <= 1600 }
+        // the sensor's own shape shows all of its rows
+        val shape = sensor.width().toDouble() / sensor.height()
+        val size = sizes.filter { kotlin.math.abs(it.width.toDouble() / it.height / shape - 1) < 0.02 }.maxByOrNull { it.height }
+            ?: sizes.maxByOrNull { it.height } ?: throw IOException("camera ${camera.id} has no preview size")
+        val area = (shot.crop ?: Crop(0.0, 0.0, 1.0, 1.0)).toSensor(((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + rotation) % 360)
+        val y0 = (area.y * size.height).toInt()
+        val y1 = ((area.y + area.h) * size.height).toInt().coerceAtMost(size.height)
+        if (y1 - y0 < 64) throw IOException("the area is too narrow for its stripes: choose a larger one")
+        val straight = ch.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)?.contains(CameraCharacteristics.TONEMAP_MODE_CONTRAST_CURVE) == true
+        val smooth = ch.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)?.contains(CameraCharacteristics.NOISE_REDUCTION_MODE_OFF) == true
+        val leastMs = maxOf(map.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size) / 1e6, 1000.0 / 30)
+
+        val thread = HandlerThread("benchlink-rows").apply { start() }
+        val handler = Handler(thread.looper)
+        val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 4)
+        val frames = kotlinx.coroutines.channels.Channel<RowFrame>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        // the looking at the light before: those frames only go by
+        val wanted = java.util.concurrent.atomic.AtomicBoolean(false)
+        reader.setOnImageAvailableListener({ r ->
+            try {
+                val img = r.acquireNextImage() ?: return@setOnImageAvailableListener
+                try { if (wanted.get()) frames.trySend(rowsOf(img, area, y0, y1, straight)) } finally { img.close() }
+            } catch (e: IllegalStateException) {
+                // a frame that arrives while the reader closes: not needed
+            }
+        }, handler)
+        val state = DeviceState()
+        try {
+            val device = open(camera.id, handler, state)
+            try {
+                val session = withTimeoutOrNull(10_000) { session(device, listOf(reader.surface), handler) }
+                    ?: throw IOException(state.error ?: "the camera did not get ready within 10 s")
+                try {
+                    fun request(hand: ByHand?, frameMs: Double) = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        addTarget(reader.surface)
+                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        if (torch[camera.id] == true) torchOn(this)
+                        if (hand != null) {
+                            set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                            set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                            if (straight) {
+                                val line = floatArrayOf(0f, 0f, 1f, 1f)
+                                set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
+                                set(CaptureRequest.TONEMAP_CURVE, android.hardware.camera2.params.TonemapCurve(line, line, line))
+                            }
+                            if (smooth) set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF)
+                            expose(this, hand)
+                            set(CaptureRequest.SENSOR_FRAME_DURATION, (maxOf(frameMs, hand.ms) * 1e6).toLong())
+                        }
+                    }.build()
+                    val newest = Newest()
+                    session.setRepeatingRequest(request(null, 0.0), newest, handler)
+                    delay(1000)
+                    // the brightness (ms x ISO) the camera chose by itself; half of it leaves room for the pulses
+                    val seen = newest.result
+                    val chosen = (seen?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 10_000_000L) / 1e6 * (seen?.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100)
+                    val ms = (shot.exposureMs ?: maxOf(0.1, minOf(2.0, chosen / isos.last / 4))).coerceIn(times)
+                    var hand = ByHand(ms, (chosen / 2 / ms).toLong().coerceIn(isos.first.toLong(), isos.last.toLong()).toInt(), null)
+
+                    /** [n] frames as [hand] says; those that did not come are left out. */
+                    suspend fun burst(n: Int): Pair<List<RowFrame>, TotalCaptureResult?> {
+                        val done = CompletableDeferred<Unit>()
+                        val last = Newest()
+                        wanted.set(true)
+                        session.captureBurst(List(n) { request(hand, Flicker.frameMs(it, leastMs)) }, object : CameraCaptureSession.CaptureCallback() {
+                            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, t: TotalCaptureResult) { last.result = t }
+                            override fun onCaptureSequenceCompleted(s: CameraCaptureSession, id: Int, frame: Long) { done.complete(Unit) }
+                            override fun onCaptureSequenceAborted(s: CameraCaptureSession, id: Int) { done.complete(Unit) }
+                        }, handler)
+                        val out = ArrayList<RowFrame>()
+                        while (out.size < n) {
+                            state.error?.let { throw IOException(it) }
+                            // the last frames may still be on their way when the camera is done
+                            out += withTimeoutOrNull(if (done.isCompleted) 300 else 1500) { frames.receive() } ?: if (done.isCompleted) break else continue
+                        }
+                        wanted.set(false)
+                        return out to last.result
+                    }
+
+                    session.stopRepeating()
+                    // frames still on their way have the automatic exposure
+                    delay(300)
+                    for (i in 0 until 7) {
+                        val (look, _) = burst(3)
+                        val cut = look.lastOrNull()?.clipped ?: break
+                        if (cut < 0.005f) break
+                        val iso = hand.iso / 2
+                        hand = if (iso >= isos.first) hand.copy(iso = iso) else if (shot.exposureMs == null && hand.ms / 2 >= times.start) hand.copy(ms = hand.ms / 2) else break
+                    }
+                    val (got, told) = burst(count)
+                    val skew = told?.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)?.takeIf { it > 0 } ?: throw IOException("this camera did not tell how fast it reads its rows")
+                    // a picture wider than the sensor leaves out rows at its top and bottom
+                    val shown = minOf(1.0, shape / (size.width.toDouble() / size.height))
+                    Log.i("benchlink.$deviceId", "camera ${camera.name}: ${got.size} frames of rows (${size.width}x${size.height}, ${hand.ms} ms, ISO ${hand.iso}, rows in ${skew / 1e6} ms)")
+                    RowFrames(got, skew / 1e9 * shown / size.height, (told.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: (hand.ms * 1e6).toLong()) / 1e6, told.get(CaptureResult.SENSOR_SENSITIVITY) ?: hand.iso, straight)
+                } finally {
+                    session.close()
+                }
+            } finally {
+                device.close()
+            }
+        } catch (e: CameraAccessException) {
+            throw IOException(state.error ?: accessText(e), e)
+        } catch (e: IllegalStateException) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            throw IOException(state.error ?: "the camera stopped while measuring (${e.message})", e)
+        } finally {
+            if (state.started) withContext(NonCancellable) { withTimeoutOrNull(3000) { state.closed.await() } }
+            reader.close()
+            thread.quitSafely()
+            if (torch[camera.id] == true && Build.VERSION.SDK_INT >= 23) {
+                try { mgr.setTorchMode(camera.id, true) } catch (e: Exception) { Log.w("benchlink.$deviceId", "camera ${camera.name}: the light could not be switched on again: $e") }
+            }
+        }
+    } }
+
+    /** The mean brightness of the rows [y0] until [y1] within [area]; [straight]: the values are brightness already, else about its 2.2nd root. */
+    private fun rowsOf(img: android.media.Image, area: Crop, y0: Int, y1: Int, straight: Boolean): RowFrame {
+        val p = img.planes[0]
+        val buf = p.buffer
+        val x0 = area.x * img.width
+        val w = area.w * img.width
+        val at = IntArray(ROW_POINTS) { (x0 + (it + 0.5) * w / ROW_POINTS).toInt().coerceIn(0, img.width - 1) * p.pixelStride }
+        var full = 0
+        val rows = FloatArray(y1 - y0) { r ->
+            var sum = 0f
+            val start = (y0 + r) * p.rowStride
+            for (x in at) {
+                val v = buf.get(start + x).toInt() and 0xff
+                if (v >= 250) full++
+                sum += if (straight) v / 255f else BRIGHTNESS[v]
+            }
+            sum / ROW_POINTS
+        }
+        return RowFrame(img.timestamp, rows, full.toFloat() / (rows.size * ROW_POINTS))
+    }
+
     /** A second for exposure and white balance to settle, then they are held, or set by hand; the frames go on. */
     private suspend fun settle(session: CameraCaptureSession, handler: Handler, shot: Shot, camera: CameraInfo, request: (lock: Boolean, hand: ByHand?) -> CaptureRequest) {
         val newest = Newest()
@@ -788,6 +943,11 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
         private const val GRID_H = 24
         private val SAMPLES = listOf(0.0 to 0.0, -0.25 to -0.25, 0.25 to 0.25, -0.25 to 0.25, 0.25 to -0.25)
 
+        /** How many pixels of a row are looked at for its brightness. */
+        private const val ROW_POINTS = 64
+        /** Pixel values as brightness, for cameras that brighten dark parts for the eye. */
+        private val BRIGHTNESS = FloatArray(256) { Math.pow(it / 255.0, 2.2).toFloat() }
+
         /** One picture at a time on the whole phone (the agent and the app's test picture). */
         private val lock = Mutex()
 
@@ -814,7 +974,8 @@ class PhoneCamera(private val ctx: Context, private val deviceId: String) : Came
             val times = ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE).takeIf { sensor }
             val isos = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE).takeIf { sensor }
             val modes = ch.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toSet().orEmpty()
-            return CameraManual(times?.let { it.lower / 1e6..it.upper / 1e6 }, isos?.let { it.lower..it.upper }, BALANCES.filterValues { it in modes }.keys.toList())
+            return CameraManual(times?.let { it.lower / 1e6..it.upper / 1e6 }, isos?.let { it.lower..it.upper }, BALANCES.filterValues { it in modes }.keys.toList(),
+                rowTime = CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW in ch.availableCaptureResultKeys)
         }
 
         fun list(ctx: Context): List<CameraInfo> {
