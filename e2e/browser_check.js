@@ -803,6 +803,14 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     if (process.env.BENCHLINK_SCREENSHOTS) await card.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/sessions.png` });
     await run.locator("button", { hasText: "Stop recording" }).click();
     check("browser: Stop ends it and it is in the list", await wait(async () => (await run.count()) === 0 && (await card.locator("[data-session]").count()) === 2), await card.textContent());
+    // one that ends elsewhere (its time is up, the app, an AI agent): the card notices by itself
+    await card.locator("button", { hasText: "Start recording" }).click();
+    await run.waitFor({ timeout: 10000 }).catch(() => {});
+    const ended = await page.evaluate(async (device_id) => {
+      const { csrf } = await (await fetch("/dashboard/api/me")).json();
+      return (await (await fetch("/dashboard/api/call", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ device_id, action: "session_stop", args: {} }) })).json()).ok;
+    }, rec);
+    check("browser: a session that ends elsewhere leaves the running state by itself", ended && (await run.count()) === 1 && await wait(async () => (await run.count()) === 0, 20000), await card.textContent());
     page.once("dialog", (d) => d.accept());
     await old.locator("button", { hasText: "Delete" }).click();
     check("browser: Delete asks and removes the session", await wait(async () => (await old.count()) === 0 && (await card.locator("[data-session]").count()) === 1), await card.textContent());

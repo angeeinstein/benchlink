@@ -89,10 +89,11 @@ class SessionStore(val dir: File, private val maxBytes: Long = MAX_BYTES, privat
         if (m.str("state") != "recording") return
         val wav = File(f, AUDIO)
         val rate = m.num("sample_rate")?.toInt()
-        var end = 0.0
+        var end = m.num("duration_s") ?: 0.0
         if (wav.isFile && rate != null) {
             finishWav(wav, rate)
-            end = (wav.length() - WAV_HEADER) / 2.0 / rate
+            // on the session's clock: the sound may have begun later than the session
+            end = maxOf(end, SessionDriver.AudioClock.of(m, rate).time((wav.length() - WAV_HEADER) / 2))
         }
         for (c in f.listFiles().orEmpty()) if (c.name.endsWith(".csv")) lastTime(c)?.let { end = maxOf(end, it) }
         writeMeta(id, JsonObject(m + mapOf("state" to JsonPrimitive("done"), "ended_by" to JsonPrimitive("interrupted: the app or the phone stopped"), "duration_s" to Protocol.num(Math.round(end * 1000) / 1000.0))))

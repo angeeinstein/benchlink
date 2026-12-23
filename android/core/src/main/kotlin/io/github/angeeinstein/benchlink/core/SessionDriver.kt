@@ -527,7 +527,8 @@ class SessionDriver(
                 synchronized(lock) {
                     duration = end
                     endedBy = reason ?: "error"
-                    if (sampleRate != null && samples > syncAt) sync(sampleRate)
+                    // a short rest says less about the clock than the points before it
+                    if (sampleRate != null && samples > syncAt && (sync.isEmpty() || samples - syncAt >= SYNC_S * sampleRate / 2)) sync(sampleRate)
                     for (w in files.values.map { it.out } + listOfNotNull(locationOut, audioOut)) try { w.close() } catch (e: Exception) { failed("storage", e) }
                     audioOut = null; locationOut = null
                     if (sampleRate != null) File(folder, SessionStore.AUDIO).takeIf { it.isFile }?.let { SessionStore.finishWav(it, sampleRate) }
@@ -677,7 +678,7 @@ class SessionDriver(
         val f = store.files(id).firstOrNull { it.name == SessionStore.AUDIO } ?: throw ActionException("session $id has no sound")
         val rate = m.num("sample_rate")!!.toInt()
         val total = max(0, f.length() - SessionStore.WAV_HEADER) / 2
-        val clock = AudioClock((m["audio_sync"] as? JsonArray)?.map { p -> p.jsonArray.let { (it[0] as JsonPrimitive).content.toLong() to (it[1] as JsonPrimitive).content.toDouble() } }.orEmpty(), rate)
+        val clock = AudioClock.of(m, rate)
         val (from, to) = window(a, m.num("duration_s") ?: 0.0)
         val n0 = clock.sample(from).coerceIn(0, total); val n1 = clock.sample(to).coerceIn(n0, total)
         if (n1 == n0) throw ActionException("there is no sound in this range")
@@ -738,17 +739,35 @@ class SessionDriver(
         )
     }
 
-    /** Sample numbers and times of a session's sound, through the points of `audio_sync`. */
-    class AudioClock(private val sync: List<Pair<Long, Double>>, private val rate: Int) {
+    /**
+     * Sample numbers and times of a session's sound: evenly between two neighbouring points of
+     * `audio_sync`, at the nominal rate before the first and after the last one. Both ways only go forward.
+     */
+    class AudioClock(points: List<Pair<Long, Double>>, private val rate: Int) {
+        private val sync = ArrayList<Pair<Long, Double>>().apply {
+            for (p in points) if (isEmpty() || p.first > last().first && p.second > last().second) add(p)
+            if (isEmpty()) add(0L to 0.0)
+        }
+
         fun time(n: Long): Double {
             val i = sync.indexOfFirst { it.first >= n }
-            val (sn, st) = when { sync.isEmpty() -> 0L to 0.0; i < 0 -> sync.last(); else -> sync[i] }
-            return max(0.0, st + (n - sn).toDouble() / rate)
+            if (i <= 0) return (if (i == 0) sync.first() else sync.last()).let { (sn, st) -> max(0.0, st + (n - sn).toDouble() / rate) }
+            val (n0, t0) = sync[i - 1]; val (n1, t1) = sync[i]
+            return t0 + (n - n0) * (t1 - t0) / (n1 - n0)
         }
 
         fun sample(t: Double): Long {
-            val (sn, st) = sync.firstOrNull { it.second >= t } ?: sync.lastOrNull() ?: (0L to 0.0)
-            return max(0L, sn + Math.round((t - st) * rate))
+            val i = sync.indexOfFirst { it.second >= t }
+            if (i <= 0) return (if (i == 0) sync.first() else sync.last()).let { (sn, st) -> max(0L, sn + Math.round((t - st) * rate)) }
+            val (n0, t0) = sync[i - 1]; val (n1, t1) = sync[i]
+            return n0 + Math.round((t - t0) * (n1 - n0) / (t1 - t0))
+        }
+
+        companion object {
+            /** From a session's `audio_sync`. */
+            fun of(meta: JsonObject, rate: Int) = AudioClock((meta["audio_sync"] as? JsonArray)?.map { p ->
+                p.jsonArray.let { (it[0] as JsonPrimitive).content.toLong() to (it[1] as JsonPrimitive).content.toDouble() }
+            }.orEmpty(), rate)
         }
     }
 

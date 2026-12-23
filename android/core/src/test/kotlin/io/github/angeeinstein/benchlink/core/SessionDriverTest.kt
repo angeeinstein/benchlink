@@ -183,6 +183,25 @@ class SessionDriverTest {
         assertEquals(8000, java.nio.ByteBuffer.wrap(wav, 40, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int)
     }
 
+    /** The sound began at second 20 (the microphone was busy): its end is where it is on the session's clock. */
+    @Test fun repairKeepsWhereTheSoundWas() {
+        val store = SessionStore(dir)
+        val id = store.create()
+        store.writeMeta(id, buildJsonObject { put("state", "recording"); put("sample_rate", 8000); put("duration_s", 58.0); put("audio_sync", Json.parseToJsonElement("[[8000, 21.0], [240000, 50.0]]")) })
+        File(dir, "$id/audio.wav").writeBytes(SessionStore.wavHeader(0, 8000) + ByteArray(40 * 8000 * 2))
+        assertEquals(60.0, SessionStore(dir).meta(id).d("duration_s"), 0.001)
+    }
+
+    @Test fun theSoundsClockRunsEvenlyBetweenItsPoints() {
+        // a microphone 1 % slow, then a point that would run backwards (ignored)
+        val c = SessionDriver.AudioClock(listOf(1000L to 2.0, 11_000L to 12.1, 11_010L to 12.0, 21_000L to 22.2), 1000)
+        assertEquals(listOf(1.0, 2.0, 7.05, 12.1, 23.2), listOf(0L, 1000L, 6000L, 11_000L, 22_000L).map { Math.round(c.time(it) * 1000) / 1000.0 })
+        assertEquals(listOf(0L, 6000L, 11_000L, 22_000L), listOf(0.5, 7.05, 12.1, 23.2).map { c.sample(it) })
+        val s = (0..2400).map { c.sample(it / 100.0) }
+        assertEquals(s.sorted(), s)
+        for (n in 0L..22_000L step 777) assertEquals(n, c.sample(c.time(n)))
+    }
+
     @Test fun theOldestGoFirstButNotTheKept() = runBlocking<Unit> {
         var free = 1L shl 40
         val store = SessionStore(dir, maxBytes = 2500) { free }

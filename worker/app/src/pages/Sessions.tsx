@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type ActionSpec, type CallResult } from "../api";
 import { download, fmtBytes, fmtDuration } from "../download";
-import { ago } from "../util";
+import { ago, every } from "../util";
 
 /** The actions this card offers: they are not repeated under Actions. */
 export const SESSION_ACTIONS = new Set(["session_start", "session_mark", "session_stop", "session_list", "session_info", "session_keep", "session_delete", "session_read"]);
@@ -12,12 +12,15 @@ interface Session { session: string; name: string; started: string; state: strin
 interface Listing { recording: string | null; sessions: Session[]; bytes: number; bytes_limit: number }
 interface Info { files: { name: string; bytes: number }[]; marks: { t_s: number; text: string; by?: string }[]; problems?: string[]; silent_ranges?: unknown[] }
 
+/** While a session runs the card asks the phone this often whether it still does. */
+const POLL_MS = 15_000;
 const INPUTS: [string, string, string][] = [["sensors", "Sensors", "sensors"], ["audio", "Sound", "sound"], ["location", "Position", "position"]];
 const json = <T,>(r: CallResult) => (r.content?.find((c) => c.type === "json") as { data: T } | undefined)?.data;
 
 export function Sessions({ id, actions, online, readOnly }: { id: string; actions: ActionSpec[]; online: boolean; readOnly: boolean }) {
   const [list, setList] = useState<Listing | null>(null);
   const [at, setAt] = useState(0);
+  const seen = useRef(0);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState("");
   const [name, setName] = useState("");
@@ -31,15 +34,26 @@ export function Sessions({ id, actions, online, readOnly }: { id: string; action
   const inputs = INPUTS.filter(([k]) => start?.input_schema?.properties?.[k]);
   const off = readOnly ? "The device is read-only" : !online ? "The device is offline" : "";
 
-  async function load() {
+  /** [quiet]: a look in the background says nothing when it fails. */
+  async function load(quiet = false) {
     const r = await api.call(id, "session_list", {}, { history: false });
     if (current.current !== id) return;
     const l = json<Listing>(r);
-    if (r.ok && l) { setList(l); setAt(Date.now()); } else setMsg({ ok: false, text: r.error ?? "no answer" });
+    if (r.ok && l) { setList(l); setAt(seen.current = Date.now()); } else if (!quiet) setMsg({ ok: false, text: r.error ?? "no answer" });
   }
   useEffect(() => { setList(null); setOpen(null); setMsg(null); }, [id]);
   useEffect(() => { if (online) load(); }, [id, online]);
   const running = list?.sessions.find((s) => s.session === list.recording);
+  // it can end elsewhere (its time is up, the app, an AI agent) or begin there: looked at now and then
+  // while one runs, else when the page is shown again
+  const runs = !!running;
+  useEffect(() => {
+    if (!online) return;
+    if (runs) return every(POLL_MS, () => { if (Date.now() - seen.current > POLL_MS / 2) load(true); });
+    const v = () => { if (document.visibilityState === "visible") load(true); };
+    document.addEventListener("visibilitychange", v);
+    return () => document.removeEventListener("visibilitychange", v);
+  }, [id, online, runs]);
   // the time runs here: no request to the phone for it
   useEffect(() => { if (!running) return; const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, [running?.session]);
 
@@ -91,7 +105,7 @@ export function Sessions({ id, actions, online, readOnly }: { id: string; action
             onDelete={() => { if (confirm(`Delete the session “${s.name || s.session}” with all its files from the phone?`)) act("session_delete", { session: s.session }, "Deleted"); }} />}
         </details>
       ))}
-      {list && list.sessions.length > 0 && <p class="mut small">{fmtBytes(list.bytes)} of {fmtBytes(list.bytes_limit)} used on the phone. When it is full, the oldest go first, except kept ones. <button type="button" class="link" disabled={!online || !!busy} onClick={load}>Refresh</button></p>}
+      {list && list.sessions.length > 0 && <p class="mut small">{fmtBytes(list.bytes)} of {fmtBytes(list.bytes_limit)} used on the phone. When it is full, the oldest go first, except kept ones. <button type="button" class="link" disabled={!online || !!busy} onClick={() => load()}>Refresh</button></p>}
     </section>
   );
 }
