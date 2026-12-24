@@ -282,10 +282,25 @@ jobs:
           sh -n scripts/benchlink-android-setup.sh
           shellcheck scripts/benchlink-android-setup.sh
           pwsh -NoProfile -Command '$e = $null; [System.Management.Automation.Language.Parser]::ParseFile("scripts/benchlink-android-setup.ps1", [ref]$null, [ref]$e) | Out-Null; if ($e) { $e; exit 1 }'
+      - name: Setup scripts (sh and PowerShell 7) against a pretend scope
+        run: |
+          python scripts/test_setup.py Sh & sh=$!
+          python scripts/test_setup.py PowerShell7
+          wait $sh
       - uses: actions/upload-artifact@v4
         with:
           name: benchlink-agent-debug.apk
           path: android/apks/
+
+  setup-windows:
+    name: Setup script on Windows (PowerShell 5.1 and the .cmd)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python android/scripts/test_setup.py PowerShell5
 
   android-emulator:
     # Android 7.1 as on the MHO900, Android 6 as on old phones used as cameras, Android 14 as on
@@ -374,7 +389,7 @@ jobs:
     # nothing is published.
     name: Publish the Android app (release android-v0.1.N and android-latest)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [android, android-emulator]
+    needs: [android, android-emulator, setup-windows]
     runs-on: ubuntu-latest
     concurrency:
       group: publish-android

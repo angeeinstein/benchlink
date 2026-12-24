@@ -445,6 +445,16 @@ const HUB = process.env.BENCHLINK_HUB || "http://localhost:8787";
     check("browser: ...and a code of 8 digits with the address, for a device where nothing can be pasted",
       /^\d{8}$/.test(digits) && (await pcode.locator(".paircode").textContent()) === `${digits.slice(0, 4)} ${digits.slice(4)}` && (await pcode.textContent()).includes(new URL(HUB).host));
     if (process.env.BENCHLINK_SCREENSHOTS) await pc.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/paircode.png` });
+    const scope = pc.locator("[data-pair-scope]");
+    await scope.locator("summary").tap();
+    await scope.locator("button", { hasText: "Windows" }).tap();
+    const win = await scope.locator("[data-pair-command]").textContent();
+    await scope.locator("button", { hasText: "Linux" }).tap();
+    const unix = await scope.locator("[data-pair-command]").textContent();
+    check("browser: ...and the scope's command for Windows and for Linux, with the link in it",
+      win.startsWith("powershell ") && win.endsWith(`'${plink}'"`) && unix.startsWith("sh -c ") && unix.endsWith(`"${plink}"`), win + unix);
+    check("browser: ...which stays inside its card", await scope.locator("[data-pair-command]").evaluate((e) => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= e.closest("[data-pair]").getBoundingClientRect().right));
+    if (process.env.BENCHLINK_SCREENSHOTS) await pc.screenshot({ path: `${process.env.BENCHLINK_SCREENSHOTS}/pairscope.png` });
     const pid = "browser-pair-" + Date.now().toString(36);
     const pr = await ap.request.post(`${HUB}/device/connect/pair`, { data: { token: plink.split("#")[1] || "", name: pid } });
     check("browser: ...a device pairs with that link", pr.ok() && (await pr.json()).device_id === pid, plink);
