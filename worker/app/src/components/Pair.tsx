@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type PairingNew, type PairingStatus } from "../api";
 import { every } from "../util";
+import { setupCommand, type Computer } from "../setupcommand";
 import { APK, Qr } from "./NewKey";
 
 /** The same link as an Android intent: opens the app directly when the dashboard runs on the phone itself. */
@@ -14,6 +15,30 @@ function intentFor(link: string): string {
 }
 
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+/** The command that pairs the scope from a computer in the same network. */
+function ScopeSetup({ link }: { link: string }) {
+  const [computer, setComputer] = useState<Computer>(/Windows/i.test(navigator.userAgent) ? "windows" : "unix");
+  const [copied, setCopied] = useState(false);
+  const command = setupCommand(computer, link);
+  async function copy() {
+    try { await navigator.clipboard.writeText(command); setCopied(true); setTimeout(() => setCopied(false), 2000); }
+    catch { /* no clipboard (plain http): the command can be selected */ }
+  }
+  return (
+    <details class="adv" data-pair-scope>
+      <summary class="mut small">The scope (no camera, no browser): pair it from a PC</summary>
+      <p class="small">Switch on ADB in the scope's settings, then run this on a computer in the same network. It looks for the scope, asks before it installs the app, and pairs it.</p>
+      <div class="seg" role="group" aria-label="The computer">
+        <button type="button" class={computer === "windows" ? "primary" : ""} aria-pressed={computer === "windows"} onClick={() => setComputer("windows")}>Windows</button>
+        <button type="button" class={computer === "unix" ? "primary" : ""} aria-pressed={computer === "unix"} onClick={() => setComputer("unix")}>Linux or macOS</button>
+      </div>
+      <code class="key" data-pair-command>{command}</code>
+      <div class="row"><button type="button" onClick={copy}>{copied ? "Copied" : "Copy command"}</button></div>
+      <p class="mut small">On Windows, paste it into PowerShell or the Command Prompt. The <a href="https://github.com/angeeinstein/benchlink/blob/main/android/README.md#install-and-configure" target="_blank" rel="noopener">setup script</a> can also be downloaded and started with a double-click.</p>
+    </details>
+  );
+}
 
 export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => void; onClose: () => void }) {
   const [round, setRound] = useState(0);
@@ -114,11 +139,7 @@ export function Pair({ onPaired, onClose }: { onPaired: (deviceId: string) => vo
         </details>
       )}
       {p && st !== "paired" && !expired && (
-        <details class="adv" data-pair-scope>
-          <summary class="mut small">The scope (no camera, no browser): pair it from a PC</summary>
-          <p class="mut small">With ADB on the PC, run the <a href="https://github.com/angeeinstein/benchlink/blob/main/android/README.md" target="_blank" rel="noopener">setup script</a> with this link (add <code>--remote-screen</code> for its screen in the dashboard):</p>
-          <code class="key">benchlink-android-setup.sh -s &lt;scope address&gt; "{p.link}"</code>
-        </details>
+        <ScopeSetup link={p.link} />
       )}
       {st !== "paired" && <p class="mut small">The device names itself (the name can be changed when it pairs) and gets its key straight from benchlink: no file to download, and the key is never shown. Keep the link private while it works.</p>}
       {st !== "paired" && !expired && <div class="row"><button type="button" onClick={onClose}>Cancel</button></div>}

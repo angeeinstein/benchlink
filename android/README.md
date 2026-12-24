@@ -313,25 +313,38 @@ The other devices run on; what it shared and its settings in *This phone* are fo
 device removed leaves the app unconfigured until it is paired again. Its key stays valid in
 benchlink: delete the device in the dashboard (or give it a new key) to revoke it.
 
-You need ADB on your computer ([Android platform-tools](https://developer.android.com/tools/releases/platform-tools))
-and ADB access to the instrument (USB, or over the network: on the MHO900 with ADB switched on in
-its settings).
+The scope is set up from a computer, through ADB: over the network (on the MHO900 with ADB switched on
+in its settings) or USB.
 
-**The scope, by pairing** (no file): in the dashboard, *+ Add device*, *Phone, tablet, scope or PC*, then
-*Copy link*, and run the setup script (step 3 below) with the link in quotes instead of a file. The
-script pairs the scope from the computer (it is named after the model it answers
-to `*IDN?`, so an MHO934 becomes `mho934`, or what `-n` names it; it says so when it gets no answer and
-takes the name of the scope's Android instead), writes its
-configuration (`rigol_mho` at `127.0.0.1:5555`) and hands it to the app. `--remote-screen` and
-`--arb-upload` (Windows: `-RemoteScreen`, `-ArbUpload`) switch on its remote screen and the waveform
-upload; they are set only there, at the scope, never from the dashboard:
+**The scope, by pairing** (no file): in the dashboard, *+ Add device*, *Phone, tablet, scope or PC*,
+*The scope*, choose the computer's system and *Copy command*. Paste it into PowerShell or the Command
+Prompt (Windows) or a terminal (Linux, macOS) on a computer in the scope's network. The command
+downloads the current setup script and starts it with the pairing link; the script
+
+1. offers to download ADB from Google if the computer has none (Windows, macOS, Linux on x86-64);
+2. looks for the scope: it asks every address in the computer's own private networks (at most 254 of
+   each, no VPNs) for `*IDN?` at port 5555, and the instruments at the USB port. It lists the Rigol
+   scopes that answer and says if ADB is switched off on one. If it finds none, or not yours (another
+   network, a guest network), type its address;
+3. asks whether to switch on its remote screen and the waveform upload. They are set only there, at the
+   scope, never from the dashboard;
+4. installs the app, pairs the scope and hands its configuration (`rigol_mho` at `127.0.0.1:5555`) to
+   the app. The scope is named after the model it answers to `*IDN?`, so an MHO934 becomes `mho934`.
+   Without an answer the script says so and takes the name of the scope's Android instead.
+
+Or download the script (step 3 below) and double-click `benchlink-android-setup.cmd`, or run
+`sh benchlink-android-setup.sh`: it then asks for the pairing link too. Press Enter there to only install
+or update the app.
+
+With the scope's address the script asks nothing, for example for use in scripts of your own (ADB
+port 55555 if none is given; `-n` or `-Name` for another name):
 
 ```bash
-sh benchlink-android-setup.sh -s 192.0.2.10:5555 --remote-screen "https://bench.example.com/device/connect/pair#..."
+sh benchlink-android-setup.sh -s 192.0.2.10 --remote-screen --arb-upload "https://bench.example.com/device/connect/pair#..."
 ```
 
 ```bat
-benchlink-android-setup.cmd -Serial 192.0.2.10:5555 -RemoteScreen "https://bench.example.com/device/connect/pair#..."
+benchlink-android-setup.cmd -Serial 192.0.2.10 -RemoteScreen -ArbUpload "https://bench.example.com/device/connect/pair#..."
 ```
 
 **The scope, with a configuration file** (for development and the emulator tests; pairing above is
@@ -354,11 +367,11 @@ the way for everyone else):
 4. Run it with the instrument's address and the config file:
 
 ```bash
-sh benchlink-android-setup.sh -s 192.0.2.10:5555 benchlink-mho934.toml
+sh benchlink-android-setup.sh -s 192.0.2.10 benchlink-mho934.toml
 ```
 
 ```bat
-benchlink-android-setup.cmd -Serial 192.0.2.10:5555 benchlink-mho934.toml
+benchlink-android-setup.cmd -Serial 192.0.2.10 benchlink-mho934.toml
 ```
 
 (Or `powershell -ExecutionPolicy Bypass -File benchlink-android-setup.ps1 ...`: a default Windows

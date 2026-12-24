@@ -2,13 +2,16 @@
 Installs and configures the benchlink app on an Android instrument over ADB
 (docs/ANDROID_AGENT.md, "Setup without a touchscreen"). Windows PowerShell 5.1 or PowerShell 7.
 
-  benchlink-android-setup.cmd [-Serial SERIAL|HOST:PORT] [-Apk benchlink-agent.apk] [-AdbPath adb.exe]
+  benchlink-android-setup.cmd            (double-click it, or with "PAIRING-LINK")
+      looks for the scope in this computer's network and asks for what is missing
+  benchlink-android-setup.cmd -Serial SERIAL|HOST[:PORT] [-Apk benchlink-agent.apk] [-AdbPath adb.exe]
                               [-Name NAME] [-RemoteScreen] [-ArbUpload] "PAIRING-LINK" | benchlink-<id>.toml
+      asks nothing
 
   (the .cmd starts this script without changing the PowerShell execution policy; or run
    powershell -ExecutionPolicy Bypass -File benchlink-android-setup.ps1 ...)
 
-  -Serial      the instrument: an ADB serial, or HOST:PORT for ADB over the network (adb connect)
+  -Serial      the instrument: an ADB serial, or its address for ADB over the network (port 55555 if none is given)
   -AdbPath     adb.exe, if it is not on PATH or in a usual place (platform-tools in Downloads,
                C:\platform-tools, the Android SDK, winget or scoop)
   -Apk         the APK; default: download the latest release from GitHub
@@ -39,6 +42,31 @@ $Pkg = "io.github.angeeinstein.benchlink"
 $Receiver = "$Pkg/.app.ConfigReceiver"
 $ReleaseUrl = "https://github.com/angeeinstein/benchlink/releases/download/android-latest"
 $ApkUrl = "$ReleaseUrl/benchlink-agent.apk"
+$AdbZipUrl = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+$ScpiPort = 5555    # of a Rigol scope
+$AdbPort = 55555    # of the same scope, once ADB is switched on there
+$LinkPattern = '^https?://[^#]+/device/connect/pair#[A-Za-z0-9_-]{22}$'
+$ProgressPreference = "SilentlyContinue"  # its bar makes downloads many times slower in PowerShell 5.1
+
+$Interactive = $false
+try { $Interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected } catch { }
+$Ask = $Interactive -and -not $Serial -and -not $Command
+
+function Read-Answer([string]$Question) {
+    Write-Host "$Question " -NoNewline
+    $answer = [Console]::In.ReadLine()
+    if ($null -eq $answer) { exit 1 }
+    return $answer.Trim()
+}
+function Read-YesNo([string]$Question, [bool]$Default) {
+    if ($Default) { $keys = "[Y/n]" } else { $keys = "[y/N]" }
+    while ($true) {
+        $answer = Read-Answer "$Question $keys"
+        if (-not $answer) { return $Default }
+        if ($answer -match '^(y|yes|j|ja)$') { return $true }
+        if ($answer -match '^(n|no|nein)$') { return $false }
+    }
+}
 
 # adb: -AdbPath, PATH, or where platform-tools usually end up on Windows
 function Find-Adb {
@@ -51,6 +79,7 @@ function Find-Adb {
     $cmd = Get-Command adb -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cmd) { return $cmd.Source }
     $candidates = @(
+        "$env:LOCALAPPDATA\benchlink\platform-tools\adb.exe",
         "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe",
         "$env:USERPROFILE\Downloads\platform-tools\adb.exe",
         "$env:USERPROFILE\Downloads\platform-tools-latest-windows\platform-tools\adb.exe",
@@ -65,22 +94,167 @@ function Find-Adb {
     foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { return $c } }
     $found = Get-ChildItem "$env:USERPROFILE\Downloads" -Filter adb.exe -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) { return $found.FullName }
+    if ($Ask) {
+        Write-Host "This needs adb, Google's tool for Android devices (platform-tools), and it was not found here."
+        Write-Host "Its terms: https://developer.android.com/studio/terms"
+        if (Read-YesNo "Download it from Google now (about 8 MB, to $env:LOCALAPPDATA\benchlink)?" $true) {
+            $zip = Join-Path $env:TEMP ("platform-tools-" + [Guid]::NewGuid().ToString("N") + ".zip")
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                Invoke-WebRequest -Uri $AdbZipUrl -OutFile $zip -UseBasicParsing
+                Expand-Archive -Path $zip -DestinationPath "$env:LOCALAPPDATA\benchlink" -Force
+                return (Resolve-Path "$env:LOCALAPPDATA\benchlink\platform-tools\adb.exe").Path
+            } catch {
+                Write-Host "That did not work: $($_.Exception.Message)" -ForegroundColor Red
+            } finally { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
+        }
+    }
     Write-Host "adb (Android platform-tools) was not found." -ForegroundColor Red
     Write-Host "Download platform-tools for Windows from https://developer.android.com/tools/releases/platform-tools,"
     Write-Host "unzip it (e.g. to C:\platform-tools) and run this again, or pass -AdbPath <folder or adb.exe>."
     exit 2
 }
 # a pairing link is checked before anything is installed
-if ($Config -match '/device/connect/pair' -and $Config -notmatch '^https?://[^#]+/device/connect/pair#[A-Za-z0-9_-]{22}$') {
+if ($Config -match '/device/connect/pair' -and $Config -notmatch $LinkPattern) {
     Write-Host "The pairing link is incomplete: copy it again from the dashboard (in quotes)." -ForegroundColor Red
     exit 2
 }
+if ($Ask -and -not $Config) {
+    Write-Host "Pairing link from the benchlink dashboard (Devices > + Add device > Phone, tablet, scope or PC > Copy link)."
+    while ($true) {
+        $Config = (Read-Answer "Paste it here, or press Enter to only install or update the app:").Trim('"', "'", " ")
+        if (-not $Config -or $Config -match $LinkPattern) { break }
+        Write-Host "That is not a whole pairing link: copy it again." -ForegroundColor Yellow
+    }
+}
 $AdbExe = Find-Adb
 "Using adb: $AdbExe"
-if ($Serial -like "*:*") { "Connecting to $Serial ..."; & $AdbExe connect $Serial }
-$AdbArgs = @(); if ($Serial) { $AdbArgs = @("-s", $Serial) }
+$AdbArgs = @()
 # not named "adb": PowerShell would call this function instead of the adb program (names ignore case)
 function Invoke-Adb { & $AdbExe @AdbArgs @args; if ($LASTEXITCODE -ne 0) { throw "adb $args failed" } }
+
+# Who answers *IDN? there (maker,model,serial,firmware)? $null if nobody does, or something else.
+function Read-Idn([string]$Address, [int]$Port) {
+    $tcp = New-Object Net.Sockets.TcpClient
+    try {
+        $tcp.Connect($Address, $Port)
+        $stream = $tcp.GetStream()
+        $stream.ReadTimeout = 3000
+        $q = [Text.Encoding]::ASCII.GetBytes("*IDN?`n")
+        $stream.Write($q, 0, $q.Length)
+        $line = (New-Object IO.StreamReader($stream, [Text.Encoding]::ASCII)).ReadLine()
+        if ($line -match '^([^,]+),([^,]+),[^,]*,[^,]*$') { return @{ Maker = $Matches[1].Trim(); Model = ($Matches[2] -replace '[^A-Za-z0-9 ._-]', '').Trim() } }
+    } catch { } finally { $tcp.Close() }
+    return $null
+}
+
+# The same for the instrument adb is connected to, through adb forward. Android's own ro.product.model can
+# be that of the board inside (rk3399_rigol on an MHO934).
+function Read-AdbIdn([string]$Of) {
+    if ($Of) { $AdbArgs = @("-s", $Of) }  # what Invoke-Adb sees from here
+    $port = 0
+    try {
+        $port = [int]((Invoke-Adb forward tcp:0 "tcp:$ScpiPort") -join "").Trim()
+        return Read-Idn "127.0.0.1" $port
+    } catch { } finally {
+        if ($port) { try { Invoke-Adb forward --remove "tcp:$port" | Out-Null } catch { } }
+    }
+    return $null
+}
+
+# The other addresses in this computer's own networks: private ones only, at most 254 of each, no VPNs.
+function Get-Neighbours {
+    foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ("$($nic.OperationalStatus)" -ne "Up" -or "$($nic.NetworkInterfaceType)" -in "Loopback", "Tunnel", "Ppp") { continue }
+        if ("$($nic.Name) $($nic.Description)" -match 'VPN|WireGuard|Tailscale|ZeroTier|\bTAP\b') { continue }
+        foreach ($u in $nic.GetIPProperties().UnicastAddresses) {
+            if ("$($u.Address)" -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)') { continue }
+            $own = $u.Address.GetAddressBytes(); $mask = $u.IPv4Mask.GetAddressBytes()[3]
+            foreach ($i in 1..254) {
+                $host_ = $i -band (255 - $mask)  # 0 is the network itself, all ones its broadcast address
+                if ($i -ne $own[3] -and ($i -band $mask) -eq ($own[3] -band $mask) -and $host_ -ne 0 -and $host_ -ne (255 - $mask)) { "$($own[0]).$($own[1]).$($own[2]).$i" }
+            }
+        }
+    }
+}
+
+# Those of the addresses where something listens at this port.
+function Get-Listening([string[]]$Addresses, [int]$Port, [int]$WaitMs) {
+    $tries = @(foreach ($a in $Addresses) {
+        $c = New-Object Net.Sockets.TcpClient
+        New-Object PSObject -Property @{ Address = $a; Client = $c; Task = $c.ConnectAsync([Net.IPAddress]::Parse($a), $Port) }
+    })
+    if (-not $tries) { return }
+    # throws when one is refused, which most are
+    try { [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($tries | ForEach-Object { $_.Task }), $WaitMs) } catch { }
+    foreach ($t in $tries) { if ("$($t.Task.Status)" -eq "RanToCompletion") { $t.Address }; $t.Client.Close() }
+}
+
+# The scopes the app can go on: at the USB port, and in the network. ADB is only asked whether it listens.
+function Find-Scopes {
+    $addresses = @(Get-Neighbours | Select-Object -Unique)
+    $nets = @($addresses | ForEach-Object { $_ -replace '\.\d+$', '.x' } | Select-Object -Unique)
+    if ($nets) { Write-Host "Looking for scopes in this computer's network ($($nets -join ', ')) ..." }
+    $network = @(foreach ($a in @(Get-Listening $addresses $ScpiPort 2500)) {
+        $idn = Read-Idn $a $ScpiPort
+        if (-not $idn -or $idn.Maker -notmatch 'RIGOL') { continue }
+        $adb = [bool]@(Get-Listening @($a) $AdbPort 2500)
+        New-Object PSObject -Property @{ Serial = "${a}:$AdbPort"; Model = $idn.Model; Where = "at $a"; Adb = $adb }
+    })
+    foreach ($line in @(& $AdbExe devices)) {
+        if ($line -notmatch '^(\S+)\s+device$') { continue }
+        $s = $Matches[1]
+        if ($s -match ':\d+$') { continue }  # over the network: found above, or typed in
+        $idn = Read-AdbIdn $s
+        if ($idn -and $idn.Maker -match 'RIGOL') { New-Object PSObject -Property @{ Serial = $s; Model = $idn.Model; Where = "at the USB port"; Adb = $true } }
+    }
+    $network
+}
+
+function Read-Address {
+    while ($true) {
+        $answer = Read-Answer "The scope's address, e.g. 192.0.2.10 (Enter: stop):"
+        if (-not $answer) { exit 1 }
+        if ($answer -match '^[A-Za-z0-9._-]+(:\d+)?$') { return $answer }
+    }
+}
+
+function Select-Scope {
+    $all = @(Find-Scopes)
+    foreach ($s in @($all | Where-Object { -not $_.Adb })) {
+        Write-Host "RIGOL $($s.Model) $($s.Where): its ADB is switched off. Switch it on in the scope's settings and start this again." -ForegroundColor Yellow
+    }
+    $found = @($all | Where-Object { $_.Adb })
+    if (-not $found) {
+        Write-Host "No scope found that the app can be installed on. Is it on, in the same network, and its ADB switched on?"
+        return Read-Address
+    }
+    Write-Host "Found:"
+    for ($i = 0; $i -lt $found.Count; $i++) {
+        $note = ""; if ($found[$i].Model -notmatch '^MHO9') { $note = " (benchlink was not tried on this model)" }
+        Write-Host "  $($i + 1)) RIGOL $($found[$i].Model) $($found[$i].Where)$note"
+    }
+    if ($found.Count -eq 1) {
+        if (Read-YesNo "Use this one?" ($found[0].Model -match '^MHO9')) { return $found[0].Serial }
+        return Read-Address
+    }
+    while ($true) {
+        $answer = Read-Answer "Which one (1-$($found.Count), or an address)?"
+        if ($answer -match '^\d{1,3}$') { if ([int]$answer -ge 1 -and [int]$answer -le $found.Count) { return $found[[int]$answer - 1].Serial } }
+        elseif ($answer -match '^[A-Za-z0-9._-]+(:\d+)?$') { return $answer }
+    }
+}
+
+if ($Ask) {
+    $Serial = Select-Scope
+    if ($Config -match $LinkPattern) {
+        if (-not $RemoteScreen) { $RemoteScreen = Read-YesNo "Show and operate the scope's screen in the dashboard?" $false }
+        if (-not $ArbUpload) { $ArbUpload = Read-YesNo "Let benchlink store new waveforms for the generator on the scope?" $false }
+    }
+}
+if ($Serial -match '^\d{1,3}(\.\d{1,3}){3}$') { $Serial = "${Serial}:$AdbPort" }
+if ($Serial -like "*:*") { "Connecting to $Serial ..."; & $AdbExe connect $Serial }
+if ($Serial) { $AdbArgs = @("-s", $Serial) }
 # not "adb wait-for-device": it waits forever when the instrument cannot be reached
 $ready = $false
 for ($i = 0; $i -lt 30 -and -not $ready; $i++) {
@@ -89,7 +263,7 @@ for ($i = 0; $i -lt 30 -and -not $ready; $i++) {
 }
 if (-not $ready) {
     Write-Host "The instrument does not answer over ADB: check that ADB is switched on in its settings, that this" -ForegroundColor Red
-    Write-Host "computer may use it (allow the prompt on its screen, if one appears), and the address (adb connect <ip>:5555)." -ForegroundColor Red
+    Write-Host "computer may use it (allow the prompt on its screen, if one appears), and the address." -ForegroundColor Red
     exit 3
 }
 
@@ -114,6 +288,7 @@ $sdk = (Invoke-Adb shell getprop ro.build.version.sdk).Trim()
 # Is this script the one of the current release? An old copy (e.g. because the browser saved the new one as
 # "... (1).ps1") would go on without a word. Only a hint: nothing is said if it cannot be found out.
 function Test-Outdated {
+    if (-not $PSCommandPath) { return $false }  # started straight from the release, without a file
     $file = Join-Path $env:TEMP ("benchlink-setup-" + [Guid]::NewGuid().ToString("N") + ".txt")
     try {
         Invoke-WebRequest -Uri "$ReleaseUrl/benchlink-android-setup.ps1" -OutFile $file -UseBasicParsing -TimeoutSec 15
@@ -145,35 +320,13 @@ if ([int]$sdk -ge 31) {
     catch { Write-Warning "could not: switch it off in Android's settings (Apps, benchlink, Battery)" }
 }
 
-# The model as the scope answers *IDN? (maker,model,serial,firmware). Android's own ro.product.model can
-# be that of the board inside (rk3399_rigol on an MHO934). Asked from here through adb forward; ""
-# if that does not work, or if something else answers at that port.
-function Get-IdnModel {
-    $port = 0; $tcp = $null
-    try {
-        $port = [int]((Invoke-Adb forward tcp:0 tcp:5555) -join "").Trim()
-        $tcp = New-Object Net.Sockets.TcpClient
-        $tcp.Connect("127.0.0.1", $port)
-        $stream = $tcp.GetStream()
-        $stream.ReadTimeout = 3000
-        $q = [Text.Encoding]::ASCII.GetBytes("*IDN?`n")
-        $stream.Write($q, 0, $q.Length)
-        $line = (New-Object IO.StreamReader($stream, [Text.Encoding]::ASCII)).ReadLine()
-        if ($line -match '^[^,]+,([^,]+),[^,]*,[^,]*$') { return $Matches[1].Trim() }
-    } catch { } finally {
-        if ($tcp) { $tcp.Close() }
-        if ($port) { try { Invoke-Adb forward --remove "tcp:$port" | Out-Null } catch { } }
-    }
-    return ""
-}
-
 # A pairing link: this computer pairs the scope (benchlink creates it and its key) and writes its
 # configuration: the app on the scope itself (rigol_mho at 127.0.0.1), with the switches given here.
 $PairedConfig = $null
 if ($Config -match '^https?://[^#]+/device/connect/pair#([A-Za-z0-9_-]{22})$') {
     $token = $Matches[1]
     $pairUrl = $Config.Split("#")[0]
-    if (-not $Name) { $Name = Get-IdnModel }
+    if (-not $Name) { $idn = Read-AdbIdn; if ($idn) { $Name = $idn.Model } }
     if (-not $Name) {
         $Name = (Invoke-Adb shell getprop ro.product.model).Trim()
         if (-not $Name) { $Name = "scope" }
