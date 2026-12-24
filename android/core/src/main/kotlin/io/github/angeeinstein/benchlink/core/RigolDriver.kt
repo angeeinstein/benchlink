@@ -118,7 +118,7 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
                 "voltages, default 100: time axis as t0_s plus dt_s, or with more points a min/max " +
                 "envelope per bucket of bucket_s), csv (size-capped), spectrum (the strongest frequencies of the " +
                 "whole record, with their voltages, and a curve of max_points steps) or file (the whole record " +
-                "to download in the dashboard, up to 8 MB). For the ripple of a supply: stop, then RAW and " +
+                "to download in the dashboard, up to 4 MB). For the ripple of a supply: stop, then RAW and " +
                 "spectrum with max_hz (e.g. 1000000); the record has to last some periods of the lowest " +
                 "frequency you look for, so choose the timebase for it, not the sample rate.",
             buildJsonObject {
@@ -493,18 +493,20 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
                 meta.remove("preamble")
                 meta["t0_s"] = JsonPrimitive(Waveform.timeOf(0, pre, startIndex))
                 meta["dt_s"] = JsonPrimitive(pre.xincrement)
-                val points: Int
-                val bytes: ByteArray
-                if (type == "npy") {
-                    points = minOf(volts.size, FILE_MAX_BYTES / 4 - 64)
-                    bytes = Waveform.toNpy(volts, points)
+                val (bytes, n) = if (type == "npy") {
+                    val n = minOf(volts.size, FILE_MAX_BYTES / 4 - 64)
+                    Waveform.toNpy(volts, n) to n
                 } else {
-                    bytes = Waveform.toCsv(volts, pre, FILE_MAX_BYTES, startIndex).toByteArray(Charsets.UTF_8)
-                    // without the heading and, if it did not all fit, the last line that says so
-                    val lines = bytes.count { it == '\n'.code.toByte() } - 1
-                    points = if (lines == volts.size) lines else lines - 1
+                    Waveform.csvPoints(volts, pre, FILE_MAX_BYTES, startIndex)
                 }
-                meta["points_in_file"] = JsonPrimitive(points)
+                meta["points_in_file"] = JsonPrimitive(n)
+                if (n < wanted) {
+                    meta["truncated"] = JsonPrimitive(true)
+                    meta["note"] = JsonPrimitive(
+                        "the file has $n of $wanted points from point ${startIndex + 1}; the rest: start = ${startIndex + 1 + n}" +
+                            if (type == "csv") ", or file_type npy, which holds about 1,000,000" else "",
+                    )
+                }
                 listOf(Protocol.jsonContent(JsonObject(meta)), Protocol.file("${channel}_$mode.$type", bytes, if (type == "npy") "application/octet-stream" else "text/csv"))
             }
             else -> {
@@ -553,8 +555,8 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         val SCPI_SOURCE = (1..4).associate { "CHAN$it" to "CHANnel$it" }
         val DEFAULT_ESTOP = listOf(":SOURce1:OUTPut:STATe OFF", ":SOURce2:OUTPut:STATe OFF")
         const val NORM_POINTS = 1000 // NORM reads the screen: 1000 points
-        /** Of a waveform file; the hub takes up to 16 MiB. */
-        private const val FILE_MAX_BYTES = 8 * 1024 * 1024
+        /** Of a waveform file: 1,000,000 points as npy; little enough for the memory of an app on a scope. */
+        private const val FILE_MAX_BYTES = 4 * 1024 * 1024
 
         // ARB upload: a plain list of numbers, written as a new file into the instrument's user folder,
         // which :SOURce<n>:LOAD:ARBitrary reads as C:/. Field test on the MHO934 (docs/RIGOL_MHO900.md):

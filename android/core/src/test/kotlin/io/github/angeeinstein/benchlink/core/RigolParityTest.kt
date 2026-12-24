@@ -137,6 +137,7 @@ class RigolParityTest {
         ["get_waveform",{"mode":"RAW","channel":"CHAN3","output":"spectrum","max_hz":50000,"peaks":3}],
         ["get_waveform",{"mode":"RAW","output":"spectrum","max_hz":20000,"min_hz":1500,"max_points":37}],
         ["get_waveform",{"mode":"RAW","start":10,"points":7001,"output":"spectrum","max_hz":100000,"peaks":30}],
+        ["get_waveform",{"mode":"RAW","output":"spectrum","min_hz":3000,"max_hz":7000}],["get_waveform",{"mode":"RAW","output":"spectrum","min_hz":49999,"max_hz":50000}],
         ["get_waveform",{"mode":"RAW","output":"spectrum","max_hz":100}],["get_waveform",{"mode":"RAW","output":"spectrum","min_hz":9e9}],
         ["get_waveform",{"mode":"RAW","points":20,"output":"spectrum"}],
         ["get_waveform",{"mode":"RAW","channel":"CHAN3","output":"file"}],["get_waveform",{"mode":"RAW","output":"file","file_type":"npy","start":101}]]""")

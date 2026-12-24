@@ -246,18 +246,24 @@ object Waveform {
         return out.array()
     }
 
-    fun toCsv(volts: DoubleArray, pre: Preamble, maxBytes: Int = 100_000, startIndex: Int = 0): String {
-        val sb = StringBuilder("time_s,volts\n")
-        var size = sb.length
+    fun toCsv(volts: DoubleArray, pre: Preamble, maxBytes: Int = 100_000, startIndex: Int = 0): String =
+        String(csvPoints(volts, pre, maxBytes, startIndex).first, Charsets.ISO_8859_1)
+
+    /** The CSV (as bytes: half the memory of a string on an old Android) and how many points are in it. */
+    fun csvPoints(volts: DoubleArray, pre: Preamble, maxBytes: Int, startIndex: Int = 0): Pair<ByteArray, Int> {
+        val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 32 * volts.size + 100))
+        fun line(s: String) { out.write(s.toByteArray(Charsets.ISO_8859_1)); out.write('\n'.code) }
+        line("time_s,volts")
+        var size = out.size()
         var written = 0
         for (i in volts.indices) {
             val line = formatG(timeOf(i, pre, startIndex), 9) + "," + formatG(volts[i], 6)
             if (size + line.length + 1 > maxBytes) break
-            sb.append(line).append('\n')
+            line(line)
             size += line.length + 1
             written++
         }
-        if (written < volts.size) sb.append("# truncated: $written of ${volts.size} points returned (limit $maxBytes bytes)\n")
-        return sb.toString()
+        if (written < volts.size) line("# truncated: $written of ${volts.size} points returned (limit $maxBytes bytes)")
+        return out.toByteArray() to written
     }
 }

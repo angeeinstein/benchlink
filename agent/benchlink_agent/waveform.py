@@ -229,6 +229,11 @@ def to_npy(volts) -> bytes:
 
 
 def to_csv(volts, pre: Preamble, max_bytes: int = 100_000, start_index: int = 0) -> str:
+    return csv_points(volts, pre, max_bytes, start_index)[0]
+
+
+def csv_points(volts, pre: Preamble, max_bytes: int, start_index: int = 0) -> tuple[str, int]:
+    """The CSV and how many points are in it."""
     lines = ["time_s,volts"]
     size = len(lines[0]) + 1
     n = len(volts)
@@ -242,4 +247,4 @@ def to_csv(volts, pre: Preamble, max_bytes: int = 100_000, start_index: int = 0)
         written += 1
     if written < n:
         lines.append(f"# truncated: {written} of {n} points returned (limit {max_bytes} bytes)")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n", written

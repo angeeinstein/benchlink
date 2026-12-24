@@ -166,25 +166,31 @@ object Protocol {
             if (error != null) put("error", error)
             if (chunks != null) put("chunks", chunks)
         }
-        val frame = dumps(msg(content, null))
         val limit = maxFrameBytes - 1024 // safety margin
-        if (utf8Len(frame) <= limit) return listOf(frame)
+        // a large file is not written out as a whole first: an app on an old device has little memory
+        val long = { i: JsonObject -> i.str("data").length + i.str("text").length }
+        if (content.sumOf(long) <= limit) {
+            val frame = dumps(msg(content, null))
+            if (utf8Len(frame) <= limit) return listOf(frame)
+        }
 
         val items = content.toMutableList()
-        val big = items.indices.maxBy { dumps(items[it]).length }
+        val big = items.indices.maxBy { i -> long(items[i]).takeIf { it > limit } ?: dumps(items[i]).length }
         val payload = itemPayload(items[big])
         items[big] = JsonObject(items[big].filterKeys { it != "data" && it != "text" } + ("chunked" to JsonPrimitive(true)))
         val n = maxOf(1, (payload.size + chunkBytes - 1) / chunkBytes)
         val head = dumps(msg(items, n))
         require(utf8Len(head) <= limit) { "response too large even after chunking one item; return less content" }
-        val frames = mutableListOf(head)
-        for (seq in 0 until n) {
-            val part = payload.copyOfRange(seq * chunkBytes, min(payload.size, (seq + 1) * chunkBytes))
-            frames += dumps(buildJsonObject {
-                put("type", "chunk"); put("id", id); put("seq", seq); put("data_b64", b64encode(part))
-            })
+        return object : AbstractList<String>() { // each made when it is sent, not all at once
+            override val size = n + 1
+            override fun get(index: Int): String {
+                if (index == 0) return head
+                val part = payload.copyOfRange((index - 1) * chunkBytes, min(payload.size, index * chunkBytes))
+                return dumps(buildJsonObject {
+                    put("type", "chunk"); put("id", id); put("seq", index - 1); put("data_b64", b64encode(part))
+                })
+            }
         }
-        return frames
     }
 
     /** A telemetry message (PROTOCOL.md section 3.10): samples as (unix seconds, {channel: value}). */

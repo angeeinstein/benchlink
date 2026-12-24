@@ -31,7 +31,7 @@ MEASURE_SOURCES = CHANNELS + [f"D{i}" for i in range(16)]
 SCPI_SOURCE = {f"CHAN{i}": f"CHANnel{i}" for i in range(1, 5)}
 DEFAULT_ESTOP = [":SOURce1:OUTPut:STATe OFF", ":SOURce2:OUTPut:STATe OFF"]
 NORM_POINTS = 1000  # NORM reads the screen: 1000 points
-FILE_MAX_BYTES = 8 * 1024 * 1024  # of a waveform file; the hub takes up to 16 MiB
+FILE_MAX_BYTES = 4 * 1024 * 1024  # of a waveform file: 1,000,000 points as npy; little enough for the app on a scope
 MEASURE_RETRY_S = 0.3  # the first value after a setting change is often invalid; one retry after this
 
 
@@ -478,7 +478,7 @@ class RigolMhoDriver(ScpiRawDriver):
         "voltages, default 100: time axis as t0_s plus dt_s, or with more points a min/max "
         "envelope per bucket of bucket_s), csv (size-capped), spectrum (the strongest frequencies of the "
         "whole record, with their voltages, and a curve of max_points steps) or file (the whole record "
-        "to download in the dashboard, up to 8 MB). For the ripple of a supply: stop, then RAW and "
+        "to download in the dashboard, up to 4 MB). For the ripple of a supply: stop, then RAW and "
         "spectrum with max_hz (e.g. 1000000); the record has to last some periods of the lowest "
         "frequency you look for, so choose the timebase for it, not the sample rate.",
         {
@@ -580,16 +580,18 @@ class RigolMhoDriver(ScpiRawDriver):
             meta.pop("preamble")
             meta["t0_s"] = waveform.time_of(0, pre, start_index)
             meta["dt_s"] = pre.xincrement
-            name = f"{channel}_{mode}.{file_type}"
             if file_type == "npy":
-                data = await asyncio.to_thread(waveform.to_npy, volts[:FILE_MAX_BYTES // 4 - 64])
-                meta["points_in_file"] = min(len(volts), FILE_MAX_BYTES // 4 - 64)
-                return [protocol.json_content(meta), protocol.file(name, data)]
-            csv = await asyncio.to_thread(waveform.to_csv, volts, pre, FILE_MAX_BYTES, start_index)
-            # without the heading and, if it did not all fit, the last line that says so
-            lines = csv.count("\n") - 1
-            meta["points_in_file"] = len(volts) if lines == len(volts) else lines - 1
-            return [protocol.json_content(meta), protocol.file(name, csv.encode(), "text/csv")]
+                n = min(len(volts), FILE_MAX_BYTES // 4 - 64)
+                data, mime = await asyncio.to_thread(waveform.to_npy, volts[:n]), "application/octet-stream"
+            else:
+                csv, n = await asyncio.to_thread(waveform.csv_points, volts, pre, FILE_MAX_BYTES, start_index)
+                data, mime = csv.encode(), "text/csv"
+            meta["points_in_file"] = n
+            if n < wanted:
+                meta["truncated"] = True
+                meta["note"] = (f"the file has {n} of {wanted} points from point {start_index + 1}; the rest: start = {start_index + 1 + n}"
+                                + (", or file_type npy, which holds about 1,000,000" if file_type == "csv" else ""))
+            return [protocol.json_content(meta), protocol.file(f"{channel}_{mode}.{file_type}", data, mime)]
         csv = waveform.to_csv(volts, pre, self.csv_max_bytes, start_index)
         meta.pop("preamble")
         return [protocol.json_content(meta), protocol.text(csv)]

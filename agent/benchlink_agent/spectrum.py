@@ -21,6 +21,8 @@ OVERSAMPLE = 8  # samples kept per period of max_hz: what folds back into the ra
 STAGES = 4
 PEAK_POWER = 30.0  # a peak is at least this far above the noise
 QUARTER = 2.41  # noise: its median power by that of its lower quarter
+MAX_TOPS = 300
+AROUND = 160  # lines on each side of a peak that show the noise there
 
 
 class SpectrumError(ValueError):
@@ -63,7 +65,9 @@ def thin_out(x: list, d: int) -> list:
 def spectrum(volts, dt: float, min_hz: float | None = None, max_hz: float | None = None,
              peaks: int = 10, max_points: int = 100) -> dict:
     n = len(volts)
-    if n < MIN_POINTS or not dt > 0:
+    if not dt > 0:
+        raise SpectrumError("the scope gave no time step for this record")
+    if n < MIN_POINTS:
         raise SpectrumError(f"a spectrum needs at least {MIN_POINTS} points (got {n})")
     fs = 1.0 / dt
     top = min(max_hz or fs / 2, fs / 2)
@@ -87,13 +91,16 @@ def spectrum(volts, dt: float, min_hz: float | None = None, max_hz: float | None
     averages = 1 if m == seg else min(MAX_AVERAGES, 1 + -(-(m - seg) // (seg // 2)))
     window = [0.5 - 0.5 * math.cos(2 * math.pi * i / seg) for i in range(seg)]
     weight = math.fsum(window)
+    middle = seg / 2
+    lever = math.fsum(w * (i - middle) ** 2 for i, w in enumerate(window))
     half = size // 2
     power = [0.0] * (half + 1)
     for a in range(averages):
         at = (m - seg) * a // (averages - 1) if averages > 1 else 0
-        # the mean as the window sees it: the plain one leaves some of itself at the low end
+        # without mean and drift, as the window sees them: otherwise they leave some of themselves at the low end
         rest = math.fsum(x[at + i] * window[i] for i in range(seg)) / weight
-        f = fft([complex((x[at + i] - rest) * window[i]) for i in range(seg)] + [0j] * (size - seg))
+        drift = math.fsum((x[at + i] - rest) * window[i] * (i - middle) for i in range(seg)) / lever
+        f = fft([complex((x[at + i] - rest - drift * (i - middle)) * window[i]) for i in range(seg)] + [0j] * (size - seg))
         for k in range(half + 1):
             power[k] += (f[k].real * f[k].real + f[k].imag * f[k].imag) / averages
     bin_hz = rate / size
@@ -106,23 +113,33 @@ def spectrum(volts, dt: float, min_hz: float | None = None, max_hz: float | None
     first = max(1, math.ceil(max(min_hz or 0.0, lowest) / bin_hz))
     last = min(half - 1, int(top / bin_hz + 1e-9))
     if last < first:
-        raise SpectrumError(f"the range is narrower than one step of this record ({_hz(bin_hz)}). Record longer (a slower timebase)")
+        raise SpectrumError(f"the range is narrower than one step of this record ({_hz(bin_hz)}). Widen it, or record longer (a slower timebase)")
     by_energy = 2.0 / (size * math.fsum(w * w for w in window))
     by_height = math.sqrt(2.0) / weight
-    around = sorted(power[first:max(last, min(first + 63, half - 1)) + 1])
-    # from the lower quarter: with many lines close together the median is no noise any more
-    noise = around[len(around) // 4] * QUARTER
     per_line = size / seg
+    width = round(AROUND * per_line)
+    # the noise where it is strongest in the range
+    end = max(last, min(first + width - 1, half - 1))
+    noise = max(_noise(power, k, min(k + width - 1, end)) for k in range(first, end + 1, width) if k == first or k + width - 1 <= end)
     lobe = math.ceil(2 * per_line)
 
+    # Every top counts for telling side lobes from frequencies, also one outside the range (hum below it);
+    # listed are those within it, or within one line of its ends.
+    line = math.ceil(per_line)
+    low = max(math.ceil(lowest / bin_hz), first - line)
+    high = min(half - 1, last + line)
+    tops = [k for k in range(1, min(half - 1, 2 * last) + 1) if power[k] >= power[k - 1] and power[k] > power[k + 1]]
+    strong: list[int] = []
     found: list[int] = []
-    tops = [k for k in range(first, last + 1)
-            if power[k] > PEAK_POWER * noise and power[k] >= power[k - 1] and power[k] > power[k + 1]]
     for k in sorted(tops, key=lambda k: (-power[k], k)):
-        if len(found) >= peaks:
+        if len(found) >= peaks or len(strong) >= MAX_TOPS or power[k] <= 0:
             break
-        if all(_stands_out(abs(k - f) / per_line, math.sqrt(power[k] / power[f])) for f in found):
-            found.append(k)
+        leaks = sum(math.sqrt(power[f]) * _leak(abs(k - f) / per_line, f / per_line) for f in strong)
+        if (math.sqrt(power[k]) > leaks
+                and power[k] > PEAK_POWER * _noise(power, k - width, k + width)):
+            strong.append(k)
+            if low <= k <= high:
+                found.append(k)
     listed = []
     for k in found:
         hz = k * bin_hz
@@ -150,7 +167,7 @@ def spectrum(volts, dt: float, min_hz: float | None = None, max_hz: float | None
         "peaks": listed,
         "min_hz": _sig(first * bin_hz, 5),
         "max_hz": _sig(last * bin_hz, 5),
-        "resolution_hz": _sig(1.44 * rate / seg, 3),
+        "resolution_hz": _sig(2.5 * rate / seg, 3),
         "lowest_hz": _sig(lowest, 3),
         "rms_v": _volts(math.sqrt(by_energy * math.fsum(power[first:last + 1]))),
         "floor_v": _volts(by_height * math.sqrt(noise)),
@@ -160,8 +177,17 @@ def spectrum(volts, dt: float, min_hz: float | None = None, max_hz: float | None
     }
 
 
-def _stands_out(distance: float, height: float) -> bool:
-    """Whether a top is a frequency of its own and not a side lobe of a stronger one (Hann window)."""
-    if distance < 2.5:
-        return False
-    return height > 2.0 / (math.pi * distance * (distance * distance - 1.0))
+def _noise(power: list, a: int, b: int) -> float:
+    """The noise from a to b. From the lower quarter: with many lines close together the median is no noise any more."""
+    some = sorted(power[max(1, a):min(len(power) - 1, b + 1)])
+    return some[len(some) // 4] * QUARTER
+
+
+def _leak(lines: float, from_zero: float) -> float:
+    """How much of a line's height can show up as side lobes that far away (Hann window, with a margin of 2)."""
+    if lines < 1.0:
+        return 1e9  # the same line
+    d = max(lines, 2.0)
+    leak = 2.0 / (math.pi * d * (d * d - 1.0))
+    # next to 0 Hz it is hum or drift with less than a few periods in the record, which reaches further
+    return 10.0 * leak if from_zero < 4.0 else leak

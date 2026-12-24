@@ -114,11 +114,16 @@ Behaviour found while driving the scope through benchlink, including its generat
 **In a record (nothing on the scope changes):** `stop`, then `get_waveform` with `mode: "RAW"`,
 `output: "spectrum"` and `max_hz`. The driver reads the memory (at most `raw_max_points` per call),
 filters it down to `max_hz` and answers with the strongest frequencies, their voltages (RMS and peak
-to peak), the noise floor and a short curve. The duration of the record decides what can be seen: the
-steps are about 1.4 / duration apart, and nothing below 3 / duration can be told from the mean value.
-For the ripple of a switching supply (some 10 kHz to 1 MHz) that is e.g. 1 ms/div with `:ACQ:MDEP 1M`
-(10 ms, 100 MSa/s, 144 Hz steps), and not 4 µs at 1 GSa/s. `output: "file"` gives the record as a
-CSV or NPY file to download in the dashboard (up to 8 MB: 1,000,000 points fit as NPY).
+to peak), the noise floor and a short curve. The duration of the record
+decides what can be seen: two frequencies must be about 2.5 / duration apart to be told from each other
+(`resolution_hz`), and nothing below 3 / duration can be told from the mean value (`lowest_hz`). For the
+ripple of a switching supply (some 10 kHz to 1 MHz) that is e.g. 1 ms/div with `:ACQ:MDEP 1M` (10 ms,
+100 MSa/s: 250 Hz and 300 Hz; with `max_hz` 1 MHz 320 Hz and 380 Hz, as long records are averaged), and
+not 4 µs at 1 GSa/s. Hum and drift below that range are taken into account, not listed.
+
+`output: "file"` gives the record as a CSV or NPY file to download in the dashboard, up to 4 MB: about
+1,000,000 points as NPY, about 200,000 as CSV. If it holds only a part, the answer says `truncated` and
+from which `start` to go on.
 
 **The scope's FFT (guide section 3.16; field test 2026-12-24, CH3):**
 

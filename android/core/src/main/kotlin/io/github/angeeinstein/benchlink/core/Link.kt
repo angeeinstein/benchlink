@@ -479,6 +479,9 @@ class DeviceLink(
             Protocol.responseFrames(rid, ok, content, err, chunkBytes, maxFrameBytes)
         } catch (e: IllegalArgumentException) {
             Protocol.responseFrames(rid, false, emptyList(), e.message)
+        } catch (e: OutOfMemoryError) {
+            Log.e(tag, "no memory for the answer to $action")
+            Protocol.responseFrames(rid, false, emptyList(), "not enough memory for an answer of this size: ask for less at once")
         }
         try {
             for (f in frames) send(s, f)

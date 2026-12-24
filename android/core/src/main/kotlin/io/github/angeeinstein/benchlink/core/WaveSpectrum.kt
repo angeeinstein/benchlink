@@ -37,6 +37,9 @@ object WaveSpectrum {
     private const val PEAK_POWER = 30.0
     /** Noise: its median power by that of its lower quarter. */
     private const val QUARTER = 2.41
+    private const val MAX_TOPS = 300
+    /** Lines on each side of a peak that show the noise there. */
+    private const val AROUND = 160
 
     private fun volts(x: Double): JsonElement = if (x >= 1e-9) Waveform.sig(x, 4) else JsonPrimitive(0.0)
     private fun hz(x: Double) = Waveform.formatG(x, 3) + " Hz"
@@ -54,7 +57,8 @@ object WaveSpectrum {
 
     fun analyze(volts: DoubleArray, dt: Double, minHz: Double?, maxHz: Double?, peaks: Int = 10, maxPoints: Int = 100): JsonObject {
         val n = volts.size
-        if (n < MIN_POINTS || !(dt > 0)) throw ActionException("a spectrum needs at least $MIN_POINTS points (got $n)")
+        if (!(dt > 0)) throw ActionException("the scope gave no time step for this record")
+        if (n < MIN_POINTS) throw ActionException("a spectrum needs at least $MIN_POINTS points (got $n)")
         val fs = 1.0 / dt
         val top = min(maxHz?.takeIf { it > 0 } ?: (fs / 2), fs / 2)
         var lowest = 3.0 / (n * dt) // below: not to be told from the mean value
@@ -77,17 +81,23 @@ object WaveSpectrum {
         val averages = if (m == seg) 1 else min(MAX_AVERAGES, 1 + (m - seg + seg / 2 - 1) / (seg / 2))
         val window = DoubleArray(seg) { 0.5 - 0.5 * cos(2 * PI * it / seg) }
         val weight = window.sum()
+        val middle = seg / 2.0
+        var lever = 0.0
+        for (i in 0 until seg) lever += window[i] * (i - middle) * (i - middle)
         val half = size / 2
         val power = DoubleArray(half + 1)
         for (a in 0 until averages) {
             val at = if (averages > 1) ((m - seg).toLong() * a / (averages - 1)).toInt() else 0
-            // the mean as the window sees it: the plain one leaves some of itself at the low end
+            // without mean and drift, as the window sees them: otherwise they leave some of themselves at the low end
             var rest = 0.0
             for (i in 0 until seg) rest += x[at + i] * window[i]
             rest /= weight
+            var drift = 0.0
+            for (i in 0 until seg) drift += (x[at + i] - rest) * window[i] * (i - middle)
+            drift /= lever
             val re = DoubleArray(size)
             val im = DoubleArray(size)
-            for (i in 0 until seg) re[i] = (x[at + i] - rest) * window[i]
+            for (i in 0 until seg) re[i] = (x[at + i] - rest - drift * (i - middle)) * window[i]
             Spectrum.fft(re, im)
             for (k in 0..half) power[k] += (re[k] * re[k] + im[k] * im[k]) / averages
         }
@@ -102,20 +112,33 @@ object WaveSpectrum {
         lowest = 3.0 * rate / seg
         val first = max(1, ceil(max(minHz ?: 0.0, lowest) / binHz).toInt())
         val last = min(half - 1, (top / binHz + 1e-9).toInt())
-        if (last < first) throw ActionException("the range is narrower than one step of this record (${hz(binHz)}). Record longer (a slower timebase)")
+        if (last < first) throw ActionException("the range is narrower than one step of this record (${hz(binHz)}). Widen it, or record longer (a slower timebase)")
         val byEnergy = 2.0 / (size * window.sumOf { it * it })
         val byHeight = sqrt(2.0) / weight
-        val around = power.copyOfRange(first, max(last, min(first + 63, half - 1)) + 1).also { it.sort() }
-        // from the lower quarter: with many lines close together the median is no noise any more
-        val noise = around[around.size / 4] * QUARTER
         val perLine = size.toDouble() / seg
+        val width = Math.rint(AROUND * perLine).toInt()
+        // the noise where it is strongest in the range
+        val end = max(last, min(first + width - 1, half - 1))
+        var noise = 0.0
+        for (k in first..end step width) if (k == first || k + width - 1 <= end) noise = max(noise, noise(power, k, min(k + width - 1, end)))
         val lobe = ceil(2 * perLine).toInt()
 
+        // Every top counts for telling side lobes from frequencies, also one outside the range (hum below it);
+        // listed are those within it, or within one line of its ends.
+        val line = ceil(perLine).toInt()
+        val low = max(ceil(lowest / binHz).toInt(), first - line)
+        val high = min(half - 1, last + line)
+        val tops = (1..min(half - 1, 2 * last)).filter { power[it] >= power[it - 1] && power[it] > power[it + 1] }
+        val strong = ArrayList<Int>()
         val found = ArrayList<Int>()
-        val tops = (first..last).filter { power[it] > PEAK_POWER * noise && power[it] >= power[it - 1] && power[it] > power[it + 1] }
         for (k in tops.sortedWith(compareBy({ -power[it] }, { it }))) {
-            if (found.size >= peaks) break
-            if (found.all { standsOut(abs(k - it) / perLine, sqrt(power[k] / power[it])) }) found += k
+            if (found.size >= peaks || strong.size >= MAX_TOPS || power[k] <= 0) break
+            var leaks = 0.0
+            for (f in strong) leaks += sqrt(power[f]) * leak(abs(k - f) / perLine, f / perLine)
+            if (sqrt(power[k]) > leaks && power[k] > PEAK_POWER * noise(power, k - width, k + width)) {
+                strong += k
+                if (k in low..high) found += k
+            }
         }
         val listed = found.map { k ->
             var at = k * binHz
@@ -149,7 +172,7 @@ object WaveSpectrum {
             put("peaks", JsonArray(listed))
             put("min_hz", Waveform.sig(first * binHz, 5))
             put("max_hz", Waveform.sig(last * binHz, 5))
-            put("resolution_hz", Waveform.sig(1.44 * rate / seg, 3))
+            put("resolution_hz", Waveform.sig(2.5 * rate / seg, 3))
             put("lowest_hz", Waveform.sig(lowest, 3))
             put("rms_v", volts(sqrt(byEnergy * all)))
             put("floor_v", volts(byHeight * sqrt(noise)))
@@ -163,7 +186,18 @@ object WaveSpectrum {
         }
     }
 
-    /** Whether a top is a frequency of its own and not a side lobe of a stronger one (Hann window). */
-    private fun standsOut(distance: Double, height: Double) =
-        distance >= 2.5 && height > 2.0 / (PI * distance * (distance * distance - 1.0))
+    /** The noise from [a] to [b]. From the lower quarter: with many lines close together the median is no noise any more. */
+    private fun noise(power: DoubleArray, a: Int, b: Int): Double {
+        val some = power.copyOfRange(max(1, a), min(power.size - 1, b + 1)).also { it.sort() }
+        return some[some.size / 4] * QUARTER
+    }
+
+    /** How much of a line's height can show up as side lobes that far away (Hann window, with a margin of 2). */
+    private fun leak(lines: Double, fromZero: Double): Double {
+        if (lines < 1) return 1e9 // the same line
+        val d = max(lines, 2.0)
+        val leak = 2.0 / (PI * d * (d * d - 1.0))
+        // next to 0 Hz it is hum or drift with less than a few periods in the record, which reaches further
+        return if (fromZero < 4) 10 * leak else leak
+    }
 }

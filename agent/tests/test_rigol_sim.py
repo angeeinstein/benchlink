@@ -120,6 +120,8 @@ class RigolSimTest(unittest.IsolatedAsyncioTestCase):
             lines = base64.b64decode(f["data"]).decode().splitlines()
             self.assertEqual(meta["data"]["points_in_file"], len(lines) - 2)
             self.assertIn("truncated", lines[-1])
+            self.assertTrue(meta["data"]["truncated"])
+            self.assertIn(f"start = {len(lines) - 1}", meta["data"]["note"])
 
     async def test_raw_requires_stop(self):
         with self.assertRaises(ActionError) as cm:
