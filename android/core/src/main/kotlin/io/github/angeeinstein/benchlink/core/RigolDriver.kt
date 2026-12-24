@@ -3,6 +3,8 @@ package io.github.angeeinstein.benchlink.core
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -114,7 +116,11 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
                 "record_points is the length of the screen or memory record. " +
                 "output: summary (default; min/max/mean/RMS/Vpp/frequency), decimated (at most max_points " +
                 "voltages, default 100: time axis as t0_s plus dt_s, or with more points a min/max " +
-                "envelope per bucket of bucket_s) or csv (size-capped).",
+                "envelope per bucket of bucket_s), csv (size-capped), spectrum (the strongest frequencies of the " +
+                "whole record, with their voltages, and a curve of max_points steps) or file (the whole record " +
+                "to download in the dashboard, up to 4 MB). For the ripple of a supply: stop, then RAW and " +
+                "spectrum with max_hz (e.g. 1000000); the record has to last some periods of the lowest " +
+                "frequency you look for, so choose the timebase for it, not the sample rate.",
             buildJsonObject {
                 put("type", "object")
                 putJsonObject("properties") {
@@ -122,8 +128,12 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
                     put("mode", enumOf(listOf("NORM", "RAW"), default = "NORM"))
                     putJsonObject("points") { put("type", "integer"); put("minimum", 1) }
                     putJsonObject("start") { put("type", "integer"); put("minimum", 1); put("default", 1) }
-                    put("output", enumOf(listOf("summary", "decimated", "csv"), default = "summary"))
+                    put("output", enumOf(listOf("summary", "decimated", "csv", "spectrum", "file"), default = "summary"))
                     putJsonObject("max_points") { put("type", "integer"); put("minimum", 10); put("maximum", 1000); put("default", 100) }
+                    putJsonObject("min_hz") { put("type", "number"); put("minimum", 0); put("description", "spectrum: from this frequency") }
+                    putJsonObject("max_hz") { put("type", "number"); put("minimum", 1); put("description", "spectrum: up to this frequency (default half the sample rate); a lower one gives finer steps") }
+                    putJsonObject("peaks") { put("type", "integer"); put("minimum", 1); put("maximum", 30); put("default", 10); put("description", "spectrum: at most so many frequencies") }
+                    put("file_type", JsonObject(enumOf(listOf("csv", "npy"), default = "csv") + ("description" to JsonPrimitive("file: csv (time and volts), or npy (volts as float32; time from t0_s and dt_s)"))))
                 }
                 put("additionalProperties", false)
             },
@@ -472,6 +482,33 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         return when (output) {
             "summary" -> Protocol.jsonContent(JsonObject(meta + ("summary" to Waveform.summarize(volts, pre, startIndex))))
             "decimated" -> Protocol.jsonContent(JsonObject(meta + ("decimated" to Waveform.decimateMinMax(volts, pre, maxPoints, startIndex))))
+            "spectrum" -> {
+                val found = withContext(Dispatchers.Default) {
+                    WaveSpectrum.analyze(volts, pre.xincrement, a.num("min_hz"), a.num("max_hz"), a.num("peaks")?.toInt() ?: 10, maxPoints)
+                }
+                Protocol.jsonContent(JsonObject(meta + ("spectrum" to found)))
+            }
+            "file" -> withContext(Dispatchers.Default) {
+                val type = a.str("file_type")
+                meta.remove("preamble")
+                meta["t0_s"] = JsonPrimitive(Waveform.timeOf(0, pre, startIndex))
+                meta["dt_s"] = JsonPrimitive(pre.xincrement)
+                val (bytes, n) = if (type == "npy") {
+                    val n = minOf(volts.size, FILE_MAX_BYTES / 4 - 64)
+                    Waveform.toNpy(volts, n) to n
+                } else {
+                    Waveform.csvPoints(volts, pre, FILE_MAX_BYTES, startIndex)
+                }
+                meta["points_in_file"] = JsonPrimitive(n)
+                if (n < wanted) {
+                    meta["truncated"] = JsonPrimitive(true)
+                    meta["note"] = JsonPrimitive(
+                        "the file has $n of $wanted points from point ${startIndex + 1}; the rest: start = ${startIndex + 1 + n}" +
+                            if (type == "csv") ", or file_type npy, which holds about 1,000,000" else "",
+                    )
+                }
+                listOf(Protocol.jsonContent(JsonObject(meta)), Protocol.file("${channel}_$mode.$type", bytes, if (type == "npy") "application/octet-stream" else "text/csv"))
+            }
             else -> {
                 val csv = Waveform.toCsv(volts, pre, csvMaxBytes, startIndex)
                 meta.remove("preamble")
@@ -518,6 +555,8 @@ class RigolDriver(deviceId: String, config: DeviceConfig) : ScpiDriver(deviceId,
         val SCPI_SOURCE = (1..4).associate { "CHAN$it" to "CHANnel$it" }
         val DEFAULT_ESTOP = listOf(":SOURce1:OUTPut:STATe OFF", ":SOURce2:OUTPut:STATe OFF")
         const val NORM_POINTS = 1000 // NORM reads the screen: 1000 points
+        /** Of a waveform file: 1,000,000 points as npy; little enough for the memory of an app on a scope. */
+        private const val FILE_MAX_BYTES = 4 * 1024 * 1024
 
         // ARB upload: a plain list of numbers, written as a new file into the instrument's user folder,
         // which :SOURce<n>:LOAD:ARBitrary reads as C:/. Field test on the MHO934 (docs/RIGOL_MHO900.md):

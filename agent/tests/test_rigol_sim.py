@@ -2,7 +2,9 @@
 
 import asyncio
 import base64
+import math
 import unittest
+from unittest import mock
 
 from benchlink_agent.drivers import ActionError, create_driver
 from benchlink_agent.sim.fake_rigol import FakeRigol
@@ -88,6 +90,38 @@ class RigolSimTest(unittest.IsolatedAsyncioTestCase):
         out = await self.call("get_waveform", {"channel": "CHAN3", "output": "csv"})
         self.assertEqual(out[1]["type"], "text")
         self.assertTrue(out[1]["text"].startswith("time_s,volts\n"))
+
+    async def test_waveform_spectrum(self):
+        await self.call("stop")
+        d = (await self.call("get_waveform", {"mode": "RAW", "channel": "CHAN3", "output": "spectrum", "max_hz": 100_000}))[0]["data"]
+        top = d["spectrum"]["peaks"][0]
+        self.assertAlmostEqual(top["hz"], 10_000, delta=20)
+        self.assertAlmostEqual(top["vpp_v"], 2.0, delta=0.03)
+        # the square wave: odd harmonics, falling with 1/n
+        d = (await self.call("get_waveform", {"mode": "RAW", "output": "spectrum", "max_hz": 10_000}))[0]["data"]
+        found = sorted((p["hz"], p["vpp_v"]) for p in d["spectrum"]["peaks"])
+        self.assertEqual([round(hz / 1000) for hz, _ in found], [3, 5, 7, 9])  # 2 ms are too short for 1 kHz
+        for hz, vpp in found:
+            self.assertAlmostEqual(vpp, 2 * 4 / math.pi * 1.5 * 1000 / hz, delta=0.05)
+        with self.assertRaisesRegex(ActionError, "slower timebase"):
+            await self.call("get_waveform", {"mode": "RAW", "output": "spectrum", "max_hz": 100})
+
+    async def test_waveform_file(self):
+        await self.call("stop")
+        meta, f = await self.call("get_waveform", {"mode": "RAW", "channel": "CHAN3", "output": "file"})
+        self.assertEqual((f["type"], f["name"], f["mime_type"]), ("file", "CHAN3_RAW.csv", "text/csv"))
+        lines = base64.b64decode(f["data"]).decode().splitlines()
+        self.assertEqual((lines[0], len(lines), meta["data"]["points_in_file"]), ("time_s,volts", 10001, 10000))
+        meta, f = await self.call("get_waveform", {"mode": "RAW", "output": "file", "file_type": "npy"})
+        self.assertEqual((f["name"], meta["data"]["points_in_file"], meta["data"]["dt_s"]), ("CHAN1_RAW.npy", 10000, 2e-7))
+        self.assertEqual(len(base64.b64decode(f["data"])) % 64, 10000 * 4 % 64)
+        with mock.patch("benchlink_agent.drivers.rigol_mho.FILE_MAX_BYTES", 5000):
+            meta, f = await self.call("get_waveform", {"mode": "RAW", "output": "file"})
+            lines = base64.b64decode(f["data"]).decode().splitlines()
+            self.assertEqual(meta["data"]["points_in_file"], len(lines) - 2)
+            self.assertIn("truncated", lines[-1])
+            self.assertTrue(meta["data"]["truncated"])
+            self.assertIn(f"start = {len(lines) - 1}", meta["data"]["note"])
 
     async def test_raw_requires_stop(self):
         with self.assertRaises(ActionError) as cm:

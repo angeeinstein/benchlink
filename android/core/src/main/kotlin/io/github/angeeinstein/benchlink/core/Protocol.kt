@@ -90,12 +90,17 @@ object Protocol {
         put("type", "image"); put("mime_type", mimeType); put("data", b64encode(data))
     }
 
-    /** A recording, e.g. a WAV from a phone's microphone (PROTOCOL.md section 3.5). */
     /** A piece of a file for the dashboard (never for AI agents: the hub leaves it out there). */
     fun data(data: ByteArray, mimeType: String = "application/octet-stream") = buildJsonObject {
         put("type", "data"); put("mime_type", mimeType); put("data", b64encode(data))
     }
 
+    /** A whole file with its name, e.g. a CSV (PROTOCOL.md section 3.5). */
+    fun file(name: String, data: ByteArray, mimeType: String = "application/octet-stream") = buildJsonObject {
+        put("type", "file"); put("name", name); put("mime_type", mimeType); put("data", b64encode(data))
+    }
+
+    /** A recording, e.g. a WAV from a phone's microphone (PROTOCOL.md section 3.5). */
     fun audio(data: ByteArray, mimeType: String = "audio/wav") = buildJsonObject {
         put("type", "audio"); put("mime_type", mimeType); put("data", b64encode(data))
     }
@@ -140,7 +145,7 @@ object Protocol {
     private fun utf8Len(s: String) = s.toByteArray(Charsets.UTF_8).size
 
     private fun itemPayload(item: JsonObject): ByteArray = when (item.str("type")) {
-        "image", "audio", "data" -> b64decode(item.str("data"))
+        "image", "audio", "data", "file" -> b64decode(item.str("data"))
         "text" -> item.str("text").toByteArray(Charsets.UTF_8)
         "json" -> dumps(item["data"] ?: JsonNull).toByteArray(Charsets.UTF_8)
         else -> throw IllegalArgumentException("cannot chunk content type '${item.str("type")}'")
@@ -161,25 +166,31 @@ object Protocol {
             if (error != null) put("error", error)
             if (chunks != null) put("chunks", chunks)
         }
-        val frame = dumps(msg(content, null))
         val limit = maxFrameBytes - 1024 // safety margin
-        if (utf8Len(frame) <= limit) return listOf(frame)
+        // a large file is not written out as a whole first: an app on an old device has little memory
+        val long = { i: JsonObject -> i.str("data").length + i.str("text").length }
+        if (content.sumOf(long) <= limit) {
+            val frame = dumps(msg(content, null))
+            if (utf8Len(frame) <= limit) return listOf(frame)
+        }
 
         val items = content.toMutableList()
-        val big = items.indices.maxBy { dumps(items[it]).length }
+        val big = items.indices.maxBy { i -> long(items[i]).takeIf { it > limit } ?: dumps(items[i]).length }
         val payload = itemPayload(items[big])
         items[big] = JsonObject(items[big].filterKeys { it != "data" && it != "text" } + ("chunked" to JsonPrimitive(true)))
         val n = maxOf(1, (payload.size + chunkBytes - 1) / chunkBytes)
         val head = dumps(msg(items, n))
         require(utf8Len(head) <= limit) { "response too large even after chunking one item; return less content" }
-        val frames = mutableListOf(head)
-        for (seq in 0 until n) {
-            val part = payload.copyOfRange(seq * chunkBytes, min(payload.size, (seq + 1) * chunkBytes))
-            frames += dumps(buildJsonObject {
-                put("type", "chunk"); put("id", id); put("seq", seq); put("data_b64", b64encode(part))
-            })
+        return object : AbstractList<String>() { // each made when it is sent, not all at once
+            override val size = n + 1
+            override fun get(index: Int): String {
+                if (index == 0) return head
+                val part = payload.copyOfRange((index - 1) * chunkBytes, min(payload.size, index * chunkBytes))
+                return dumps(buildJsonObject {
+                    put("type", "chunk"); put("id", id); put("seq", index - 1); put("data_b64", b64encode(part))
+                })
+            }
         }
-        return frames
     }
 
     /** A telemetry message (PROTOCOL.md section 3.10): samples as (unix seconds, {channel: value}). */

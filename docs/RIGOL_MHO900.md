@@ -109,6 +109,44 @@ Behaviour found while driving the scope through benchlink, including its generat
   50 mV/div, 2 µs/div); it does not restore the last state. It delivers `BOOT_COMPLETED` to apps:
   the benchlink app was connected about 4 s after boot.
 
+## Spectrum: `get_waveform` or the scope's own FFT
+
+**In a record (nothing on the scope changes):** `stop`, then `get_waveform` with `mode: "RAW"`,
+`output: "spectrum"` and `max_hz`. The driver reads the memory (at most `raw_max_points` per call),
+filters it down to `max_hz` and answers with the strongest frequencies, their voltages (RMS and peak
+to peak), the noise floor and a short curve. The duration of the record
+decides what can be seen: two frequencies must be about 2.5 / duration apart to be told from each other
+(`resolution_hz`), and nothing below 3 / duration can be told from the mean value (`lowest_hz`). For the
+ripple of a switching supply (some 10 kHz to 1 MHz) that is e.g. 1 ms/div with `:ACQ:MDEP 1M` (10 ms,
+100 MSa/s: 250 Hz and 300 Hz; with `max_hz` 1 MHz 320 Hz and 380 Hz, as long records are averaged), and
+not 4 µs at 1 GSa/s. Hum and drift below that range are taken into account, not listed.
+
+`output: "file"` gives the record as a CSV or NPY file to download in the dashboard, up to 4 MB: about
+1,000,000 points as NPY, about 200,000 as CSV. If it holds only a part, the answer says `truncated` and
+from which `start` to go on.
+
+**The scope's FFT (guide section 3.16; field test 2026-12-24, CH3):**
+
+| Command | Values | Tried |
+|---|---|---|
+| `:MATH1:OPERator FFT` | | works |
+| `:MATH1:FFT:SOURce` | `CHANnel1..4`, `MATH1..3` | works (`CHANnel3`) |
+| `:MATH1:FFT:WINDow` | `HANNing`, `RECTangle`, `BLACkman`, `HAMMing`, `FLATtop`, `TRIangle` | works (`HANNing`) |
+| `:MATH1:FFT:UNIT` | `DB`, `VRMS` | works (`DB`) |
+| `:MATH1:FFT:HCENter` | centre, 5 Hz to 2 GHz | works |
+| `:MATH1:FFT:HSCale` | the **whole** range across the screen, 10 Hz to 2 GHz, not Hz per division | works |
+| `:MATH1:FFT:FREQuency:STARt`, `:FREQuency:END` | first and last frequency, at least 10 Hz apart | guide only |
+| `:MATH1:FFT:SCALe`, `:OFFSet`, `:MODE`, `:AVCNt` | vertical scale and offset; `NORMal`, `AVERage` or `MAXHold`; number of averages | guide only |
+| `:MATH1:FFT:SEARch:ENABle ON`, `:NUM`, `:THReshold`, `:EXCursion`, `:ORDer` | the scope's peak search, at most 15 peaks | guide only |
+| `:MATH1:FFT:SEARch:RES?` | the peaks as lines: `1,2.50000MHz,-24.98dBV` | guide only |
+
+- These do not exist (`-100`, and each shows "Remote command error" on the screen): `:FFT:CENTer`,
+  `:FFT:SPAN`, `:FFT:HSPan`, `:FFT:FREQuency:CENTer`, `:FFT:FREQuency:SPAN`. Start and stop are the
+  only commands under `:FREQuency`, and the stop is called `END`.
+- `HSCale 1e5` with `HCENter 5e5` showed labels from 460 to 540 kHz. That fits the guide: 450 to
+  550 kHz across ten divisions of 10 kHz (the edges have no label).
+- Centre and range change each other: set `HCENter` last and read both back.
+
 ## Transport
 
 - Raw TCP socket, port 5555, commands terminated with `\n`.
