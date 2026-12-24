@@ -338,6 +338,19 @@ app.post("/dashboard/api/device/:id/readonly", async (c) => {
   return noStoreJson({ ok: true, read_only: body.read_only });
 });
 
+/** A person's name for the device; "" shows its id again. The id stays: the device itself signs in with it. */
+app.post("/dashboard/api/device/:id/label", async (c) => {
+  const s = await jsonPost(c);
+  if (s instanceof Response) return s;
+  const id = c.req.param("id");
+  if (!DEVICE_ID_RE.test(id) || !(await db.getDevice(c.env.DB, id))) return noStoreJson({ ok: false, error: `unknown device '${id}'` }, 404);
+  const body = (await c.req.json().catch(() => ({}))) as { label?: unknown };
+  if (typeof body.label !== "string") return noStoreJson({ ok: false, error: "give label: a text" }, 400);
+  const label = body.label.trim().slice(0, 100);
+  await db.setLabel(c.env.DB, id, label);
+  return noStoreJson({ ok: true, label });
+});
+
 /** Dismisses the device's current alert (and older ones); the events stay in Activity. */
 app.post("/dashboard/api/device/:id/alerts/ack", async (c) => {
   const s = await jsonPost(c);

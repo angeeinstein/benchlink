@@ -319,7 +319,8 @@ its settings).
 
 **The scope, by pairing** (no file): in the dashboard, *+ Add device*, *Phone, tablet, scope or PC*, then
 *Copy link*, and run the setup script (step 3 below) with the link in quotes instead of a file. The
-script pairs the scope from the computer (it becomes `mho934` or what `-n` names it), writes its
+script pairs the scope from the computer (it is named after the model it answers
+to `*IDN?`, so an MHO934 becomes `mho934`, or what `-n` names it), writes its
 configuration (`rigol_mho` at `127.0.0.1:5555`) and hands it to the app. `--remote-screen` and
 `--arb-upload` (Windows: `-RemoteScreen`, `-ArbUpload`) switch on its remote screen and the waveform
 upload; they are set only there, at the scope, never from the dashboard:

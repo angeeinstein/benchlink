@@ -162,6 +162,7 @@ export const api = {
   newKey: (device: string) => post<NewKeyResult>("/dashboard/api/device/" + encodeURIComponent(device) + "/keys", {}),
   revokeKey: (keyId: string) => post<{ ok: boolean; error?: string; disconnected?: boolean }>("/dashboard/api/keys/" + encodeURIComponent(keyId) + "/revoke", {}),
   ackAlerts: (device: string) => post<{ ok: boolean; error?: string }>("/dashboard/api/device/" + encodeURIComponent(device) + "/alerts/ack", {}),
+  setLabel: (device: string, label: string) => post<{ ok: boolean; error?: string; label?: string }>("/dashboard/api/device/" + encodeURIComponent(device) + "/label", { label }),
   setReadOnly: (device: string, read_only: boolean) => post<{ ok: boolean; error?: string }>("/dashboard/api/device/" + encodeURIComponent(device) + "/readonly", { read_only }),
   deleteDevice: (device: string) => post<{ ok: boolean; error?: string }>("/dashboard/api/device/" + encodeURIComponent(device) + "/delete", {}),
   benches: () => get<BenchSummary[]>("/dashboard/api/benches"),

@@ -103,6 +103,10 @@ export async function setReadOnly(db: D1Database, id: string, readOnly: boolean)
   await db.prepare("UPDATE devices SET read_only = ? WHERE id = ?").bind(readOnly ? 1 : 0, id).run();
 }
 
+export async function setLabel(db: D1Database, id: string, label: string): Promise<void> {
+  await db.prepare("UPDATE devices SET label = ? WHERE id = ?").bind(label, id).run();
+}
+
 export async function updateDeviceInfo(db: D1Database, id: string, kind: string, model: string): Promise<void> {
   await db.prepare("UPDATE devices SET kind = ?, model = ? WHERE id = ? AND (kind != ? OR model != ?)").bind(kind, model, id, kind, model).run();
 }
