@@ -1,0 +1,169 @@
+package io.github.angeeinstein.benchlink.core
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * The spectrum of a recorded waveform: its strongest frequencies as numbers. A port of
+ * agent/benchlink_agent/spectrum.py with the same results (RigolParityTest compares them).
+ *
+ * The whole record counts, however many points it has: for frequencies far below the sample rate it
+ * is low-pass filtered and thinned out first (four moving averages one after the other, whose fall
+ * towards maxHz is corrected afterwards), so a ripple of some kHz can be found at 1 GSa/s.
+ */
+object WaveSpectrum {
+    private const val MAX_FFT = 65536
+    private const val MAX_AVERAGES = 8
+    private const val MIN_POINTS = 64
+    /** Samples kept per period of maxHz: what folds back into the range is 68 dB down. */
+    private const val OVERSAMPLE = 8
+    private const val STAGES = 4
+    /** A peak is at least this far above the noise (power). */
+    private const val PEAK_POWER = 30.0
+    /** Noise: its median power by that of its lower quarter. */
+    private const val QUARTER = 2.41
+
+    private fun volts(x: Double): JsonElement = if (x >= 1e-9) Waveform.sig(x, 4) else JsonPrimitive(0.0)
+    private fun hz(x: Double) = Waveform.formatG(x, 3) + " Hz"
+
+    /** Every [d]-th sample after [STAGES] moving averages over [d] samples. */
+    private fun thinOut(samples: DoubleArray, d: Int): DoubleArray {
+        var x = samples
+        repeat(STAGES) {
+            val s = DoubleArray(x.size + 1)
+            for (i in x.indices) s[i + 1] = s[i] + x[i]
+            x = DoubleArray(x.size - d + 1) { (s[it + d] - s[it]) / d }
+        }
+        return DoubleArray((x.size + d - 1) / d) { x[it * d] }
+    }
+
+    fun analyze(volts: DoubleArray, dt: Double, minHz: Double?, maxHz: Double?, peaks: Int = 10, maxPoints: Int = 100): JsonObject {
+        val n = volts.size
+        if (n < MIN_POINTS || !(dt > 0)) throw ActionException("a spectrum needs at least $MIN_POINTS points (got $n)")
+        val fs = 1.0 / dt
+        val top = min(maxHz?.takeIf { it > 0 } ?: (fs / 2), fs / 2)
+        var lowest = 3.0 / (n * dt) // below: not to be told from the mean value
+        if (top <= lowest) {
+            throw ActionException(
+                "the record is only ${Waveform.formatG(n * dt, 3)} s long, so nothing below ${hz(lowest)} can be told from it. " +
+                    "Record longer (a slower timebase)",
+            )
+        }
+        if (minHz != null && minHz > 0 && minHz >= top) throw ActionException("min_hz must be below max_hz and half the sample rate (${hz(top)})")
+        val mean = Waveform.fsum(volts) / n
+        var x = DoubleArray(n) { volts[it] - mean }
+        val d = max(1L, min((fs / (OVERSAMPLE * top)).toLong(), (n / 256).toLong())).toInt()
+        if (d > 1) x = thinOut(x, d)
+        val rate = fs / d
+        val m = x.size
+        val seg = min(m, MAX_FFT)
+        var size = 1
+        while (size < seg) size *= 2
+        val averages = if (m == seg) 1 else min(MAX_AVERAGES, 1 + (m - seg + seg / 2 - 1) / (seg / 2))
+        val window = DoubleArray(seg) { 0.5 - 0.5 * cos(2 * PI * it / seg) }
+        val weight = window.sum()
+        val half = size / 2
+        val power = DoubleArray(half + 1)
+        for (a in 0 until averages) {
+            val at = if (averages > 1) ((m - seg).toLong() * a / (averages - 1)).toInt() else 0
+            // the mean as the window sees it: the plain one leaves some of itself at the low end
+            var rest = 0.0
+            for (i in 0 until seg) rest += x[at + i] * window[i]
+            rest /= weight
+            val re = DoubleArray(size)
+            val im = DoubleArray(size)
+            for (i in 0 until seg) re[i] = (x[at + i] - rest) * window[i]
+            Spectrum.fft(re, im)
+            for (k in 0..half) power[k] += (re[k] * re[k] + im[k] * im[k]) / averages
+        }
+        val binHz = rate / size
+        if (d > 1) { // what the moving averages took away
+            for (k in 1..half) {
+                val w = PI * k * binHz / fs
+                val g = (sin(w * d) / (d * sin(w))).pow(STAGES)
+                power[k] = if (g * g > 1e-6) power[k] / (g * g) else 0.0
+            }
+        }
+        lowest = 3.0 * rate / seg
+        val first = max(1, ceil(max(minHz ?: 0.0, lowest) / binHz).toInt())
+        val last = min(half - 1, (top / binHz + 1e-9).toInt())
+        if (last < first) throw ActionException("the range is narrower than one step of this record (${hz(binHz)}). Record longer (a slower timebase)")
+        val byEnergy = 2.0 / (size * window.sumOf { it * it })
+        val byHeight = sqrt(2.0) / weight
+        val around = power.copyOfRange(first, max(last, min(first + 63, half - 1)) + 1).also { it.sort() }
+        // from the lower quarter: with many lines close together the median is no noise any more
+        val noise = around[around.size / 4] * QUARTER
+        val perLine = size.toDouble() / seg
+        val lobe = ceil(2 * perLine).toInt()
+
+        val found = ArrayList<Int>()
+        val tops = (first..last).filter { power[it] > PEAK_POWER * noise && power[it] >= power[it - 1] && power[it] > power[it + 1] }
+        for (k in tops.sortedWith(compareBy({ -power[it] }, { it }))) {
+            if (found.size >= peaks) break
+            if (found.all { standsOut(abs(k - it) / perLine, sqrt(power[k] / power[it])) }) found += k
+        }
+        val listed = found.map { k ->
+            var at = k * binHz
+            if (power[k - 1] > 0 && power[k + 1] > 0) {
+                val a = ln(power[k - 1]); val b = ln(power[k]); val c = ln(power[k + 1])
+                if (a - 2 * b + c < 0) at += 0.5 * (a - c) / (a - 2 * b + c) * binHz
+            }
+            // its whole main lobe, but nothing of a neighbour's: only as far as it falls
+            var lo = k
+            var hi = k
+            while (lo > max(1, k - lobe) && power[lo - 1] <= power[lo]) lo--
+            while (hi < min(half, k + lobe) && power[hi + 1] <= power[hi]) hi++
+            var sum = 0.0
+            for (i in lo..hi) sum += power[i]
+            val rms = sqrt(byEnergy * sum)
+            buildJsonObject { put("hz", Waveform.sig(at, 5)); put("rms_v", volts(rms)); put("vpp_v", volts(rms * 2 * sqrt(2.0))) }
+        }
+
+        val bins = last - first + 1
+        val buckets = min(maxPoints, bins)
+        val curve = (0 until buckets).map { b ->
+            val from = first + (b.toLong() * bins / buckets).toInt()
+            val to = first + ((b + 1).toLong() * bins / buckets).toInt()
+            var high = 0.0
+            for (i in from until to) high = max(high, power[i])
+            volts(byHeight * sqrt(high))
+        }
+        var all = 0.0
+        for (k in first..last) all += power[k]
+        return buildJsonObject {
+            put("peaks", JsonArray(listed))
+            put("min_hz", Waveform.sig(first * binHz, 5))
+            put("max_hz", Waveform.sig(last * binHz, 5))
+            put("resolution_hz", Waveform.sig(1.44 * rate / seg, 3))
+            put("lowest_hz", Waveform.sig(lowest, 3))
+            put("rms_v", volts(sqrt(byEnergy * all)))
+            put("floor_v", volts(byHeight * sqrt(noise)))
+            put("averages", averages)
+            put("duration_s", Waveform.sig(n * dt, 6))
+            putJsonObject("curve") {
+                put("from_hz", Waveform.sig(first * binHz, 5))
+                put("step_hz", Waveform.sig(bins * binHz / buckets, 5))
+                put("rms_v", JsonArray(curve))
+            }
+        }
+    }
+
+    /** Whether a top is a frequency of its own and not a side lobe of a stronger one (Hann window). */
+    private fun standsOut(distance: Double, height: Double) =
+        distance >= 2.5 && height > 2.0 / (PI * distance * (distance * distance - 1.0))
+}

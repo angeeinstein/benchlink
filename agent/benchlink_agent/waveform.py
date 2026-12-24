@@ -218,6 +218,16 @@ def decimate_minmax(volts, pre: Preamble, max_points: int = 100, start_index: in
     }
 
 
+def to_npy(volts) -> bytes:
+    """A NumPy file (.npy, version 1.0) with the voltages as float32."""
+    head = f"{{'descr': '<f4', 'fortran_order': False, 'shape': ({len(volts)},), }}"
+    head += " " * (-(len(head) + 11) % 64) + "\n"
+    a = array("f", volts)
+    if struct.pack("=H", 1) != b"\x01\x00":
+        a.byteswap()
+    return b"\x93NUMPY\x01\x00" + struct.pack("<H", len(head)) + head.encode("latin-1") + a.tobytes()
+
+
 def to_csv(volts, pre: Preamble, max_bytes: int = 100_000, start_index: int = 0) -> str:
     lines = ["time_s,volts"]
     size = len(lines[0]) + 1

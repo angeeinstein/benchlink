@@ -133,6 +133,14 @@ class RigolParityTest {
         ["get_waveform",{"channel":"CHAN1","output":"decimated","max_points":1000,"points":50}],
         ["get_waveform",{"channel":"CHAN2","output":"csv"}],["get_waveform",{"channel":"MATH1","mode":"RAW"}]]""")
 
+    @Test fun spectrumAndFile() = compare("spectrum", """[["get_waveform",{"output":"spectrum"}],["get_waveform",{"channel":"CHAN2","output":"spectrum"}],["stop",{}],
+        ["get_waveform",{"mode":"RAW","channel":"CHAN3","output":"spectrum","max_hz":50000,"peaks":3}],
+        ["get_waveform",{"mode":"RAW","output":"spectrum","max_hz":20000,"min_hz":1500,"max_points":37}],
+        ["get_waveform",{"mode":"RAW","start":10,"points":7001,"output":"spectrum","max_hz":100000,"peaks":30}],
+        ["get_waveform",{"mode":"RAW","output":"spectrum","max_hz":100}],["get_waveform",{"mode":"RAW","output":"spectrum","min_hz":9e9}],
+        ["get_waveform",{"mode":"RAW","points":20,"output":"spectrum"}],
+        ["get_waveform",{"mode":"RAW","channel":"CHAN3","output":"file"}],["get_waveform",{"mode":"RAW","output":"file","file_type":"npy","start":101}]]""")
+
     @Test fun waveformsRaw() = compare("raw", """[["get_waveform",{"mode":"RAW"}],["stop",{}],
         ["get_waveform",{"mode":"RAW"}],["get_waveform",{"mode":"RAW","channel":"CHAN3","start":5001,"points":3000,"output":"decimated"}],
         ["get_waveform",{"mode":"RAW","start":99999}],["get_waveform",{"mode":"RAW","output":"csv","points":20000}]]""")

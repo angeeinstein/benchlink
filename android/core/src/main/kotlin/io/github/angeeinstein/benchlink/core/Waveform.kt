@@ -235,6 +235,17 @@ object Waveform {
         }
     }
 
+    /** A NumPy file (.npy, version 1.0) with the first [count] voltages as float32. */
+    fun toNpy(volts: DoubleArray, count: Int = volts.size): ByteArray {
+        var head = "{'descr': '<f4', 'fortran_order': False, 'shape': ($count,), }"
+        head += " ".repeat(Math.floorMod(-(head.length + 11), 64)) + "\n"
+        val out = java.nio.ByteBuffer.allocate(10 + head.length + 4 * count).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        out.put(0x93.toByte()).put("NUMPY".toByteArray(Charsets.ISO_8859_1)).put(1).put(0)
+        out.putShort(head.length.toShort()).put(head.toByteArray(Charsets.ISO_8859_1))
+        for (i in 0 until count) out.putFloat(volts[i].toFloat())
+        return out.array()
+    }
+
     fun toCsv(volts: DoubleArray, pre: Preamble, maxBytes: Int = 100_000, startIndex: Int = 0): String {
         val sb = StringBuilder("time_s,volts\n")
         var size = sb.length

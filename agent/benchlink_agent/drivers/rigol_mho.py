@@ -14,6 +14,7 @@ import tempfile
 import time
 
 from .. import protocol, waveform
+from ..spectrum import SpectrumError, spectrum
 from ..scpi import ScpiError, locked, split_commands
 from .base import ActionError, action
 from .scpi_raw import ScpiRawDriver
@@ -30,6 +31,7 @@ MEASURE_SOURCES = CHANNELS + [f"D{i}" for i in range(16)]
 SCPI_SOURCE = {f"CHAN{i}": f"CHANnel{i}" for i in range(1, 5)}
 DEFAULT_ESTOP = [":SOURce1:OUTPut:STATe OFF", ":SOURce2:OUTPut:STATe OFF"]
 NORM_POINTS = 1000  # NORM reads the screen: 1000 points
+FILE_MAX_BYTES = 8 * 1024 * 1024  # of a waveform file; the hub takes up to 16 MiB
 MEASURE_RETRY_S = 0.3  # the first value after a setting change is often invalid; one retry after this
 
 
@@ -474,7 +476,11 @@ class RigolMhoDriver(ScpiRawDriver):
         "record_points is the length of the screen or memory record. "
         "output: summary (default; min/max/mean/RMS/Vpp/frequency), decimated (at most max_points "
         "voltages, default 100: time axis as t0_s plus dt_s, or with more points a min/max "
-        "envelope per bucket of bucket_s) or csv (size-capped).",
+        "envelope per bucket of bucket_s), csv (size-capped), spectrum (the strongest frequencies of the "
+        "whole record, with their voltages, and a curve of max_points steps) or file (the whole record "
+        "to download in the dashboard, up to 8 MB). For the ripple of a supply: stop, then RAW and "
+        "spectrum with max_hz (e.g. 1000000); the record has to last some periods of the lowest "
+        "frequency you look for, so choose the timebase for it, not the sample rate.",
         {
             "type": "object",
             "properties": {
@@ -482,13 +488,18 @@ class RigolMhoDriver(ScpiRawDriver):
                 "mode": {"type": "string", "enum": ["NORM", "RAW"], "default": "NORM"},
                 "points": {"type": "integer", "minimum": 1},
                 "start": {"type": "integer", "minimum": 1, "default": 1},
-                "output": {"type": "string", "enum": ["summary", "decimated", "csv"], "default": "summary"},
+                "output": {"type": "string", "enum": ["summary", "decimated", "csv", "spectrum", "file"], "default": "summary"},
                 "max_points": {"type": "integer", "minimum": 10, "maximum": 1000, "default": 100},
+                "min_hz": {"type": "number", "minimum": 0, "description": "spectrum: from this frequency"},
+                "max_hz": {"type": "number", "minimum": 1, "description": "spectrum: up to this frequency (default half the sample rate); a lower one gives finer steps"},
+                "peaks": {"type": "integer", "minimum": 1, "maximum": 30, "default": 10, "description": "spectrum: at most so many frequencies"},
+                "file_type": {"type": "string", "enum": ["csv", "npy"], "default": "csv", "description": "file: csv (time and volts), or npy (volts as float32; time from t0_s and dt_s)"},
             },
             "additionalProperties": False,
         },
     )
-    async def get_waveform(self, channel="CHAN1", mode="NORM", points=None, start=1, output="summary", max_points=100):
+    async def get_waveform(self, channel="CHAN1", mode="NORM", points=None, start=1, output="summary", max_points=100,
+                           min_hz=None, max_hz=None, peaks=10, file_type="csv"):
         if mode == "RAW" and channel.startswith("MATH"):
             raise ActionError("MATH channels can only be read in NORM mode")
         t0 = time.monotonic()
@@ -559,6 +570,26 @@ class RigolMhoDriver(ScpiRawDriver):
             return protocol.json_content(dict(meta, summary=waveform.summarize(volts, pre, start_index)))
         if output == "decimated":
             return protocol.json_content(dict(meta, decimated=waveform.decimate_minmax(volts, pre, max_points, start_index)))
+        if output == "spectrum":
+            try:
+                found = await asyncio.to_thread(spectrum, volts, pre.xincrement, min_hz, max_hz, peaks, max_points)
+            except SpectrumError as exc:
+                raise ActionError(str(exc)) from None
+            return protocol.json_content(dict(meta, spectrum=found))
+        if output == "file":
+            meta.pop("preamble")
+            meta["t0_s"] = waveform.time_of(0, pre, start_index)
+            meta["dt_s"] = pre.xincrement
+            name = f"{channel}_{mode}.{file_type}"
+            if file_type == "npy":
+                data = await asyncio.to_thread(waveform.to_npy, volts[:FILE_MAX_BYTES // 4 - 64])
+                meta["points_in_file"] = min(len(volts), FILE_MAX_BYTES // 4 - 64)
+                return [protocol.json_content(meta), protocol.file(name, data)]
+            csv = await asyncio.to_thread(waveform.to_csv, volts, pre, FILE_MAX_BYTES, start_index)
+            # without the heading and, if it did not all fit, the last line that says so
+            lines = csv.count("\n") - 1
+            meta["points_in_file"] = len(volts) if lines == len(volts) else lines - 1
+            return [protocol.json_content(meta), protocol.file(name, csv.encode(), "text/csv")]
         csv = waveform.to_csv(volts, pre, self.csv_max_bytes, start_index)
         meta.pop("preamble")
         return [protocol.json_content(meta), protocol.text(csv)]

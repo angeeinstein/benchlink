@@ -1112,6 +1112,10 @@ def main() -> int:
     check("4. get_waveform summary: 3 Vpp, 1 kHz", abs(w["vpp_v"] - 3.0) < 0.1 and abs(w["frequency_hz"] - 1000) < 20, json.dumps(w))
     w2 = json.loads(text_of(mcp.tool("call", device_id="mho934", action="get_waveform", args={"channel": "CHAN2"})))["summary"]
     check("4. get_waveform DC level 1.25 V", abs(w2["mean_v"] - 1.25) < 0.01, str(w2["mean_v"]))
+    sp = json.loads(text_of(mcp.tool("call", device_id="mho934", action="get_waveform", args={"channel": "CHAN3", "output": "spectrum"})))["spectrum"]
+    check("4. get_waveform spectrum: 10 kHz, 2 Vpp", len(sp["peaks"]) == 1 and abs(sp["peaks"][0]["hz"] - 10000) < 30 and abs(sp["peaks"][0]["vpp_v"] - 2.0) < 0.05, json.dumps(sp["peaks"]))
+    r = text_of(mcp.tool("call", device_id="mho934", action="get_waveform", args={"channel": "CHAN3", "output": "file"}))
+    check("4. get_waveform file: an AI agent is told name and size, and that it sees only a part", "CHAN3_NORM.csv" in r and "time_s,volts" in r and len(r) < 6000, r[-400:])
     r = mcp.tool("call", device_id="mho934", action="get_waveform", args={"channel": "CHAN9"})
     check("invalid args rejected by the hub", r.get("isError") and "channel" in text_of(r), text_of(r)[:150])
 
@@ -1214,7 +1218,7 @@ def main() -> int:
     check("history image endpoint returns the PNG", st == 200 and body == sim.png and hdrs.get("Content-Type") == "image/png", str(st))
     st, _, body = Browser().request("GET", HUB + f"/dashboard/history/mho934/{shot['id']}/image")
     check("history image requires a login", st == 401)
-    wf = next(h for h in hist if h["action"] == "get_waveform")
+    wf = next(h for h in hist if h["action"] == "get_waveform" and h["kind"] == "waveform")
     st, _, body = admin.request("GET", HUB + f"/dashboard/api/history/mho934/{wf['id']}")
     item = json.loads(body) if st == 200 else {}
     check("history entry has the full result", item.get("kind") == "waveform" and "summary" in item["content"][0]["data"], str(item)[:200])
@@ -1228,6 +1232,19 @@ def main() -> int:
     st, _, body = admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "screenshot", "history": False}), api_h)
     hist = json.loads(admin.request("GET", HUB + "/dashboard/api/history/mho934")[2])
     check("auto-refresh screenshots (history: false) are not kept", st == 200 and json.loads(body)["ok"] and len(hist) == n_hist, f"{n_hist} -> {len(hist)}")
+    # a whole record of a million points, as a real scope has it: through the hub in one file
+    dash = lambda action, args=None: json.loads(admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": action, "args": args or {}, "timeout_ms": 60000}), api_h)[2])  # noqa: E731
+    sim.mdepth, sim.fragment = 1_000_000, False
+    dash("stop")
+    t0 = time.monotonic()
+    r = dash("get_waveform", {"channel": "CHAN3", "mode": "RAW", "output": "file", "file_type": "npy"})
+    f = next((c for c in r.get("content") or [] if c["type"] == "file"), None)
+    data = base64.b64decode(f["data"]) if f else b""
+    check("dashboard: a waveform of 1,000,000 points comes as a whole file", len(data) == 4_000_128 and data[:6] == b"\x93NUMPY" and f["name"] == "CHAN3_RAW.npy", f"{len(data)} bytes, {time.monotonic() - t0:.1f} s, {str(r)[:200]}")
+    r = json.loads(text_of(mcp.tool("call", device_id="mho934", action="get_waveform", args={"channel": "CHAN3", "mode": "RAW", "output": "spectrum", "max_hz": 100000}, timeout_ms=60000)))
+    check("spectrum of 1,000,000 points: 10 kHz, 2 Vpp", [round(p["hz"], -2) for p in r["spectrum"]["peaks"]] == [10000] and abs(r["spectrum"]["peaks"][0]["vpp_v"] - 2) < 0.02, f"{time.monotonic() - t0:.1f} s {str(r)[:300]}")
+    sim.mdepth, sim.fragment = 10000, True
+    dash("run")
     st, _, body = admin.request("POST", HUB + "/dashboard/api/call", json.dumps({"device_id": "mho934", "action": "screenshot"}), api_h)
     hist = json.loads(admin.request("GET", HUB + "/dashboard/api/history/mho934")[2])
     check("manual screenshots are kept", hist[0]["action"] == "screenshot" and hist[0]["caller"] == "dashboard:alice", str(hist[:1])[:200])

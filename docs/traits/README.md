@@ -25,6 +25,10 @@ power-supply firmware should follow the same names.
 - `set_output` refuses setpoints above the hard limits (`limits/1`) with an error, and reports the
   refusal as a `warning` event named `setpoint_refused`.
 - `emergency_stop` switches all outputs off.
+- The answer to `set_output` has readings from **after** the output has settled: wait for a new reading
+  (usually up to 1 s) before answering. A device that answers earlier puts `"settled": false` into the
+  output's entry, because `v_meas`, `i_meas` and `mode` can still be those of before the change (a supply
+  that has just been switched on reads 0 V and "CC" for a moment); whoever asks then reads `get_status` again.
 - Not known (the supply behind the device does not answer): `null` for `enabled`, the setpoints, the
   measured values and `mode`, in the status as in the telemetry. Never the last value, never 0: the
   dashboard then shows "–" instead of ON or OFF.

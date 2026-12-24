@@ -101,7 +101,7 @@ actions. Simple actions need no code:
 - Action kinds: `query` (text, number or JSON result), `write`, `block` (binary data such as an
   image), `sequence` (several commands), and `module` for built-in code.
 - **Modules** are for logic a list of commands cannot express. The first one is `rigol_waveform`:
-  the same output as the Python `rigol_mho` driver (`summary`, `decimated`, `csv`, RAW reads in
+  the same output as the Python `rigol_mho` driver (`summary`, `decimated`, `csv`, `spectrum`, `file`, RAW reads in
   windows, waiting for the trigger state).
 - **Same names and results as the Python drivers**, so Claude sees the same device whichever agent
   runs it. The JVM tests compare both against the simulated scope.
