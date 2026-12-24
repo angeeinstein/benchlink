@@ -165,6 +165,7 @@ button.danger{border-color:var(--bad);color:var(--bad)}
 @media (max-width:560px){.accrow{grid-template-columns:1fr}}
 .accrow select{width:100%;min-width:0}
 .newkey{border:2px solid var(--accent)}
+.pair [data-pair-command]{display:block;overflow-wrap:anywhere;margin:4px 0 10px}
 .pair details.adv{margin:8px 0}
 .paircode{font-size:1.25rem;font-weight:600;letter-spacing:.06em;white-space:nowrap}
 .newkey .keylines{margin:8px 0;padding:8px 10px;border:1px dashed var(--line);border-radius:8px;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;user-select:all}
