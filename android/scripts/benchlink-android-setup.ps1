@@ -104,8 +104,12 @@ function Find-Adb {
             try {
                 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
                 Invoke-WebRequest -Uri $AdbZipUrl -OutFile $zip -UseBasicParsing
-                Expand-Archive -Path $zip -DestinationPath "$env:LOCALAPPDATA\benchlink" -Force
-                return (Resolve-Path "$env:LOCALAPPDATA\benchlink\platform-tools\adb.exe").Path
+                $own = Join-Path $env:LOCALAPPDATA "benchlink"
+                if (Test-Path "$own\platform-tools") { Remove-Item "$own\platform-tools" -Recurse -Force }  # left by an attempt that broke off
+                # not Expand-Archive: Windows PowerShell started from PowerShell 7 may load the module of that one
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                [IO.Compression.ZipFile]::ExtractToDirectory($zip, $own)
+                return (Resolve-Path "$own\platform-tools\adb.exe").Path
             } catch {
                 Write-Host "That did not work: $($_.Exception.Message)" -ForegroundColor Red
             } finally { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
@@ -293,8 +297,9 @@ switch ($Command) {
     "uninstall" { Invoke-Adb uninstall $Pkg; exit 0 }
 }
 
-$release = (Invoke-Adb shell getprop ro.build.version.release).Trim()
-$sdk = (Invoke-Adb shell getprop ro.build.version.sdk).Trim()
+# joined: some versions of adb end a line with one \r too many, which makes it two
+$release = ((Invoke-Adb shell getprop ro.build.version.release) -join "").Trim()
+$sdk = ((Invoke-Adb shell getprop ro.build.version.sdk) -join "").Trim()
 "Android $release (API $sdk)"
 
 # Is this script the one of the current release? An old copy (e.g. because the browser saved the new one as
@@ -340,7 +345,7 @@ if ($Config -match '^https?://[^#]+/device/connect/pair#([A-Za-z0-9_-]{22})$') {
     $pairUrl = $Config.Split("#")[0]
     if (-not $Name) { $idn = Read-AdbIdn; if ($idn) { $Name = $idn.Model } }
     if (-not $Name) {
-        $Name = (Invoke-Adb shell getprop ro.product.model).Trim()
+        $Name = ((Invoke-Adb shell getprop ro.product.model) -join "").Trim()
         if (-not $Name) { $Name = "scope" }
         Write-Host "Note: the scope did not say which model it is, so it is named `"$Name`" after its Android." -ForegroundColor Yellow
         Write-Host "Another name: in the dashboard under Manage device (or pair with -Name)." -ForegroundColor Yellow

@@ -27,6 +27,7 @@ TOKEN = "a" * 22
 FAKE_ADB = r'''
 import json, os, sys
 a = sys.argv[1:]
+END = "\r\n" if os.name == "nt" else "\r\r\n"  # with Windows' own \r: what some versions of adb give
 f = json.load(open(os.environ["FAKE_ADB"]))
 with open(f["log"], "a") as log:
     log.write(" ".join(a) + "\n")
@@ -42,9 +43,9 @@ elif a[0] == "devices": print("List of devices attached\n" + "".join(s + "\t" + 
 elif a[0] == "connect": print("connected to " + a[1])
 elif a[0] == "install": sys.exit(0 if os.path.getsize(a[-1]) else 1)
 elif a[0] == "forward" and a[1] != "--remove": print(f["scpi"])
-elif "ro.product.model" in line: print("rk3399_rigol", end="\r\n")
-elif "version.sdk" in line: print("25", end="\r\n")
-elif "version.release" in line: print("7.1.2", end="\r\n")
+elif "ro.product.model" in line: print("rk3399_rigol", end=END)
+elif "version.sdk" in line: print("25", end=END)
+elif "version.release" in line: print("7.1.2", end=END)
 elif "am broadcast" in line: print('Broadcast completed: result=-1, data="ok"')
 '''
 
