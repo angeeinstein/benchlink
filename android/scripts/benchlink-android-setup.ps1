@@ -37,7 +37,8 @@ param(
 $ErrorActionPreference = "Stop"
 $Pkg = "io.github.angeeinstein.benchlink"
 $Receiver = "$Pkg/.app.ConfigReceiver"
-$ApkUrl = "https://github.com/angeeinstein/benchlink/releases/download/android-latest/benchlink-agent.apk"
+$ReleaseUrl = "https://github.com/angeeinstein/benchlink/releases/download/android-latest"
+$ApkUrl = "$ReleaseUrl/benchlink-agent.apk"
 
 # adb: -AdbPath, PATH, or where platform-tools usually end up on Windows
 function Find-Adb {
@@ -110,10 +111,26 @@ $release = (Invoke-Adb shell getprop ro.build.version.release).Trim()
 $sdk = (Invoke-Adb shell getprop ro.build.version.sdk).Trim()
 "Android $release (API $sdk)"
 
+# Is this script the one of the current release? An old copy (e.g. because the browser saved the new one as
+# "... (1).ps1") would go on without a word. Only a hint: nothing is said if it cannot be found out.
+function Test-Outdated {
+    $file = Join-Path $env:TEMP ("benchlink-setup-" + [Guid]::NewGuid().ToString("N") + ".txt")
+    try {
+        Invoke-WebRequest -Uri "$ReleaseUrl/benchlink-android-setup.ps1" -OutFile $file -UseBasicParsing -TimeoutSec 15
+        $current = [IO.File]::ReadAllText($file) -replace "`r", ""
+        return ($current -match "ConfigReceiver") -and ($current -cne ([IO.File]::ReadAllText($PSCommandPath) -replace "`r", ""))
+    } catch { return $false } finally { Remove-Item $file -Force -ErrorAction SilentlyContinue }
+}
+
 if (-not $Apk) {
     $Apk = Join-Path $env:TEMP "benchlink-agent.apk"
-    "Downloading $ApkUrl"
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    if (Test-Outdated) {
+        Write-Host "Note: this setup script is not the current one: $PSCommandPath" -ForegroundColor Yellow
+        Write-Host "It goes on, but replace it before the next time, together with the .cmd file:" -ForegroundColor Yellow
+        Write-Host "https://github.com/angeeinstein/benchlink/releases/tag/android-latest" -ForegroundColor Yellow
+    }
+    "Downloading $ApkUrl"
     Invoke-WebRequest -Uri $ApkUrl -OutFile $Apk -UseBasicParsing
 }
 "Installing $Apk"
@@ -157,8 +174,12 @@ if ($Config -match '^https?://[^#]+/device/connect/pair#([A-Za-z0-9_-]{22})$') {
     $token = $Matches[1]
     $pairUrl = $Config.Split("#")[0]
     if (-not $Name) { $Name = Get-IdnModel }
-    if (-not $Name) { $Name = (Invoke-Adb shell getprop ro.product.model).Trim() }
-    if (-not $Name) { $Name = "scope" }
+    if (-not $Name) {
+        $Name = (Invoke-Adb shell getprop ro.product.model).Trim()
+        if (-not $Name) { $Name = "scope" }
+        Write-Host "Note: the scope did not say which model it is, so it is named `"$Name`" after its Android." -ForegroundColor Yellow
+        Write-Host "Another name: in the dashboard under Manage device (or pair with -Name)." -ForegroundColor Yellow
+    }
     "Pairing with $($pairUrl -replace '/device/connect/pair$', '') as `"$Name`""
     $body = @{ token = $token; name = $Name; label = "" } | ConvertTo-Json -Compress
     try {

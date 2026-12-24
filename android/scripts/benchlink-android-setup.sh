@@ -22,7 +22,8 @@ set -eu
 
 PKG=io.github.angeeinstein.benchlink
 RECEIVER="$PKG/.app.ConfigReceiver"
-APK_URL=https://github.com/angeeinstein/benchlink/releases/download/android-latest/benchlink-agent.apk
+RELEASE_URL=https://github.com/angeeinstein/benchlink/releases/download/android-latest
+APK_URL=$RELEASE_URL/benchlink-agent.apk
 SERIAL="" APK="" CMD="" CONFIG="" LINK="" NAME="" REMOTE_SCREEN="" ARB_UPLOAD=""
 
 while [ $# -gt 0 ]; do
@@ -87,7 +88,21 @@ esac
 
 echo "Android $($ADB shell getprop ro.build.version.release | tr -d '\r') (API $($ADB shell getprop ro.build.version.sdk | tr -d '\r'))"
 
+# Is this script the one of the current release? An old copy would go on without a word. Only a hint:
+# nothing is said if it cannot be found out.
+outdated() {
+  url=$RELEASE_URL/benchlink-android-setup.sh
+  if command -v curl >/dev/null 2>&1; then current=$(curl -fsSL -m 15 "$url" 2>/dev/null | tr -d '\r')
+  else current=$(wget -q -T 15 -O - "$url" 2>/dev/null | tr -d '\r'); fi
+  case "$current" in *ConfigReceiver*) [ "$current" != "$(tr -d '\r' < "$0")" ] ;; *) return 1 ;; esac
+}
+
 if [ -z "$APK" ]; then
+  if outdated; then
+    echo "Note: this setup script is not the current one: $0" >&2
+    echo "It goes on, but replace it before the next time:" >&2
+    echo "https://github.com/angeeinstein/benchlink/releases/tag/android-latest" >&2
+  fi
   APK=$(mktemp "${TMPDIR:-/tmp}/benchlink-agent.XXXXXX.apk")
   echo "Downloading $APK_URL"
   if command -v curl >/dev/null 2>&1; then curl -fL -o "$APK" "$APK_URL"; else wget -O "$APK" "$APK_URL"; fi
@@ -139,8 +154,13 @@ idn_model() {
 # configuration: the app on the scope itself (rigol_mho at 127.0.0.1), with the switches given here.
 if [ -n "$LINK" ]; then
   [ -n "$NAME" ] || NAME=$(idn_model)
-  [ -n "$NAME" ] || NAME=$($ADB shell getprop ro.product.model | tr -d '\r')
+  BY_ANDROID=""
+  [ -n "$NAME" ] || { NAME=$($ADB shell getprop ro.product.model | tr -d '\r'); BY_ANDROID=1; }
   NAME=$(printf '%s' "${NAME:-scope}" | tr -cd 'A-Za-z0-9 ._-' | cut -c1-60)
+  if [ -n "$BY_ANDROID" ]; then
+    echo "Note: the scope did not say which model it is, so it is named \"$NAME\" after its Android." >&2
+    echo "Another name: in the dashboard under Manage device (or pair with -n)." >&2
+  fi
   echo "Pairing with ${PAIR_URL%/device/connect/pair} as \"$NAME\""
   BODY=$(printf '{"token":"%s","name":"%s","label":""}' "$TOKEN" "$NAME")
   if command -v curl >/dev/null 2>&1; then
