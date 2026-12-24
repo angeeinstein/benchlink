@@ -167,9 +167,16 @@ PairResult pair(Platform& p, const std::string& linkOrCode, const std::string& n
     s.stop();
     return failed(S::NotReachable, "Benchlink is not reachable at " + url.host + (err.empty() ? "" : " (" + err + ")") + ". Check the address and the network, then try again: the link or code still works.");
   }
+  // esp_tls does not bound the name lookup, for example: with no time left nothing is sent, because the
+  // hub would use up the link for an answer that nobody waits for
+  if (since(p.millis(), t0) >= timeoutMs) {
+    s.stop();
+    return failed(S::NotReachable, "Connecting to " + url.host + " took too long. Check the network, then try again: the link or code still works.");
+  }
   std::string raw, answer;
   int status = 0, got = 0;
   if (s.write((const uint8_t*)req.data(), req.size())) {
+    t0 = p.millis();  // the answer gets its full time, however long connecting took
     uint8_t buf[512];
     while (!got && since(p.millis(), t0) < timeoutMs && raw.size() <= kMaxAnswer + 4096) {
       int n = s.read(buf, sizeof buf);

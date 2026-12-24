@@ -16,7 +16,6 @@ static const uint32_t kMaxDelayMs = 60000;
 static const size_t kInlineBlob = 6 * 1024;  // larger images/texts are sent in chunks
 static const size_t kMaxSamples = 120;
 static const size_t kMaxEvents = 16;
-static const uint8_t kNesting = 32;  // structured arguments: a program with loops in loops
 static const char* kStop = "emergency_stop";
 
 static bool due(uint32_t now, uint32_t at) { return (int32_t)(now - at) >= 0; }
@@ -310,7 +309,11 @@ bool Device::begin() {
     for (const ArgSpec& arg : a.args) {
       if (arg.schema.empty()) continue;
       JsonDocument d(&mem_);
-      if (deserializeJson(d, arg.schema, DeserializationOption::NestingLimit(kNesting)) || arg.type != (d["type"] | ""))
+      // a schema has about three levels for two of the argument
+      DeserializationError err = deserializeJson(d, arg.schema, DeserializationOption::NestingLimit(nesting_ > 16 ? 2 * nesting_ : 32));
+      if (err == DeserializationError::TooDeep)
+        logf(LogLevel::Error, "benchlink: action '%s', argument '%s': the schema is nested too deeply; maxNesting() allows more", a.name.c_str(), arg.name.c_str()), ok = false;
+      else if (err || arg.type != (d["type"] | ""))
         logf(LogLevel::Error, "benchlink: action '%s', argument '%s': the schema must be JSON with \"type\": \"%s\"", a.name.c_str(), arg.name.c_str(), arg.type.c_str()), ok = false;
     }
     if (a.hasAccessMin && a.accessMin >= a.access) logf(LogLevel::Warning, "benchlink: action '%s': accessMin is not looser than access, so it is ignored", a.name.c_str());
@@ -665,23 +668,54 @@ void Device::sendError(const char* code, const std::string& message) {
   sendJson(e);
 }
 
+/** A text at the start of a request, before its arguments (the hub sends type, id and action first), found
+ *  without a JSON document: for when there is no memory for one. "" if it is not there. */
+static std::string headText(const std::string& msg, const char* key) {
+  const std::string quoted = std::string("\"") + key + "\"";
+  const size_t end = msg.find("\"args\"");
+  size_t at = msg.find(quoted);
+  if (at == std::string::npos || at > end) return "";
+  at = msg.find_first_not_of(" ", at + quoted.size());
+  if (at == std::string::npos || msg[at] != ':') return "";
+  at = msg.find_first_not_of(" ", at + 1);
+  if (at == std::string::npos || msg[at] != '"') return "";
+  const size_t to = msg.find('"', at + 1);
+  const std::string text = to == std::string::npos ? "" : msg.substr(at + 1, to - at - 1);
+  return text.find('\\') == std::string::npos ? text : "";
+}
+
 void Device::onWsText(const char* data, size_t len) {
   lastRx_ = p_.millis();
   JsonDocument doc(&mem_);
-  DeserializationError err = deserializeJson(doc, data, len, DeserializationOption::NestingLimit(kNesting));
+  // an argument is the third level: {"args": {"program": {...}}}
+  DeserializationError err = deserializeJson(doc, data, len, DeserializationOption::NestingLimit(nesting_ + 2));
+  if ((err == DeserializationError::TooDeep || err == DeserializationError::NoMemory) && state_ == State::Online) {
+    // whoever asked gets an answer instead of waiting for none
+    const std::string head(data, len < 400 ? len : 400), id = headText(head, "id"), action = headText(head, "action");
+    if (headText(head, "type") == "request" && !id.empty() && id.size() <= 64) {
+      const bool full = err == DeserializationError::NoMemory;
+      doc.clear();  // the answer needs memory too
+      ActionSpec* stop = action == kStop ? specOf(kStop) : nullptr;
+      if (stop) return startAction(*stop, id, JsonObjectConst(), JsonVariantConst());  // it needs no arguments, so it runs all the same
+      logf(LogLevel::Warning, full ? "benchlink: not enough memory for a request (%s)" : "benchlink: a request (%s) is nested deeper than maxNesting() allows", action.c_str());
+      respondError(id, full ? "the device has not enough memory for this request"
+                            : "the arguments are nested too deeply: this device takes " + std::to_string(nesting_) + " levels of objects and lists");
+      return;
+    }
+  }
   if (err || !doc.is<JsonObject>() || !doc["type"].is<const char*>()) {
     if (state_ == State::Online) sendError("bad_message", err ? std::string("invalid JSON: ") + err.c_str() : "message must be an object with a string 'type'");
     return;
   }
   JsonObjectConst msg = doc.as<JsonObjectConst>();
   const char* type = msg["type"];
+  if (!strcmp(type, "request") && state_ != State::AwaitWelcome) return handleRequest(doc);
   if (state_ == State::AwaitWelcome) {
     if (!strcmp(type, "welcome")) handleWelcome(msg);
     else if (!strcmp(type, "error")) logf(LogLevel::Error, "benchlink: hub refused hello: %s: %s", msg["code"] | "", msg["message"] | "");
     return;
   }
-  if (!strcmp(type, "request")) handleRequest(msg);
-  else if (!strcmp(type, "cancel")) handleCancel(msg);
+  if (!strcmp(type, "cancel")) handleCancel(msg);
   else if (!strcmp(type, "telemetry_live")) setLive(msg);
   else if (!strcmp(type, "ping")) ws_.sendText(kPong, strlen(kPong));
   else if (!strcmp(type, "pong") || !strcmp(type, "welcome")) return;
@@ -835,22 +869,25 @@ void Device::respondError(const std::string& id, const std::string& message) {
   sendJson(r);
 }
 
-void Device::handleRequest(JsonObjectConst msg) {
+ActionSpec* Device::specOf(const char* name) {
+  for (ActionSpec& a : actions_)
+    if (a.name == name) return &a;
+  return nullptr;
+}
+
+void Device::handleRequest(JsonDocument& doc) {
+  JsonObjectConst msg = doc.as<JsonObjectConst>();
   const char* id = msg["id"];
   const char* name = msg["action"];
   if (!id || !name || strlen(id) > 64) {
     sendError("bad_message", "request needs a string id (max 64) and action");
     return;
   }
-  ActionSpec* spec = nullptr;
-  for (ActionSpec& a : actions_)
-    if (a.name == name) spec = &a;
+  ActionSpec* spec = specOf(name);
   if (inTransfer_ && !(spec && spec->name == kStop)) {
     // its answer could be large too, and only one goes out at a time: it runs after this one
-    JsonDocument later(&mem_);
-    later.set(msg);
-    if (later.overflowed() || waiting_.size() >= kSlots - 1) respondError(id, "busy sending a large answer; try again");
-    else waiting_.push_back(std::move(later));
+    if (waiting_.size() >= kSlots - 1) respondError(id, "busy sending a large answer; try again");
+    else waiting_.push_back(std::move(doc));  // not copied: that takes much stack for nested arguments
     return;
   }
   if (!spec) {
@@ -868,8 +905,12 @@ void Device::handleRequest(JsonObjectConst msg) {
     respondError(id, err);
     return;
   }
-  int slot = allocSlot(id, name);
-  if (slot < 0 && spec->name == kStop) {  // cannot happen; but a stop must run whatever else is wrong
+  startAction(*spec, id, args, msg["by"]);
+}
+
+void Device::startAction(ActionSpec& spec, const std::string& id, JsonObjectConst args, JsonVariantConst by) {
+  int slot = allocSlot(id, spec.name);
+  if (slot < 0 && spec.name == kStop) {  // cannot happen; but a stop must run whatever else is wrong
     Reply none;
     if (estop_) estop_();
     else estopReply_(none);
@@ -879,14 +920,13 @@ void Device::handleRequest(JsonObjectConst msg) {
     return;
   }
   uint32_t gen = slots_[slot].gen;
-  JsonVariantConst by = msg["by"];
   slots_[slot].by.source = by["source"] | "";
   slots_[slot].by.user = by["user"] | "";
   slots_[slot].by.client = by["client"] | "";
   Reply r(this, slot, gen);
   Args a(args);
-  if (spec->name == kStop) runEmergencyStop(r);
-  else spec->handler(a, r);
+  if (spec.name == kStop) runEmergencyStop(r);
+  else spec.handler(a, r);
   Slot& s = slots_[slot];
   if (s.used && s.gen == gen && !s.deferred) finish(s, true, "");
 }
@@ -895,8 +935,8 @@ void Device::handleRequest(JsonObjectConst msg) {
 void Device::runWaiting() {
   while (!waiting_.empty() && !inTransfer_ && state_ == State::Online) {
     JsonDocument next = std::move(waiting_.front());
-    waiting_.erase(waiting_.begin());
-    handleRequest(next.as<JsonObjectConst>());
+    waiting_.pop_front();
+    handleRequest(next);
   }
 }
 
@@ -941,9 +981,9 @@ void Device::checkStops() {
 void Device::handleCancel(JsonObjectConst msg) {
   const char* id = msg["id"];
   if (!id) return;
-  for (size_t i = 0; i < waiting_.size(); i++) {
-    if (strcmp(waiting_[i]["id"] | "", id)) continue;
-    waiting_.erase(waiting_.begin() + i);
+  for (auto w = waiting_.begin(); w != waiting_.end(); ++w) {
+    if (strcmp((*w)["id"] | "", id)) continue;
+    waiting_.erase(w);
     return;
   }
   for (int i = 0; i < kSlots; i++) {

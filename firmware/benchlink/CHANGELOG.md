@@ -5,6 +5,17 @@ pin it with that tag (see `../README.md`, "Use it from another repository"). Ver
 semantic versioning; while it is 0.x a new minor version (0.2.0) may change the API, a patch
 (0.1.1) never does.
 
+## 0.11.0
+
+- `pair()` no longer uses up a link or code when connecting takes too long: nothing is sent then, the result is
+  `NotReachable`, and the same link works again. The answer has its full time from when the request was sent.
+- A request that waits for a large answer is no longer copied: with deeply nested arguments that could take
+  more stack than the task has.
+- **Changed:** an argument may have 12 levels of objects and lists instead of about 30. Firmware that takes
+  deeper ones, such as programs with loops in loops, sets its own limit: `bl.maxNesting(20)`.
+- A request that is nested too deeply, or that there is no memory to read, is answered with an error at once;
+  before, whoever asked waited until the time was over. An emergency stop runs even then.
+
 ## 0.10.0
 
 - `bl.range(action, argument, min, max)`: a new range for a number argument at run time, e.g. after a limit

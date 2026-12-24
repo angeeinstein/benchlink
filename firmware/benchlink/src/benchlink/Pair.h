@@ -13,7 +13,7 @@ struct PairResult {
     Ok,
     BadInput,      // not a link or code, or the address is missing: nothing was sent
     Refused,       // wrong, used or expired: make a new one in the dashboard
-    NotReachable,  // no connection to benchlink: the same link works again
+    NotReachable,  // no connection to benchlink in time, nothing was sent: the same link works again
     Failed,        // no usable answer: the link may be used up
   };
   Status status = Status::BadInput;
@@ -27,9 +27,9 @@ struct PairResult {
 };
 
 /**
- * Pair once: blocks until the answer is there, at most about timeoutMs (TLS on an ESP32 takes a second
- * or two), so call it from a task that may wait, and with a Platform of its own while a Device is
- * connected, because it uses the platform's stream.
+ * Pair once: blocks until the answer is there, normally within a second or two. Connecting and the answer
+ * may take timeoutMs each, and a slow name server or network some seconds more, so call it from a task that may wait, and with
+ * a Platform of its own while a Device is connected, because it uses the platform's stream.
  *
  *   benchlink::IdfPlatform net;
  *   benchlink::PairResult r = benchlink::pair(net, whatWasPasted, "RD6024", "supply on the left bench", address);
