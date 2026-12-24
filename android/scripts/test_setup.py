@@ -33,8 +33,12 @@ with open(f["log"], "a") as log:
 if a[:1] == ["-s"]:
     a = a[2:]
 line = " ".join(a)
-if a[0] == "get-state": print("device")
-elif a[0] == "devices": print("List of devices attached\n" + "".join(s + "\tdevice\n" for s in f["usb"]))
+if a[0] == "get-state":
+    with open(f["log"]) as log:
+        if log.read().count("get-state") <= f["refuse"]:
+            sys.exit("error: device unauthorized.")
+    print("device")
+elif a[0] == "devices": print("List of devices attached\n" + "".join(s + "\t" + ("" if "\t" in s else "device") + "\n" for s in f["usb"]))
 elif a[0] == "connect": print("connected to " + a[1])
 elif a[0] == "install": sys.exit(0 if os.path.getsize(a[-1]) else 1)
 elif a[0] == "forward" and a[1] != "--remove": print(f["scpi"])
@@ -117,6 +121,7 @@ class Base:
         self.scope.idn = IDN
         self.adb_port = self.scope.adb.getsockname()[1]
         self.usb: list[str] = []
+        self.refuse = 0  # so many get-state fail, as until someone taps Allow on the scope
         self.bin = os.path.join(self.dir, "bin")
         os.mkdir(self.bin)
         self.fake_adb(self.bin)
@@ -152,7 +157,7 @@ class Base:
         open(self.log, "w").close()
         state = os.path.join(self.dir, "adb.json")
         with open(state, "w") as f:
-            json.dump({"log": self.log, "usb": self.usb, "scpi": self.scope.scpi.getsockname()[1]}, f)
+            json.dump({"log": self.log, "usb": self.usb, "refuse": self.refuse, "scpi": self.scope.scpi.getsockname()[1]}, f)
         e = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
         home = os.path.join(self.dir, "home")
         os.makedirs(home, exist_ok=True)
@@ -241,7 +246,7 @@ class Base:
     def test_several(self) -> None:
         self.write_copy(ask=True)
         self.usb = ["USB1", "192.0.2.7:5555"]
-        self.assertEqual(self.run_it(self.link, answers=["7", "1", "", ""]), 0, self.out)
+        self.assertEqual(self.run_it(self.link, answers=["7", "yes", "1", "", ""]), 0, self.out)
         self.paired(serial="USB1")
         self.assertIn("1) RIGOL MHO934 at the USB port", self.out)
         self.assertIn("2) RIGOL MHO934 at 127.0.0.1", self.out)
@@ -271,6 +276,47 @@ class Base:
         self.assertEqual(self.run_it(self.link, answers=[""]), 1, self.out)
         self.assertIn("MHO934 at 127.0.0.1: its ADB is switched off", self.out)
 
+    def test_other_rigol_without_adb(self) -> None:
+        self.adb_port = 1
+        self.write_copy(ask=True)
+        self.scope.idn = IDN.replace(b"MHO934", b"DP832")
+        self.assertEqual(self.run_it(self.link, answers=[""]), 1, self.out)
+        self.assertNotIn("DP832", self.out)
+
+    def test_waits_until_allowed(self) -> None:
+        self.refuse = 2
+        self.assertEqual(self.run_it(self.SERIAL, "192.0.2.10", self.link), 0, self.out)
+        self.paired(serial=f"192.0.2.10:{self.adb_port}")
+        self.assertEqual(sum("get-state" in x for x in self.adb), 3)
+
+    def test_usb_not_allowed_yet(self) -> None:
+        self.write_copy(ask=True)
+        self.usb = ["USB1\tunauthorized"]
+        self.assertEqual(self.run_it(self.link, answers=["", "", "", ""]), 0, self.out)
+        self.assertIn("allow it on its screen", self.out)
+        self.paired()
+
+    def test_host_name(self) -> None:
+        self.usb = ["adb-1._adb-tls-connect._tcp"]
+        for given, serial in (("scope.example", f"scope.example:{self.adb_port}"), ("adb-1._adb-tls-connect._tcp",) * 2, ("192.0.2.10:5555",) * 2):
+            Release.names.clear()
+            self.assertEqual(self.run_it(self.SERIAL, given, self.link), 0, self.out)
+            self.paired(serial=serial)
+        self.write_copy(ask=True)
+        self.usb = []
+        Release.names.clear()
+        self.assertEqual(self.run_it(self.link, answers=["n", "scope", "", ""]), 0, self.out)
+        self.paired(serial=f"scope:{self.adb_port}")
+
+    def test_download_cut_off(self) -> None:
+        whole = self.text
+        for part in (0.5, 0.8, 0.97):
+            cut = whole[:whole.index(b"\n", int(len(whole) * part)) + 1]
+            with open(self.file, "wb") as f:
+                f.write(cut)
+            self.assertNotEqual(self.run_it(self.SERIAL, "USB1", self.link), 0, self.out)
+            self.assertEqual((self.adb, Release.names), ([], []), part)
+
     def test_answers_end(self) -> None:
         self.write_copy(ask=True)
         self.assertEqual(self.run_it(self.link), 1, self.out)
@@ -298,7 +344,7 @@ class Sh(Base, unittest.TestCase):
                 ("if [ -t 0 ] &&", "if true &&" if ask else "if false &&"))
 
     def line(self, url: str, link: str) -> str:
-        return f'sh -c "$(curl -fsSL {url}/benchlink-android-setup.sh)" setup "{link}"'
+        return f'sh -c "$(curl -fsSL {url}/benchlink-android-setup.sh || wget -qO- {url}/benchlink-android-setup.sh)" setup "{link}"'
 
     def as_typed(self, line: str) -> list:
         return ["sh", "-c", line]
@@ -316,6 +362,26 @@ class Sh(Base, unittest.TestCase):
         self.assertIn("Use this one? [Y/n]", self.out)
         self.assertEqual(p.returncode, 0, self.out)
 
+    def test_ctrl_c_leaves_nothing(self) -> None:
+        import signal
+        import time
+        self.write_copy(ask=True)
+        q = subprocess.Popen(["sh", self.file], env=self.env(), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(50):
+            if any(x.startswith("benchlink-setup.") for x in os.listdir(self.dir)):
+                break
+            time.sleep(0.1)
+        time.sleep(0.5)
+        q.send_signal(signal.SIGINT)
+        q.stdin.close()
+        q.wait(10)
+        self.assertEqual([x for x in os.listdir(self.dir) if x.startswith("benchlink-setup.")], [])
+
+    def test_without_nc(self) -> None:
+        self.write_copy(ask=True, pairs=(('command -v nc >/dev/null 2>&1 || { echo', 'false || { echo'),))
+        self.assertEqual(self.run_it(self.link, answers=[""]), 1, self.out)
+        self.assertIn("the network cannot be searched", self.out)
+
     def test_neighbours(self) -> None:
         with open(os.path.join(HERE, "benchlink-android-setup.sh")) as f:
             text = f.read()
@@ -325,6 +391,8 @@ class Sh(Base, unittest.TestCase):
             ("ip", "2: eth0    inet 10.1.2.70/26 scope global eth0", (61, "10.1.2.100")),  # 65 to 126, without its own
             ("ip", "2: eth0    inet 172.20.4.5/16 scope global eth0", (253, "172.20.4.1")),
             ("ip", "2: eth0    inet 203.0.113.5/24 scope global eth0", (0, "")),
+            ("ip", "2: cscotun0    inet 10.50.3.7/24 scope global cscotun0\n3: nordlynx    inet 10.5.0.2/16 scope global nordlynx", (0, "")),
+            ("ip", "2: work0    inet 10.50.3.7 peer 10.50.3.1/32 scope global work0", (0, "")),
             ("ifconfig", "lo0: flags=8049\n\tinet 127.0.0.1 netmask 0xff000000\nen0: flags=8863\n\tether 00:00\n\tinet 192.168.7.9 netmask 0xffffff00 broadcast 192.168.7.255\nutun3: flags=8051\n\tinet 10.8.0.2 --> 10.8.0.1 netmask 0xffffffff", (253, "192.168.7.1")),
             ("ifconfig", "en0: flags=8863\n\tinet 10.0.0.130 netmask 0xffffffc0 broadcast 10.0.0.191", (61, "10.0.0.129")),
         ):

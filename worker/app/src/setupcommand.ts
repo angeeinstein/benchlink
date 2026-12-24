@@ -7,5 +7,5 @@ export type Computer = "windows" | "unix";
 export function setupCommand(computer: Computer, link: string): string {
   return computer === "windows"
     ? `powershell -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm ${RELEASE}/benchlink-android-setup.ps1))) '${link}'"`
-    : `sh -c "$(curl -fsSL ${RELEASE}/benchlink-android-setup.sh)" setup "${link}"`;
+    : `sh -c "$(curl -fsSL ${RELEASE}/benchlink-android-setup.sh || wget -qO- ${RELEASE}/benchlink-android-setup.sh)" setup "${link}"`;
 }

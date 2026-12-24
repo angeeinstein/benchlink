@@ -323,7 +323,7 @@ downloads the current setup script and starts it with the pairing link; the scri
 
 1. offers to download ADB from Google if the computer has none (Windows, macOS, Linux on x86-64);
 2. looks for the scope: it asks every address in the computer's own private networks (at most 254 of
-   each, no VPNs) for `*IDN?` at port 5555, and the instruments at the USB port. It lists the Rigol
+   each; not in the VPN connections it recognizes) for `*IDN?` at port 5555, and the instruments at the USB port. It lists the Rigol
    scopes that answer and says if ADB is switched off on one. If it finds none, or not yours (another
    network, a guest network), type its address;
 3. asks whether to switch on its remote screen and the waveform upload. They are set only there, at the

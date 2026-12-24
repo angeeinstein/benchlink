@@ -37,6 +37,8 @@ param(
     [switch]$ArbUpload,
     [Parameter(Position = 0)][string]$Config = ""
 )
+# in one block, so that a download that breaks off does nothing at all
+. {
 $ErrorActionPreference = "Stop"
 $Pkg = "io.github.angeeinstein.benchlink"
 $Receiver = "$Pkg/.app.ConfigReceiver"
@@ -166,7 +168,7 @@ function Read-AdbIdn([string]$Of) {
 function Get-Neighbours {
     foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
         if ("$($nic.OperationalStatus)" -ne "Up" -or "$($nic.NetworkInterfaceType)" -in "Loopback", "Tunnel", "Ppp") { continue }
-        if ("$($nic.Name) $($nic.Description)" -match 'VPN|WireGuard|Tailscale|ZeroTier|\bTAP\b') { continue }
+        if ("$($nic.Name) $($nic.Description)" -match 'VPN|WireGuard|Tailscale|ZeroTier|\bTAP\b|AnyConnect|Cisco Secure|PANGP|GlobalProtect|Fortinet|Juniper|Pulse Secure|NordLynx|Wintun|Tunnel|Default Switch|\(WSL') { continue }
         foreach ($u in $nic.GetIPProperties().UnicastAddresses) {
             if ("$($u.Address)" -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)') { continue }
             $own = $u.Address.GetAddressBytes(); $mask = $u.IPv4Mask.GetAddressBytes()[3]
@@ -211,17 +213,26 @@ function Find-Scopes {
     $network
 }
 
+# A name or address without a port gets ADB's, unless it is the serial of something adb knows.
+function Add-Port([string]$To) {
+    if ($To -like "*:*" -or @(& $AdbExe devices | ForEach-Object { ($_ -split "\t")[0] }) -contains $To) { return $To }
+    return "${To}:$AdbPort"
+}
+
 function Read-Address {
     while ($true) {
         $answer = Read-Answer "The scope's address, e.g. 192.0.2.10 (Enter: stop):"
         if (-not $answer) { exit 1 }
-        if ($answer -match '^[A-Za-z0-9._-]+(:\d+)?$') { return $answer }
+        if ($answer -match '^[A-Za-z0-9._-]+(:\d+)?$') { return Add-Port $answer }
     }
 }
 
 function Select-Scope {
+    if (@(& $AdbExe devices) -match '^[^:]+\sunauthorized') {
+        [void](Read-Answer "An instrument at the USB port has not allowed this computer yet: allow it on its screen, then press Enter.")
+    }
     $all = @(Find-Scopes)
-    foreach ($s in @($all | Where-Object { -not $_.Adb })) {
+    foreach ($s in @($all | Where-Object { -not $_.Adb -and $_.Model -match '^[DM]HO' })) {
         Write-Host "RIGOL $($s.Model) $($s.Where): its ADB is switched off. Switch it on in the scope's settings and start this again." -ForegroundColor Yellow
     }
     $found = @($all | Where-Object { $_.Adb })
@@ -241,7 +252,7 @@ function Select-Scope {
     while ($true) {
         $answer = Read-Answer "Which one (1-$($found.Count), or an address)?"
         if ($answer -match '^\d{1,3}$') { if ([int]$answer -ge 1 -and [int]$answer -le $found.Count) { return $found[[int]$answer - 1].Serial } }
-        elseif ($answer -match '^[A-Za-z0-9._-]+(:\d+)?$') { return $answer }
+        elseif ($answer -match '^[A-Za-z0-9._-]{4,}(:\d+)?$') { return Add-Port $answer }
     }
 }
 
@@ -252,13 +263,14 @@ if ($Ask) {
         if (-not $ArbUpload) { $ArbUpload = Read-YesNo "Let benchlink store new waveforms for the generator on the scope?" $false }
     }
 }
-if ($Serial -match '^\d{1,3}(\.\d{1,3}){3}$') { $Serial = "${Serial}:$AdbPort" }
+if ($Serial -like "*.*") { $Serial = Add-Port $Serial }
 if ($Serial -like "*:*") { "Connecting to $Serial ..."; & $AdbExe connect $Serial }
 if ($Serial) { $AdbArgs = @("-s", $Serial) }
 # not "adb wait-for-device": it waits forever when the instrument cannot be reached
 $ready = $false
 for ($i = 0; $i -lt 30 -and -not $ready; $i++) {
-    $state = (& $AdbExe @AdbArgs get-state 2>$null) -join ""
+    $state = ""  # Windows PowerShell 5.1 throws when adb writes an error here
+    try { $state = (& $AdbExe @AdbArgs get-state 2>$null) -join "" } catch { }
     if ($state.Trim() -eq "device") { $ready = $true } else { Start-Sleep -Seconds 1 }
 }
 if (-not $ready) {
@@ -375,3 +387,4 @@ Start-Sleep -Seconds 8
 (Send-Broadcast @("--es", "command", "status")).Text
 ""
 "Done. The device card in the dashboard shows it online once it is connected."
+}

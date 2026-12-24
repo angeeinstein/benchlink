@@ -22,6 +22,8 @@
 #
 # Other commands:  ./benchlink-android-setup.sh [-s ...] status|start|stop|restart|uninstall
 set -eu
+# in one function, so that a download that breaks off does nothing at all
+main() {
 
 PKG=io.github.angeeinstein.benchlink
 RECEIVER="$PKG/.app.ConfigReceiver"
@@ -49,6 +51,8 @@ done
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/benchlink-setup.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
+trap 'exit 130' INT # some shells skip the line above when a signal ends them
+trap 'exit 143' TERM HUP
 
 ASK=""
 if [ -t 0 ] && [ -z "$SERIAL" ] && [ -z "$CMD" ]; then ASK=1; fi
@@ -139,7 +143,8 @@ adb_idn() {
 # This computer's own addresses, each with the last number of its network mask; no VPNs or containers
 own_addresses() {
   if command -v ip >/dev/null 2>&1; then
-    ip -4 -o addr show up 2>/dev/null | awk '$2 !~ /^(lo|tun|tap|wg|ppp|docker|br-|veth|virbr|tailscale|zt)/ {
+    ip -4 -o addr show up 2>/dev/null | awk '$2 !~ /^(lo|tun|tap|wg|ppp|docker|br-|veth|virbr|tailscale|zt|nordlynx|cscotun|gpd|ipsec)|vpn/ && $5 != "peer" {
+      type = 1; getline type < ("/sys/class/net/" $2 "/type"); if (type != 1) next # not Ethernet or Wi-Fi
       split($4, a, "/"); print a[1], (a[2] >= 24 ? 256 - 2 ^ (32 - a[2]) : 0) }'
   elif command -v ifconfig >/dev/null 2>&1; then
     ifconfig 2>/dev/null | awk '/^[a-z]/ { dev = $1 }
@@ -163,7 +168,7 @@ find_scopes() {
     idn=$(ADB="adb -s $s"; adb_idn)
     case "$idn" in RIGOL*) echo "$s|${idn#*|}|at the USB port|y" ;; esac
   done
-  command -v nc >/dev/null 2>&1 || return 0
+  command -v nc >/dev/null 2>&1 || { echo "Without the program nc (netcat) the network cannot be searched: install it, or type the address." >&2; return 0; }
   addresses=$(neighbours)
   [ -n "$addresses" ] || return 0
   echo "Looking for scopes in this computer's network ($(printf '%s\n' "$addresses" | sed 's/[0-9]*$/x/' | sort -u | tr '\n' ' ' | sed 's/ $//')) ..." >&2
@@ -189,15 +194,22 @@ find_scopes() {
   done
 }
 
+with_port() { # a name or address without a port, unless it is the serial of something adb knows
+  case "$SERIAL" in *:*) return 0 ;; esac
+  adb devices | cut -f1 | grep -qxF -e "$SERIAL" || SERIAL="$SERIAL:$ADB_PORT"
+}
 ask_address() {
   while :; do
     question "The scope's address, e.g. 192.0.2.10 (Enter: stop):"
-    case "$ANSWER" in "") exit 1 ;; *[!A-Za-z0-9._:-]*) ;; *) SERIAL=$ANSWER; return 0 ;; esac
+    case "$ANSWER" in "") exit 1 ;; *[!A-Za-z0-9._:-]*) ;; *) SERIAL=$ANSWER; with_port; return 0 ;; esac
   done
 }
 choose_scope() { # its serial is in SERIAL
+  if adb devices | grep -q '^[^:]*[[:space:]]unauthorized'; then
+    question "An instrument at the USB port has not allowed this computer yet: allow it on its screen, then press Enter."
+  fi
   all=$(find_scopes)
-  printf '%s\n' "$all" | sed -n "s/^[^|]*|\([^|]*\)|\([^|]*\)|n\$/RIGOL \1 \2: its ADB is switched off. Switch it on in the scope's settings and start this again./p" >&2
+  printf '%s\n' "$all" | sed -n "s/^[^|]*|\([DM]HO[^|]*\)|\([^|]*\)|n\$/RIGOL \1 \2: its ADB is switched off. Switch it on in the scope's settings and start this again./p" >&2
   found=$(printf '%s\n' "$all" | grep '|y$' || true)
   if [ -z "$found" ]; then
     echo "No scope found that the app can be installed on. Is it on, in the same network, and its ADB switched on?" >&2
@@ -214,8 +226,8 @@ choose_scope() { # its serial is in SERIAL
   while :; do
     question "Which one (1-$count, or an address)?"
     case "$ANSWER" in
-      "") ;;
-      *[!0-9]*) case "$ANSWER" in *[!A-Za-z0-9._:-]*) ;; *) SERIAL=$ANSWER; return 0 ;; esac ;;
+      ""|[!0-9]|[!0-9]?|[!0-9]??) ;; # not an address: a stray y, no or yes
+      *[!0-9]*) case "$ANSWER" in *[!A-Za-z0-9._:-]*) ;; *) SERIAL=$ANSWER; with_port; return 0 ;; esac ;;
       *) SERIAL=$(printf '%s\n' "$found" | sed -n "${ANSWER}p" 2>/dev/null | cut -d'|' -f1); [ -z "$SERIAL" ] || return 0 ;;
     esac
   done
@@ -228,7 +240,7 @@ if [ -n "$ASK" ]; then
     if [ -z "$ARB_UPLOAD" ] && yes_no "Let benchlink store new waveforms for the generator on the scope?" n; then ARB_UPLOAD=1; fi
   fi
 fi
-case "$SERIAL" in *[!0-9.]*) ;; *.*.*.*) SERIAL="$SERIAL:$ADB_PORT" ;; esac
+case "$SERIAL" in *.*) with_port ;; esac
 case "$SERIAL" in *:*) echo "Connecting to $SERIAL ..."; adb connect "$SERIAL" || true ;; esac
 ADB="adb"; [ -n "$SERIAL" ] && ADB="adb -s $SERIAL"
 # not "adb wait-for-device": it waits forever when the instrument cannot be reached
@@ -357,3 +369,5 @@ sleep 8
 $ADB shell am broadcast -f 0x20 -n "$RECEIVER" --es command status | tr -d '\r' | sed -n '/^Broadcast completed/,$p' | sed 's/^Broadcast completed: result=-\{0,1\}[0-9]*, data="//; s/"$//'
 echo
 echo "Done. The device card in the dashboard shows it online once it is connected."
+}
+main "$@"
